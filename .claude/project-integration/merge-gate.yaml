@@ -47,6 +47,15 @@ suites:
               docs/research/common, docs/research/ui-vision-choice, docs/research/weak-observer-ux]
     summary: '^\d+ (passed|failed)'
     failure: '^(FAILED|ERROR) '
+  # 專案層接線腳本的測試：不在任何內建套件的收集範圍，未宣告時閘門以「漏收測試」中止，
+  # 定期全套件也不會執行。測試同時讀 run_integration_tests.py 與本宣告檔，故以整個目錄觸發。
+  project-integration:
+    prefixes: [.claude/project-integration/]
+    command: [uv, run, --quiet, --with, pytest, --with, pyyaml, python, -m, pytest, -q,
+              -p, 'no:cacheprovider',
+              .claude/project-integration/tests]
+    summary: '^\d+ (passed|failed)'
+    failure: '^(FAILED|ERROR) '
   # line-board 不放 artifacts：閘門不跑 tsc（types 無頭生成命令未知）
   line-board:
     prefixes: [.claude/skills/line-board/]
