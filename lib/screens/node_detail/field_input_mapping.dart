@@ -43,10 +43,12 @@ final class FieldSubmitNotEditable extends FieldSubmitDecision {
 
 /// 對照表一列。[enumTarget] 非空表示該欄是列舉：有機器定義才用該元件，
 /// 否則退回單行文字（用戶裁定，上游 tarrragon/claude#99）。
+/// [clearable] 是欄位的屬性（FR-09〈可否清空〉），與元件種類無關。
 class _Row {
-  const _Row(this.element, {this.enumTarget});
+  const _Row(this.element, {this.enumTarget, this.clearable = true});
   final FieldInputElement element;
   final FieldInputElement? enumTarget;
+  final bool clearable;
 }
 
 const _single = _Row(FieldInputElement.singleLine);
@@ -60,29 +62,42 @@ const _enumRadio = _Row(
   FieldInputElement.singleLine,
   enumTarget: FieldInputElement.radioGroup,
 );
-
-const _docNodes = ['PROP', 'SPEC', 'UC', 'EVT'];
+const _keptDropdown = _Row(
+  FieldInputElement.singleLine,
+  enumTarget: FieldInputElement.dropdown,
+  clearable: false,
+);
+const _keptRadio = _Row(
+  FieldInputElement.singleLine,
+  enumTarget: FieldInputElement.radioGroup,
+  clearable: false,
+);
+const _keptSearch = _Row(
+  FieldInputElement.searchableDropdown,
+  clearable: false,
+);
 
 /// 自 1.0 起可編輯的欄位（SPEC-009 FR-09 兩張表「自」為 1.0 的列）。
 final Map<String, _Row> _editableInOneZero = {
   for (final n in ['PROP', 'SPEC', 'UC']) '$n.title': _single,
-  for (final n in _docNodes) '$n.status': _enumDropdown,
+  'PROP.status': _keptDropdown,
+  for (final n in ['SPEC', 'UC', 'EVT']) '$n.status': _enumDropdown,
   'PROP.source': _enumDropdown,
   'PROP.priority': _enumDropdown,
   'PROP.evaluation_level': _enumDropdown,
   'PROP.target_version': _search,
   'PROP.proposed_by': _single,
-  'SPEC.domain': _search,
+  'SPEC.domain': _keptSearch,
   'SPEC.subdomain': _single,
   'SPEC.owner': _single,
-  'SPEC.has_functional_requirements': _enumRadio,
+  'SPEC.has_functional_requirements': _keptRadio,
   'UC.primary_actor': _single,
   'UC.platform': _enumRadio,
   'UC.extension_status': _enumRadio,
   'UC.runtime_surface': _enumRadio,
   'EVT.name': _single,
   'EVT.canonical_name': _single,
-  'EVT.category': _enumRadio,
+  'EVT.category': _keptRadio,
   'EVT.payload': _multi,
 };
 
@@ -104,28 +119,21 @@ FieldInputElement inputElementFor(
   return row.element;
 }
 
-bool _isTextElement(FieldInputElement e) =>
-    e == FieldInputElement.singleLine || e == FieldInputElement.multiLine;
-
-/// 判定送出內容（FR-09〈可否清空〉）。
+/// 判定送出內容（FR-03〈清空〉、FR-09〈可否清空〉）。
 ///
-/// 單行、多行草稿 trim 後為空：必填欄位擋下，其餘寫 `null`；
-/// 非空值逐字寫入不修剪。其他元件無清空途徑，原樣寫入。
+/// 草稿 trim 後為空：不提供清空與必填欄位擋下，其餘寫 `null`，不寫空字串。
+/// 不依元件種類略過，因為畫面可能以文字框呈現任何欄位。
+/// 非空值逐字寫入不修剪。
 FieldSubmitDecision decideSubmit(
   String nodeType,
   String field,
   String draft,
   FieldDomainSource source,
 ) {
-  final element = inputElementFor(nodeType, field, source);
-  if (element == FieldInputElement.notEditable) {
-    return const FieldSubmitNotEditable();
-  }
-  if (!_isTextElement(element) || draft.trim().isNotEmpty) {
-    return FieldSubmitWrite(draft);
-  }
-  final required = source.completenessFields(nodeType).contains(field);
-  if (required) {
+  final row = _editableInOneZero['$nodeType.$field'];
+  if (row == null) return const FieldSubmitNotEditable();
+  if (draft.trim().isNotEmpty) return FieldSubmitWrite(draft);
+  if (!row.clearable || source.completenessFields(nodeType).contains(field)) {
     return const FieldSubmitBlocked(FieldInputError.fieldRequiredEmpty);
   }
   return const FieldSubmitWrite(null);
