@@ -309,6 +309,8 @@ class NodeDetailEditNotifier extends Notifier<NodeDetailEditState?> {
     UnavailableReason.timedOut => FieldValidationUnavailableReason.timedOut,
     UnavailableReason.unparsableOutput || UnavailableReason.baselineNotReady =>
       FieldValidationUnavailableReason.unparsableOutput,
+    UnavailableReason.noApplicableChecks =>
+      FieldValidationUnavailableReason.noApplicableChecks,
   };
 
   /// 欄位草稿是否與目前值不同的轉換通知。

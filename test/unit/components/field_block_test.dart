@@ -221,6 +221,10 @@ void main() {
           FieldValidationUnavailableReason.baselineNotReady,
           zh.validationUnavailableBaselineNotReady,
         ),
+        (
+          FieldValidationUnavailableReason.noApplicableChecks,
+          zh.validationUnavailableNoApplicableChecks,
+        ),
       ]) ...[
         (
           'written 不可用 ${reason.name}（無快照）',

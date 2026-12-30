@@ -1262,6 +1262,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'The validation baseline was not ready before the write';
 
   @override
+  String get validationUnavailableNoApplicableChecks =>
+      'No checks apply to this document';
+
+  @override
   String get radioYes => 'Yes';
 
   @override

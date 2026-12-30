@@ -29,6 +29,11 @@ final class ToolUnreadable extends ToolOutcome {
   const ToolUnreadable();
 }
 
+/// 結束碼 3：未驗證。驗證器正常執行完畢、沒有問題，但適用檢查全部略過。
+final class ToolUnverified extends ToolOutcome {
+  const ToolUnverified();
+}
+
 /// 無法判定。
 final class ToolUnavailable extends ToolOutcome {
   const ToolUnavailable(this.reason, {this.exitCode});
@@ -45,7 +50,7 @@ final RegExp _lineBreak = RegExp(r'\r?\n');
 
 /// 需求：[SPEC-009 FR-05] CLI 結束碼對應：0 無問題；1 有問題（解析輸出取得
 /// 問題集合，解析不出任何問題為 `unparsableOutput`）；2 無法定位或解析；
-/// 其餘為 `unexpectedExitCode`。
+/// 3 未驗證；其餘為 `unexpectedExitCode`。
 ///
 /// 輸出樣本（2026-11-12 以真實 doc CLI 取得）：
 /// `doc uc verify` 為「發現 N 處違規 UC 編號:」後逐行 `<路徑>:<行號>:<UC>`；
@@ -68,6 +73,8 @@ ToolOutcome interpretToolOutput(
           : ToolIssues(issues);
     case 2:
       return const ToolUnreadable();
+    case 3:
+      return const ToolUnverified();
     default:
       return ToolUnavailable(
         UnavailableReason.unexpectedExitCode,
@@ -126,6 +133,8 @@ ValidationMeasure measureFromOutcomes(
 /// 需求：[SPEC-009 FR-05] 判定寫入後的狀態。baseline 無法判定或寫入後無法
 /// 判定為 `unavailable`；否則逐驗證器計算差集：問題以識別值加次數比對，
 /// 結束碼 2 在 baseline 已是 2 時視為既有問題，否則算 1 個新增問題。
+/// 沒有新增問題而寫入後任一驗證器未驗證（結束碼 3）時為
+/// `unavailable(noApplicableChecks)`；新增問題優先於未驗證。
 ValidationStatus judgeAgainstBaseline(
   ValidationMeasure baseline,
   ValidationMeasure after,
@@ -142,7 +151,10 @@ ValidationStatus judgeAgainstBaseline(
   for (final tool in ValidatorTool.values) {
     added += _newIssues(before[tool], now[tool]);
   }
-  return added == 0 ? const ValidationPassed() : ValidationFailed(added);
+  if (added > 0) return ValidationFailed(added);
+  return now.values.any((outcome) => outcome is ToolUnverified)
+      ? const ValidationUnavailable(UnavailableReason.noApplicableChecks)
+      : const ValidationPassed();
 }
 
 int _newIssues(ToolOutcome? before, ToolOutcome? after) {

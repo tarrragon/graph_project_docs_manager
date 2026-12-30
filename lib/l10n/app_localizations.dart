@@ -2029,6 +2029,12 @@ abstract class AppLocalizations {
   /// **'寫入前的驗證基準尚未完成'**
   String get validationUnavailableBaselineNotReady;
 
+  /// SPEC-004 unavailable(noApplicableChecks) 的原因
+  ///
+  /// In zh, this message translates to:
+  /// **'這份文件沒有可執行的檢查'**
+  String get validationUnavailableNoApplicableChecks;
+
   /// SPEC-004 4.47 布林欄位選項
   ///
   /// In zh, this message translates to:

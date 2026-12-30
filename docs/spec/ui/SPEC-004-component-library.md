@@ -1002,7 +1002,7 @@ EVT-CORPUS-004 項目說明：
 | `validationUnavailableUnparsableOutput` | 驗證程式的輸出無法解析 | The validator's output could not be parsed | — | `unavailable(unparsableOutput)` |
 | `validationUnavailableTimedOut` | 驗證超過 30 秒，已停止 | Validation took longer than 30 seconds and was stopped | — | `unavailable(timedOut)` |
 | `validationUnavailableBaselineNotReady` | 寫入前的驗證基準尚未完成 | The validation baseline was not ready before the write | — | `unavailable(baselineNotReady)`（SPEC-009 v1.7 FR-05） |
-| `validationUnavailableNoApplicableChecks` | 這份文件沒有可執行的檢查 | No checks apply to this document | — | `unavailable(noApplicableChecks)`（SPEC-009 v1.15 FR-05）（規格先行：D5W-0005） |
+| `validationUnavailableNoApplicableChecks` | 這份文件沒有可執行的檢查 | No checks apply to this document | — | `unavailable(noApplicableChecks)`（SPEC-009 v1.15 FR-05） |
 | `writeLogTitle` | 寫入清單 | Write Log | — | SPEC-001 §12 面板標題（`AppText.subtitle`）；4.7 `NavItem.action` 標籤（`nav-action-writeLog`） |
 | `writeLogEmptyMessage` | 本次開啟 App 之後尚未在 App 內寫入任何檔案 | No files have been written in the app since it was opened | — | SPEC-001 §12 無寫入（`AppText.multiLine`） |
 | `writeLogColumnPath` | 路徑 | Path | — | 4.51 朗讀（`writeLogRowA11yLabel` 的欄名） |

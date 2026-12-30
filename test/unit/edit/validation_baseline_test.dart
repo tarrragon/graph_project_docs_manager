@@ -162,8 +162,8 @@ void main() {
       expectFailed(await _write(run), 1);
     });
 
-    test('V-10 結束碼 3：unavailable(unexpectedExitCode)，不是 passed', () async {
-      final run = await _start(ucVerify: const [validatorOk, ValidatorExit(3)]);
+    test('V-10 結束碼 4：unavailable(unexpectedExitCode)，不是 passed', () async {
+      final run = await _start(ucVerify: const [validatorOk, ValidatorExit(4)]);
       expectUnavailable(
         await _write(run),
         UnavailableReason.unexpectedExitCode,
@@ -175,6 +175,98 @@ void main() {
         ucVerify: const [validatorOk, ValidatorExit(1, '完全不是預期格式')],
       );
       expectUnavailable(await _write(run), UnavailableReason.unparsableOutput);
+    });
+  });
+
+  group('結束碼 3：未驗證（v1.15）', () {
+    const unverified = ValidatorExit(3);
+
+    test('V-23 兩次皆 3、其餘 0：unavailable(noApplicableChecks)', () async {
+      final run = await _start(validate: const [unverified]);
+      expectUnavailable(
+        await _write(run),
+        UnavailableReason.noApplicableChecks,
+      );
+    });
+
+    test('V-23 baseline 0、寫入後 3：unavailable(noApplicableChecks)', () async {
+      final run = await _start(validate: const [validatorOk, unverified]);
+      expectUnavailable(
+        await _write(run),
+        UnavailableReason.noApplicableChecks,
+      );
+    });
+
+    test('V-23 對照：baseline 3、寫入後兩者 0 為 passed', () async {
+      final run = await _start(validate: const [unverified, validatorOk]);
+      expect(await _write(run), isA<ValidationPassed>());
+    });
+
+    test('V-24 結束碼 3 不遮蔽另一驗證器的新問題：failed 1', () async {
+      final run = await _start(
+        validate: const [unverified],
+        ucVerify: [validatorOk, _uc(unregisteredUc, 1)],
+      );
+      expectFailed(await _write(run), 1);
+    });
+
+    test('V-25 baseline 3、寫入後兩個問題：failed 2', () async {
+      final run = await _start(
+        validate: const [
+          unverified,
+          ValidatorExit(
+            1,
+            '$docValidateFailureBase  - 缺少 producer：EVT 必須至少一個 producer\n',
+          ),
+        ],
+      );
+      final baseIssues = (interpretToolOutput(
+        ValidatorTool.docValidate,
+        1,
+        docValidateFailureBase,
+      ) as ToolIssues).issues.length;
+      expectFailed(await _write(run), baseIssues + 1);
+    });
+
+    test('V-25 baseline 3、寫入後 2：failed 1', () async {
+      final run = await _start(validate: const [unverified, ValidatorExit(2)]);
+      expectFailed(await _write(run), 1);
+    });
+
+    test('V-26 noApplicableChecks 的問題集合成為下一次 baseline', () async {
+      final run = await _start(
+        validate: const [unverified],
+        ucVerify: [
+          _uc(unregisteredUc, 2),
+          _uc(unregisteredUc, 1),
+          _uc(unregisteredUc, 2),
+        ],
+      );
+      expectUnavailable(
+        await _write(run),
+        UnavailableReason.noApplicableChecks,
+      );
+      expectFailed(await _write(run, field: 'priority', value: 'P0'), 1);
+    });
+
+    test('V-27 量測失敗先於 noApplicableChecks', () async {
+      final run = await _start(
+        validate: const [unverified],
+        ucVerify: const [validatorOk, ValidatorExit(4)],
+      );
+      expectUnavailable(
+        await _write(run),
+        UnavailableReason.unexpectedExitCode,
+      );
+    });
+
+    test('V-27 沒有可用 baseline 先於 noApplicableChecks', () async {
+      final run = await _start(
+        validate: const [unverified],
+        ucVerify: const [ValidatorAfter(Duration(seconds: 10), 0), validatorOk],
+      );
+      expectUnavailable(await _write(run), UnavailableReason.baselineNotReady);
+      await run.advance(const Duration(seconds: 10));
     });
   });
 

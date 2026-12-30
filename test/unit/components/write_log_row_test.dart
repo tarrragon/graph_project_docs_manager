@@ -186,6 +186,10 @@ void main() {
   group('驗證不可用原因 baselineNotReady', () {
     for (final (reason, text) in [
       (
+        FieldValidationUnavailableReason.noApplicableChecks,
+        zh.validationUnavailableNoApplicableChecks,
+      ),
+      (
         FieldValidationUnavailableReason.baselineNotReady,
         zh.validationUnavailableBaselineNotReady,
       ),

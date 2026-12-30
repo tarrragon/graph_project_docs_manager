@@ -218,6 +218,8 @@ class WriteLogRow extends StatelessWidget {
         l10n.validationUnavailableTimedOut,
       FieldValidationUnavailableReason.baselineNotReady =>
         l10n.validationUnavailableBaselineNotReady,
+      FieldValidationUnavailableReason.noApplicableChecks =>
+        l10n.validationUnavailableNoApplicableChecks,
     };
   }
 

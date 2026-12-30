@@ -362,6 +362,29 @@ void main() {
       await _drainTimers(tester);
     });
 
+    testWidgets('驗證器沒有可執行的檢查：提示格顯示該原因，非無法解析', (tester) async {
+      final env = _Env.create(
+        validator: FakeValidatorPort(validate: const [ValidatorExit(3)]),
+      );
+      await _pump(tester, env);
+      await _enterEditing(tester);
+      await _submit(tester, 'title', '新標題');
+
+      Finder hintContaining(String text) => find.descendant(
+        of: _anchor('card-nodeDetail-field-title'),
+        matching: find.textContaining(text),
+      );
+      expect(
+        hintContaining(_zh.validationUnavailableNoApplicableChecks),
+        findsOneWidget,
+      );
+      expect(
+        hintContaining(_zh.validationUnavailableUnparsableOutput),
+        findsNothing,
+      );
+      await _drainTimers(tester);
+    });
+
     testWidgets('有快照時提示格另寫見寫入清單', (tester) async {
       final env = _Env.create(git: FakeEditGitPort.repo());
       await _pump(tester, env);
