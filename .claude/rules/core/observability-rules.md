@@ -1,3 +1,7 @@
+---
+paths: ["**/*.py", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx", "**/*.dart", "**/*.go", "**/*.sh"]
+---
+
 # 可觀測性規則
 
 本文件定義所有程式碼的可觀測性最低要求。詳細規則和語言專屬實作見 references。
@@ -35,7 +39,7 @@
 | 禁止散落輸出 | 禁止直接使用 `debugPrint`、`print`、`console.log` 等原生方法 |
 | 分級輸出 | 依嚴重程度使用 error / warning / info / debug 級別 |
 
-> 本專案使用 `dart:developer` 的 `developer.log`，搭配 `name: _tag` 標籤分級（level 900 = error）。
+> 工具名稱與標籤寫法由各專案的 CLAUDE.md 指定。
 
 ---
 
@@ -45,7 +49,7 @@
 
 | 層級 | 覆蓋範圍 |
 |------|---------|
-| 框架層 | 框架內部錯誤（如 Flutter 的 Widget 建置錯誤） |
+| 框架層 | 框架內部錯誤（如 UI 框架的畫面建置錯誤） |
 | 平台層 | 平台級未處理異常 |
 | 非同步層 | 非同步操作中的未處理異常 |
 
@@ -71,24 +75,7 @@
 
 ## 規則 5：平台互動程式碼必須自帶日誌
 
-**寫平台互動程式碼時，日誌與功能同步寫入，禁止事後補。** mock 測試環境不走真實平台 API，日誌缺失在測試階段不會被發現，實機才暴露盲區。
-
-**適用範圍**：程式碼直接或間接呼叫平台 API（權限、相機、GPS、藍牙、NFC、檔案系統、生命週期回調）的所有位置。
-
-| 互動類別 | 必須記錄的日誌點 | 日誌級別 |
-|---------|----------------|---------|
-| 權限檢查 | check 入口 + 結果（granted/denied/restricted/permanentlyDenied） | info |
-| 權限請求 | request 入口 + 結果 | info |
-| 平台 API 初始化 | controller create/start 入口 + 成功/失敗 | info |
-| 平台 API 銷毀 | controller stop/dispose 入口 | debug |
-| 生命週期回調 | didChangeAppLifecycleState 中涉及平台資源操作（暫停/恢復相機等） | debug |
-| 平台異常 | PlatformException / MissingPluginException 的 code + message | warning |
-
-**日誌內容最低要求**：操作名稱 + 元件標籤 + 結果或錯誤訊息。範例：`developer.log('Camera permission status: $status', name: _tag);`
-
-**與規則 4 邊界**：規則 4 覆蓋「長時間運行元件的生命週期」；規則 5 覆蓋「平台 API 互動的每個決策點」。兩者可重疊（如相機 controller 同時是長時間元件也是平台 API），重疊時兩條規則皆適用。
-
-> 完整條款（含 Phase 3b 驗收檢查清單、實證事件鏈、日誌範本）見 `.claude/references/observability-rules.md` 第 6 節。
+**呼叫平台 API（權限、相機、GPS、藍牙、NFC、檔案系統、生命週期回調）的程式碼，日誌與功能同步寫入，禁止事後補。** mock 測試不走真實平台 API，缺日誌要到實機才會發現。必須記錄的日誌點與級別見 `.claude/references/observability-rules.md` 第 6 節。
 
 ---
 
@@ -104,14 +91,8 @@
 
 ## 相關文件
 
-- .claude/references/observability-rules.md - 詳細可觀測性規則（生命週期、心跳、Debug Log、平台互動）
-- CLAUDE.md §6 技術選型 - 專案日誌工具為 `dart:developer developer.log`
-- .claude/rules/core/quality-baseline.md - 規則 4：異常可觀測性
 - .claude/rules/core/quality-common.md - 通用品質基線
-- .claude/methodologies/clean-architecture-implementation-methodology.md - Port 回饋契約：driven port 呼叫的可觀測時刻與回饋點設計期定義
 
 ---
 
-**Last Updated**: 2026-09-08
-**Version**: 1.2.0 - 規則 1 補一行路由至〈Port 回饋契約〉：日誌能記到什麼取決於回饋點是否已在設計期定義，回饋點不是日誌事後補得回來的（`DOC-GPD-002` 單向累積形態的反向路由補完之一）
-**Version**: 1.1.0 - 新增規則 5「平台互動程式碼必須自帶日誌」（三輪盲飛教訓）
+**Last Updated**: 2026-12-30 | **Version**: 1.4.0（版本歷史：`.claude/references/auto-load-version-history.md`）

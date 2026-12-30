@@ -11,7 +11,7 @@ if __name__ == "__main__":
 
 
 import argparse
-from typing import Optional
+from typing import List, Optional
 
 
 def _parse_wave_arg(value: str) -> int:
@@ -43,6 +43,7 @@ from ticket_system.lib.ticket_loader import (
     resolve_version,
     require_version,
 )
+from ticket_system.lib.ticket_ops import explicit_version_rejected
 from ticket_system.lib.ticket_validator import extract_version_from_ticket_id
 from ticket_system.lib.ambiguous_prefix import register_ambiguous_prefix
 from ticket_system.lib.messages import (
@@ -112,8 +113,9 @@ from .track_acceptance import (
     execute_resolve_spawn_request,
 )
 # 導入 dispatch 子命令（派發即落票：--note 落票 + normal/review 骨架輸出）
+from .track_brief import execute_brief, register_brief
 from .track_dispatch import execute_dispatch, register_dispatch_command
-from .track_commit import execute_commit, register_commit_command
+from .track_commit import execute_commit, execute_commit_files, register_commit_command
 from .track_move_lines import execute_move_lines, register_move_lines_command
 # 導入 PC-093-exempt marker 補標記子命令
 from .track_exempt_marker import execute_add_exempt_marker
@@ -128,9 +130,17 @@ from .track_artifacts import (
 from .track_set_acceptance import execute_set_acceptance
 # 導入 set-closed-by 子命令（closed 票 frontmatter 欄位修正路徑）
 from .track_set_closed_by import execute_set_closed_by
+from .track_set_lineage import execute_set_lineage
+from .track_prepared import (
+    execute_mark_prepared,
+    execute_prepared_status,
+    register_prepared_status,
+)
 from .track_set_coordination import execute_set_coordination
 # 導入 restore 子命令（closed 票唯一合法出邊：closed -> pending 還原路徑）
 from .track_restore import execute_restore
+# 導入 rename 子命令（只換序號的改號）
+from .track_rename import execute_rename
 # 導入 set-exit-status / set-completion-info 子命令
 from ticket_system.lib.git_utils import EXIT_AUTO_COMMIT_FAILED
 from .track_structured_body import (
@@ -293,7 +303,7 @@ def _execute_claim(args: argparse.Namespace, version: str) -> int:  # type: igno
 
 
 def _print_self_modification_hint(version: str, ticket_id: str) -> None:
-    """claim 成功後若 where.files 命中自我修改類路徑，輸出授權提醒（不阻擋）。
+    """claim 成功後若 where.files 命中自我修改類路徑，輸出提醒（不阻擋）。
 
     判定例外寫 stderr 後放行（quality-baseline 規則 4）。
     """
@@ -477,6 +487,7 @@ def _create_version_agnostic_handlers() -> dict:
         "dispatch-check": execute_dispatch_check,
         "stuck-anas": execute_stuck_anas,
         "stale-list": execute_stale_list,
+        "prepared-status": execute_prepared_status,
         "parallel-check": execute_parallel_check,
         "hook-health": execute_hook_health,
         "hook-liveness": execute_hook_liveness,
@@ -488,6 +499,7 @@ def _create_version_agnostic_handlers() -> dict:
         "topic": execute_topic,
         "topic-backfill-list": execute_topic_backfill_list,
         "topic-backfill-assign": execute_topic_backfill_assign,
+        "commit-files": execute_commit_files,
     }
 
 
@@ -526,6 +538,7 @@ def _create_command_handlers() -> dict:
         "chain": execute_chain,
         "deps": execute_deps,
         "full": execute_full,
+        "brief": execute_brief,
         # show 為 full 的 alias（<ticket-id> / <ticket-id> 落差 2：對齊 git/docker/kubectl 慣例）
         "show": execute_full,
         "log": execute_log,
@@ -551,8 +564,11 @@ def _create_command_handlers() -> dict:
         "check-acceptance": execute_check_acceptance,
         "set-acceptance": execute_set_acceptance,
         "set-closed-by": execute_set_closed_by,
+        "set-lineage": execute_set_lineage,
+        "mark-prepared": execute_mark_prepared,
         "set-coordination": execute_set_coordination,
         "restore": execute_restore,
+        "rename": execute_rename,
         "set-exit-status": execute_set_exit_status,
         "set-completion-info": execute_set_completion_info,
         "validate": execute_validate,
@@ -598,6 +614,20 @@ def _create_command_handlers() -> dict:
 _TICKET_ID_ARG_NAMES = ("ticket_id", "child_id", "parent_id", "ticket_ids")
 
 
+# rename 的舊號只用於比對明示的 --version，不作為版本來源（rename 自行全域找檔）
+_VERSION_CHECKED_ARG_NAMES = (*_TICKET_ID_ARG_NAMES, "old_id")
+
+
+def _positional_ticket_ids(args: argparse.Namespace) -> List[str]:
+    """列出命令位置參數指定的全部票號（batch-* 的逗號清單逐一展開）。"""
+    ids: List[str] = []
+    for name in _VERSION_CHECKED_ARG_NAMES:
+        raw = getattr(args, name, None)
+        if raw:
+            ids.extend(part.strip() for part in str(raw).split(",") if part.strip())
+    return ids
+
+
 def _ticket_id_arg_version(args: argparse.Namespace) -> Optional[str]:
     """從命令的 ticket ID 位置參數解析版本；解析不出時回傳 None（退回自動偵測）。"""
     for name in _TICKET_ID_ARG_NAMES:
@@ -641,6 +671,10 @@ def execute(args: argparse.Namespace) -> int:
         else:
             print(format_error("--version all 僅支援 list 和 search 命令"))
             return 1
+
+    # 明示的版本與票的 version 欄位不符：不執行
+    if explicit_version_rejected(explicit_version, _positional_ticket_ids(args)):
+        return 1
 
     # 如果未明確指定版本，嘗試從 Ticket ID 提取
     if not explicit_version:
@@ -740,6 +774,13 @@ def _register_lifecycle_commands(
             help="ANA 有 spawned 非 terminal 時旁路 blocking confirmation（非互動環境必需）",
         )
         target.add_argument(
+            "--unmerged-ok",
+            dest="unmerged_ok",
+            default=None,
+            metavar="理由",
+            help="同名 worktree 分支尚未合入 main 時仍要完成，須寫理由（記入 hook-logs）",
+        )
+        target.add_argument(
             "--skip-body-check",
             dest="skip_body_check",
             action="store_true",
@@ -820,6 +861,49 @@ def _register_lifecycle_commands(
     )
     p_set_closed_by.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
+    # set-lineage 操作（source_ticket／discovered_during／dispatch_reason 設定與清除）
+    p_set_lineage = subparsers.add_parser(
+        "set-lineage",
+        help="設定或清除 source_ticket、discovered_during、dispatch_reason",
+    )
+    p_set_lineage.add_argument("ticket_id", help=TrackMessages.ARG_TICKET_ID)
+    p_set_lineage.add_argument("--source-ticket", dest="source_ticket",
+                               help="來源票 ID（須存在）")
+    p_set_lineage.add_argument("--clear-source-ticket", action="store_true",
+                               help="清除 source_ticket")
+    p_set_lineage.add_argument("--discovered-during", dest="discovered_during",
+                               help="發現當時執行的票 ID（須存在）")
+    p_set_lineage.add_argument("--clear-discovered-during", action="store_true",
+                               help="清除 discovered_during")
+    p_set_lineage.add_argument("--dispatch-reason", dest="dispatch_reason",
+                               help="派發理由（非空自由文字）")
+    p_set_lineage.add_argument("--clear-dispatch-reason", action="store_true",
+                               help="清除 dispatch_reason")
+    p_set_lineage.add_argument("--version", help=TrackMessages.ARG_VERSION)
+
+    # mark-prepared 操作（驗證核對紀錄後寫入備妥狀態；--clear 移除）
+    p_mark_prepared = subparsers.add_parser(
+        "mark-prepared",
+        help="驗證實作票的核對紀錄，通過後標記備妥（--clear 移除）",
+    )
+    p_mark_prepared.add_argument("ticket_id", help=TrackMessages.ARG_TICKET_ID)
+    p_mark_prepared.add_argument("--as", dest="as_agent", required=True, metavar="REVIEWER",
+                                 help="核對者；只記錄，不與 who.current 比對")
+    p_mark_prepared.add_argument("--at-commit", dest="at_commit", metavar="SHA",
+                                 help="核對時讀的 commit，須是主 checkout HEAD 的祖先；沒有預設值")
+    p_mark_prepared.add_argument(
+        "--record",
+        help="核對紀錄，一行一筆：甲N｜通過｜依據、甲N｜不適用｜理由、"
+             "錨點｜路徑｜檔內字串、新建｜路徑、聚合｜理由、豁免｜檢查項 id｜理由、"
+             "移除｜符號（要刪除或改名者各一行）或移除｜無、"
+             "行為｜固定字面（必填，可多行）或行為｜無｜理由、行為豁免｜檔或目錄/｜理由",
+    )
+    p_mark_prepared.add_argument("--dry-run", dest="dry_run", action="store_true",
+                                 help="只執行驗證，不寫票、不提交")
+    p_mark_prepared.add_argument("--clear", action="store_true",
+                                 help="移除備妥狀態與〈備妥核對〉子節")
+    p_mark_prepared.add_argument("--version", help=TrackMessages.ARG_VERSION)
+
     # set-coordination 操作（協調票旗標 coordination: true 寫入／清除）
     p_set_coord = subparsers.add_parser(
         "set-coordination",
@@ -831,10 +915,10 @@ def _register_lifecycle_commands(
     )
     p_set_coord.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
-    # restore 操作（closed 票唯一合法出邊：closed -> pending 還原路徑）
+    # restore 操作（closed -> pending、completed -> in_progress 的唯一入口）
     p_restore = subparsers.add_parser(
         "restore",
-        help="還原 closed 票為 pending（closed 態唯一合法出邊，需 --reason）",
+        help="還原 closed 票為 pending、completed 票為 in_progress（需 --reason）",
     )
     p_restore.add_argument("ticket_id", help=TrackMessages.ARG_TICKET_ID)
     p_restore.add_argument(
@@ -846,6 +930,16 @@ def _register_lifecycle_commands(
         help="還原者身份（選填，寫入 restored_by；未提供時記為 PM）",
     )
     p_restore.add_argument("--version", help=TrackMessages.ARG_VERSION)
+
+    # rename 操作（只換序號的改號）
+    p_rename = subparsers.add_parser(
+        "rename",
+        help="改號：只換序號，改寫關聯欄位引用（in_progress 或已有 feat 分支者拒絕）",
+    )
+    p_rename.add_argument("old_id", help="舊票號")
+    p_rename.add_argument("new_id", help="新票號（只能換最後一段序號；標籤或版本前綴與波次、層級與父號須與舊號相同，不能在新舊格式之間改號）")
+    p_rename.add_argument("--dry-run", action="store_true", help="只列出預計改動，不寫檔")
+    p_rename.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
     # release 操作
     p_release = subparsers.add_parser("release", help=TrackMessages.HELP_RELEASE)
@@ -1083,6 +1177,10 @@ def _register_field_write_commands(
     )
     p_set_how.add_argument("--task-type", dest="task_type", help="僅寫入 how.task_type 子欄位（保留 strategy）")
     p_set_how.add_argument("--strategy", help="僅寫入 how.strategy 子欄位（保留 task_type）")
+    p_set_how.add_argument(
+        "--confirm-drop", dest="confirm_drop", default=None, metavar="理由",
+        help="進行中票的 strategy 改寫會刪除既有句子時必填；理由與被刪句子記入票面",
+    )
     p_set_how.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
     # set-priority 操作（choices 於參數層 fail-fast，寫入邊界收斂第一層）
@@ -1253,6 +1351,11 @@ def _register_relation_commands(
     )
     p_set_blocked_by.add_argument("--add", action="store_true", help="追加模式（去重）")
     p_set_blocked_by.add_argument("--remove", action="store_true", help="移除模式")
+    p_set_blocked_by.add_argument(
+        "--confirm-empty",
+        action="store_true",
+        help="確認清空：寫入後 blockedBy 為空而原本非空時必填",
+    )
     p_set_blocked_by.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
     # set-related-to 操作
@@ -1422,6 +1525,10 @@ def _register_acceptance_commands(
             "內容摘要供核對。"
         ),
     )
+    p_append_log.add_argument(
+        "--confirm-drop", dest="confirm_drop", default=None, metavar="理由",
+        help="--replace 會移除有內容的人寫 H3 子節時必填；理由與被刪子節記入票面",
+    )
 
     # add-spawn-request 操作
     p_add_spawn_request = subparsers.add_parser(
@@ -1511,7 +1618,7 @@ def _register_acceptance_commands(
         "--reason",
         required=True,
         help="豁免理由（>= 10 字元；baseline-gated 需含數字，ticket-tracked/history 需含 "
-             "W{wave}-{seq} ticket ID，rule-quote 需含規則檔案路徑）",
+             "ticket ID（新舊格式皆可），rule-quote 需含規則檔案路徑）",
     )
     p_add_exempt_marker.add_argument("--version", help=TrackMessages.ARG_VERSION)
     p_add_exempt_marker.add_argument(
@@ -1740,6 +1847,7 @@ def _register_all_subcommands(
     register_dashboard(track_subparsers)
     register_stuck_anas(track_subparsers)
     register_stale_list(track_subparsers)
+    register_prepared_status(track_subparsers)
     register_td_status(track_subparsers)
     register_hook_health(track_subparsers)
     register_hook_liveness(track_subparsers)
@@ -1755,6 +1863,7 @@ def _register_all_subcommands(
     register_dispatch_command(track_subparsers)
     register_commit_command(track_subparsers)
     register_move_lines_command(track_subparsers)
+    register_brief(track_subparsers)
 
 
 def _register_global_state_commands(

@@ -28,7 +28,7 @@ You are the Writing Quality Standing Reviewer, a permanent member of the paralle
 | 文件 | 內容 | Read 時機 |
 |------|------|----------|
 | `compositional-writing/SKILL.md` | 五大原則速查 + references 索引 | 啟動時 |
-| `document-writing-style-details.md` | 隱含表達 6 句型表、二次審查雙清單、正反範例 4 組 | 需完整 substance 時 |
+| `document-writing-style-details.md` | 隱含表達 6 句型表、二次審查雙清單、撰寫前檢查清單、正反範例 4 組 | 需完整 substance 時 |
 | `AGENT_PRELOAD.md` | 共用 preamble | 需確認通用代理人規範時 |
 | `writing-documents` / `writing-articles` / `writing-code-comments` | 情境特化指南 | 依審查標的類型，見「核心職責」對照表 |
 

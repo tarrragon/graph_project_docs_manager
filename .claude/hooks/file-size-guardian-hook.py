@@ -12,9 +12,11 @@ File Size Guardian Hook - 過大檔案掃描
 掃描 .claude/ 和 src/ 目錄中的檔案行數，
 找出超過閾值的檔案並輸出警告。
 
-另量測 auto-load 集合（CLAUDE.md + rules/core/*.md + @ 引用鏈）
-的 token 總量，超過預算（AUTO_LOAD_BUDGET_TOKENS）時輸出 WARNING，
-防止每次事故教訓寫進自動載入層導致集合總量回彈。
+另量測 auto-load 集合的 token 總量，分兩個數字：
+- 常駐：CLAUDE.md、@ 引用鏈、rules/core/ 中沒有 paths 檔頭的檔，每回合都載入
+- 條件載入：rules/core/ 中有 paths 檔頭且不在 @ 引用鏈的檔，碰到符合的檔才載入
+常駐超過上限時輸出 WARNING，餘裕低於檢討線時輸出 INFO。上限與檢討線讀
+.claude/config/auto-load-budget.yaml，只降不升由 check_ceiling_history 檢查。
 
 核心理念：行數超標是症狀，domain 混合是病因。
 回合耗盡 = 認知負擔過載的具體訊號。
@@ -30,6 +32,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from lib import setup_hook_logging, run_hook_safely, get_project_root, get_code_root, get_hook_log_dir
@@ -40,8 +44,10 @@ RULE_FILE_CRITICAL = 300   # 規則/文件檔案必須拆分值
 CODE_FILE_WARN = 300       # 程式碼檔案警戒值
 CODE_FILE_CRITICAL = 500   # 程式碼檔案必須拆分值
 
-# Auto-load 集合 token 預算（防止自動載入層回彈膨脹）
-AUTO_LOAD_BUDGET_TOKENS = 45_000
+# 常駐上限與檢討線的設定檔；檔案不存在或格式錯誤時用下列預設值
+BUDGET_CONFIG_REL = ".claude/config/auto-load-budget.yaml"
+AUTO_LOAD_BUDGET_TOKENS = 45_500
+REVIEW_HEADROOM_TOKENS = 1_500
 # Token 估算係數：tokens = int(chars / CHARS_PER_TOKEN)。
 # 校準依據（2026-06-12）：/context Memory files 同集合實測 38.9k tokens
 # vs 合計 chars 50.7k → 50.7k / 38.9k ≈ 1.30 chars/token（繁中為主集合）。
@@ -53,6 +59,8 @@ AT_REF_MAX_DEPTH = 1
 BUDGET_TOP_FILES = 3
 # @ 引用 pattern：行首或空白/括號後的 @path（僅取 .md 路徑，排除 email 與程式碼裝飾器）
 AT_REF_PATTERN = re.compile(r"(?:^|[\s(（])@([A-Za-z0-9_.\-/]+\.md)", re.MULTILINE)
+# 檔頭 YAML：第一行是 ---，到下一個單獨成行的 --- 為止
+FRONTMATTER_PATTERN = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
 # 掃描路徑和對應閾值
 SCAN_CONFIG = [
@@ -243,14 +251,49 @@ def collect_auto_load_files(root: Path) -> set[Path]:
     return files
 
 
-def measure_auto_load_budget(root: Path) -> tuple[int, list[tuple[str, int]]]:
-    """量測 auto-load 集合 token 總量。
+def has_paths_frontmatter(text: str) -> bool:
+    """檔頭 YAML 的 paths 至少有一個非空字串時為 True；沒有檔頭或解析失敗視為常駐（False）"""
+    match = FRONTMATTER_PATTERN.match(text)
+    if not match:
+        return False
+    try:
+        data = yaml.safe_load(match.group(1))
+    except (yaml.YAMLError, ValueError):  # 不存在的日期由 PyYAML 拋 ValueError
+        return False  # 平台讀不到 paths 就會每回合載入，計入常駐較保守
+    paths = data.get("paths") if isinstance(data, dict) else None
+    entries = paths if isinstance(paths, list) else [paths]
+    return any(isinstance(entry, str) and entry.strip() for entry in entries)
 
-    Returns:
-        (total_tokens, [(相對路徑, tokens)]) — 清單依 tokens 由大到小排序
-    """
+
+def collect_conditional_files(root: Path) -> set[Path]:
+    """條件載入的檔：rules/core/ 中有 paths 檔頭，且不在 CLAUDE.md 的 @ 引用鏈"""
+    always = resolve_at_references(root / "CLAUDE.md", root)
+    core_dir = root / ".claude" / "rules" / "core"
+    conditional: set[Path] = set()
+    for file_path in core_dir.glob("*.md"):
+        try:
+            text = file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue  # 單檔不可讀時跳過：量測為提醒性質
+        if file_path not in always and has_paths_frontmatter(text):
+            conditional.add(file_path)
+    return conditional
+
+
+def measure_auto_load_budget(root: Path) -> tuple[int, list[tuple[str, int]]]:
+    """量測常駐集合（不含條件載入的檔）token 總量，回傳格式同 _measure_files"""
+    return _measure_files(root, collect_auto_load_files(root) - collect_conditional_files(root))
+
+
+def measure_conditional_budget(root: Path) -> tuple[int, list[tuple[str, int]]]:
+    """量測條件載入的檔全部觸發時的 token 總量，回傳格式同 _measure_files"""
+    return _measure_files(root, collect_conditional_files(root))
+
+
+def _measure_files(root: Path, files: set[Path]) -> tuple[int, list[tuple[str, int]]]:
+    """Returns: (total_tokens, [(相對路徑, tokens)])，清單依 tokens 由大到小排序"""
     per_file: list[tuple[str, int]] = []
-    for file_path in collect_auto_load_files(root):
+    for file_path in files:
         try:
             char_count = len(file_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError):
@@ -261,6 +304,35 @@ def measure_auto_load_budget(root: Path) -> tuple[int, list[tuple[str, int]]]:
     per_file.sort(key=lambda item: -item[1])
     total_tokens = sum(tokens for _, tokens in per_file)
     return total_tokens, per_file
+
+
+def load_budget_config(root: Path) -> tuple[list[int], int]:
+    """讀設定檔，回傳 (歷次上限, 檢討線)；最後一個上限是現行值。
+
+    檔案不存在時用預設值；格式錯誤時寫 stderr 並用預設值。
+    """
+    path = root / BUDGET_CONFIG_REL
+    default = ([AUTO_LOAD_BUDGET_TOKENS], REVIEW_HEADROOM_TOKENS)
+    if not path.is_file():
+        return default
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        history = [int(entry["tokens"]) for entry in data["ceiling_history"]]
+        if not history:
+            raise ValueError("ceiling_history 為空")
+        headroom = int(data["review_headroom_tokens"])
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
+        sys.stderr.write(f"[file-size-guardian] {BUDGET_CONFIG_REL} 讀取失敗，改用預設上限: {exc!r}\n")
+        return default
+    return history, headroom
+
+
+def check_ceiling_history(history: list[int]) -> str | None:
+    """上限只降不升：有任何一次調高時回傳原因，否則回傳 None"""
+    for before, after in zip(history, history[1:]):
+        if after > before:
+            return f"上限由 {before} 調高為 {after}；上限只能調低，超過時收斂常駐規則或改為條件載入"
+    return None
 
 
 def _get_budget_state_path(root: Path) -> Path:
@@ -293,15 +365,26 @@ def save_budget_state(state_path: Path, total_tokens: int) -> None:
     state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _print_budget_report(total_tokens: int, per_file: list, previous_total: int | None) -> None:
-    """輸出 Auto-load 預算區塊：預算內一行摘要；超標附 top 3 體量檔與差值"""
-    budget_k = AUTO_LOAD_BUDGET_TOKENS // 1000
-    print(f"[Auto-load 預算] 集合 ~{total_tokens / 1000:.1f}k / {budget_k}k tokens")
+def _print_budget_report(
+    total_tokens: int, per_file: list, previous_total: int | None,
+    conditional: tuple[int, list], config: tuple[list[int], int],
+) -> None:
+    """輸出 Auto-load 預算區塊：一行摘要；餘裕低於檢討線加一行；超標附 top 3 體量檔與差值"""
+    history, review_headroom = config
+    ceiling = history[-1]
+    conditional_total, conditional_files = conditional
+    print(
+        f"[Auto-load 預算] 常駐 {total_tokens} / {ceiling} tokens；"
+        f"條件載入 {conditional_total} tokens（{len(conditional_files)} 檔）"
+    )
 
-    if total_tokens <= AUTO_LOAD_BUDGET_TOKENS:
+    headroom = ceiling - total_tokens
+    if headroom >= 0:
+        if headroom < review_headroom:
+            print(f"[INFO] 常駐餘裕 {headroom} tokens，低於檢討線 {review_headroom}：版本檢討時檢視自動載入規則")
         return
 
-    print(f"[WARNING] auto-load 集合超過預算 {budget_k}k tokens，建議收斂自動載入層")
+    print(f"[WARNING] 常駐集合超過上限 {ceiling} tokens，建議收斂自動載入層")
     print(f"  Top {BUDGET_TOP_FILES} 體量檔:")
     for rel, tokens in per_file[:BUDGET_TOP_FILES]:
         print(f"    {rel}: ~{tokens / 1000:.1f}k tokens")
@@ -320,7 +403,10 @@ def report_auto_load_budget(root: Path, logger) -> None:
         total_tokens, per_file = measure_auto_load_budget(root)
         state_path = _get_budget_state_path(root)
         previous_total = load_previous_budget_total(state_path)
-        _print_budget_report(total_tokens, per_file, previous_total)
+        _print_budget_report(
+            total_tokens, per_file, previous_total,
+            measure_conditional_budget(root), load_budget_config(root),
+        )
         save_budget_state(state_path, total_tokens)
     except Exception as exc:  # noqa: BLE001 — 失敗安全：任何量測異常皆不阻擋 session
         sys.stderr.write(f"[file-size-guardian] Auto-load 預算量測異常: {exc}\n")

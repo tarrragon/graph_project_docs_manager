@@ -5,6 +5,7 @@ monkeypatch 直接繞過，同 test_framework_issue.py 慣例）。
 """
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +24,14 @@ def _completed(returncode=0, stdout="", stderr=""):
     return subprocess.CompletedProcess(
         args=["gh"], returncode=returncode, stdout=stdout, stderr=stderr
     )
+
+
+def _graphql_no_comments(args):
+    """批次取留言的替身回應：查詢中的每張 issue 皆無留言。"""
+    query = next(x for x in args if x.startswith("query="))
+    empty = {"comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}
+    repository = {f"i{n}": empty for n in re.findall(r"issue\(number:\s*(\d+)\)", query)}
+    return _completed(stdout=json.dumps({"data": {"repository": repository}}))
 
 
 @pytest.fixture(autouse=True)
@@ -557,6 +566,8 @@ def test_init_prints_dedup_report_before_creating_sections(tmp_path, capsys):
         if args[:2] == ["gh", "api"] and "--paginate" in args:
             # 命中位置判定對候選 issue 讀取全部 comment（見 _has_comment_match）。
             return _completed(stdout=json.dumps([]))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return _graphql_no_comments(args)
         return _init_side_effect(post_urls, captured)(args, **kwargs)
 
     with mock.patch.object(section_comment.subprocess, "run", side_effect=_run):
@@ -1305,6 +1316,8 @@ def test_search_duplicates_unions_tokens_to_cover_cross_comment_terms():
         if args[:2] == ["gh", "api"] and "--paginate" in args:
             # 命中位置判定對候選 issue 讀取全部 comment（見 _has_comment_match）。
             return _completed(stdout=json.dumps([]))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return _graphql_no_comments(args)
         raise AssertionError(f"未預期的 gh 呼叫：{args}")
 
     with mock.patch.object(section_comment.subprocess, "run", side_effect=_run):
@@ -1325,6 +1338,8 @@ def test_search_duplicates_skips_failed_token_without_aborting_others(capsys):
             return _completed(stdout=json.dumps([{"number": 1, "title": "t", "url": "u", "state": "open"}]))
         if args[:2] == ["gh", "api"] and "--paginate" in args:
             return _completed(stdout=json.dumps([]))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return _graphql_no_comments(args)
         raise AssertionError(f"未預期的 gh 呼叫：{args}")
 
     with mock.patch.object(section_comment.subprocess, "run", side_effect=_run):
@@ -1352,6 +1367,8 @@ def test_search_duplicates_counts_skipped_hyphen_prefixed_token_and_still_unions
             raise AssertionError(f"未預期的 token：{token}")
         if args[:2] == ["gh", "api"] and "--paginate" in args:
             return _completed(stdout=json.dumps([]))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return _graphql_no_comments(args)
         raise AssertionError(f"未預期的 gh 呼叫：{args}")
 
     with mock.patch.object(section_comment.subprocess, "run", side_effect=_run):
@@ -2523,6 +2540,8 @@ def _dedup_run_with_failing_token(failing_token):
             return _completed(stdout=json.dumps([]))
         if args[:2] == ["gh", "api"] and "--paginate" in args:
             return _completed(stdout=json.dumps([]))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return _graphql_no_comments(args)
         raise AssertionError(f"未預期的 gh 呼叫：{args}")
 
     return _run
@@ -2559,3 +2578,366 @@ def test_search_duplicates_keeps_count_interface_for_init():
     ):
         _, skipped = section_comment.search_duplicates(["壞詞"])
     assert skipped == 1
+
+
+# --- git common dir 解析：不依賴 --path-format=absolute（git 2.31+）-----------
+# autouse fixture 會 stub _project_owner_prefix，此處取模組載入時的原函式。
+
+_REAL_PROJECT_OWNER_PREFIX = section_comment._project_owner_prefix
+
+
+def _fake_old_git(common_dir_output: str, seen: list):
+    """模擬 git 2.30：不認得的 --xxx 選項原樣印成一行（rc=0）。"""
+
+    def fake_run(cmd, *a, **kw):
+        seen.append(cmd)
+        lines = [common_dir_output if arg == "--git-common-dir" else arg
+                 for arg in cmd[cmd.index("rev-parse") + 1:]]
+        return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(lines) + "\n", stderr="")
+
+    return fake_run
+
+
+@pytest.mark.parametrize("relative", [True, False])
+def test_common_dir_callers_resolve_relative_and_absolute(tmp_path, monkeypatch, relative):
+    main = tmp_path / "my_repo"
+    main.mkdir()
+    monkeypatch.chdir(main)
+    out = ".git" if relative else str(main / ".git")
+    seen: list = []
+    monkeypatch.setattr(section_comment.subprocess, "run", _fake_old_git(out, seen))
+    assert _REAL_PROJECT_OWNER_PREFIX() == "my-repo"
+    assert section_comment._registry_path() == main.resolve() / ".git" / "pm-registry.json" or \
+        section_comment._registry_path() == main / ".git" / "pm-registry.json"
+    assert seen and all("--path-format=absolute" not in c for c in seen)
+
+
+# --- 寫入前拒絕空內容（tarrragon/claude#95）；正向對照見既有 update／init 測試 ---
+
+
+@pytest.mark.parametrize("blank", ["", " \n\t\n"])
+def test_update_rejects_blank_content(tmp_path, capsys, blank):
+    content_file = tmp_path / "content.md"
+    content_file.write_text(blank, encoding="utf-8")
+
+    with mock.patch.object(section_comment, "fetch_comment") as fetch, \
+            mock.patch.object(section_comment, "patch_comment") as patch:
+        rc = section_comment.main(["update", "1", "--content-file", str(content_file)])
+
+    assert rc == gh_common.EXIT_DEGRADED
+    assert "為空或只有空白" in capsys.readouterr().err
+    assert (fetch.call_count, patch.call_count) == (0, 0)
+
+
+@pytest.mark.parametrize("blank", ["", " \n\t", None])
+def test_init_rejects_blank_section(tmp_path, capsys, blank):
+    sections_file = tmp_path / "sections.json"
+    sections_file.write_text(
+        json.dumps([{"name": "甲", "content": "內容"}, {"name": "乙", "content": blank}]),
+        encoding="utf-8",
+    )
+
+    with mock.patch.object(section_comment, "post_comment") as post, \
+            mock.patch.object(section_comment, "fetch_comments", return_value=[]):
+        rc = section_comment.main(
+            ["init", "33", "--sections-file", str(sections_file), "--dedup-keywords", "k"]
+        )
+
+    assert rc == gh_common.EXIT_DEGRADED
+    assert "區段「乙」內容為空或只有空白，未送出" in capsys.readouterr().err
+    assert post.call_count == 0
+
+
+@pytest.mark.parametrize(
+    "flag", ["--all", "--consumer", "--issue", "--json", "--priority", "--stage", "--status"]
+)
+def test_registered_flags_stop_keyword_values(flag):
+    with mock.patch.object(section_comment, "search_duplicates") as search, \
+            mock.patch.object(section_comment, "render_dedup_report", return_value=""), \
+            pytest.raises(SystemExit) as exc:
+        search.return_value = ({}, [])
+        section_comment.main(["dedup", "--keywords", "k", flag])
+
+    assert exc.value.code == 2
+    assert search.call_count == 0
+    assert flag in section_comment._registered_flags(section_comment.build_parser())
+
+
+def test_write_paths_pass_comment_id_to_pending_sync(tmp_path, monkeypatch):
+    """init／add／update 把各區段自己的 comment id 傳給登記檔同步。"""
+    seen = []
+    monkeypatch.setattr(
+        section_comment, "sync_section_rows",
+        lambda *a, **k: seen.append(k.get("comment_id")) or (0, 0),
+    )
+    table = (
+        "| 來源票 | 做什麼 | acceptance 條數 | 優先級 | 階段 | 狀態 |\n|---|---|---|---|---|---|\n"
+        "| T1 | 事 | 1 | P1 | 可立即執行 | 待裁票 |\n"
+    )
+    content_file = tmp_path / "t.md"
+    content_file.write_text(table, encoding="utf-8")
+    sections_file = tmp_path / "sections.json"
+    sections_file.write_text(
+        json.dumps([{"name": "待辦與來源甲", "content": table},
+                    {"name": "待辦與來源乙", "content": table}]),
+        encoding="utf-8",
+    )
+    owner = "test-session-0123abcd"
+    monkeypatch.setattr(section_comment, "resolve_write_owner", lambda given: owner)
+    existing = {
+        "body": f"<!-- section: 待辦與來源甲 owner: {owner} -->\n舊",
+        "issue_url": "https://api.github.com/repos/o/r/issues/33",
+    }
+    posted = [{"id": n, "html_url": "u"} for n in (11, 12, 13)]
+
+    with mock.patch.object(section_comment, "post_comment", side_effect=posted), \
+            mock.patch.object(section_comment, "patch_comment"), \
+            mock.patch.object(section_comment, "fetch_comment", return_value=existing), \
+            mock.patch.object(section_comment, "fetch_comments", return_value=[]), \
+            mock.patch.object(section_comment, "fetch_body", return_value=""), \
+            mock.patch.object(section_comment, "write_body", return_value=0), \
+            mock.patch.object(section_comment, "search_duplicates", return_value=({}, [])), \
+            mock.patch.object(section_comment, "render_dedup_report", return_value=""):
+        section_comment.main(
+            ["init", "33", "--sections-file", str(sections_file), "--dedup-keywords", "k"]
+        )
+        section_comment.main(
+            ["add", "33", "--name", "待辦與來源丙", "--content-file", str(content_file)]
+        )
+        section_comment.main(["update", "99", "--content-file", str(content_file)])
+
+    assert [str(cid) for cid in seen] == ["11", "12", "13", "99"]
+
+
+# --- todo --rebuild-pending ---
+
+
+def _todo_table(*tickets_with_status):
+    rows = "".join(
+        f"| {t} | 事 | 1 | P1 | 可立即執行 | {s} |\n" for t, s in tickets_with_status
+    )
+    return (
+        "| 來源票 | 做什麼 | acceptance 條數 | 優先級 | 階段 | 狀態 |\n"
+        "|---|---|---|---|---|---|\n" + rows
+    )
+
+
+def _section(comment_id, name, owner, content):
+    return {"id": comment_id, "body": f"<!-- section: {name} owner: {owner} -->\n{content}"}
+
+
+_REBUILD_COMMENTS = [
+    _section(11, "待辦與來源甲", "test-session-0123abcd", _todo_table(("A", "待裁票"), ("D", "已裁票"))),
+    _section(12, "待辦與來源乙", "test-session-0123abcd", _todo_table(("B", "待裁票"))),
+    _section(13, "待辦與來源丙", "moved-consumer-0123abcd", _todo_table(("C", "待裁票"))),
+    _section(14, "待辦與來源丁", "other-consumer-0123abcd", _todo_table(("Z", "待裁票"))),
+    _section(15, "當前結論", "test-session-0123abcd", _todo_table(("Y", "待裁票"))),
+]
+
+
+@pytest.fixture
+def rebuild_root(tmp_path, monkeypatch):
+    """登記檔根指向 tmp_path；擁有登記檔含一張 owner 已移交的 issue。"""
+    import owned_issues_registry
+    import todo_pending_registry
+
+    monkeypatch.setattr(section_comment, "preflight", lambda: 0)
+    # 本節驗證真實寫入，還原被 autouse stub 掉的同步函式
+    monkeypatch.setattr(
+        section_comment, "sync_section_rows", todo_pending_registry.sync_section_rows
+    )
+    monkeypatch.setattr(owned_issues_registry, "get_shared_state_root", lambda root=None: tmp_path)
+    monkeypatch.setattr(section_comment, "get_shared_state_root", lambda root=None: tmp_path)
+    owned_issues_registry.write_registry(
+        [{"number": 33, "owner": "moved-consumer-0123abcd", "updated_at": "t"}]
+    )
+    todo_pending_registry.registry_path(tmp_path).write_text("{bad", encoding="utf-8")
+    return tmp_path
+
+
+def test_rebuild_pending_restores_all_sections_from_corrupt_file(rebuild_root):
+    import todo_pending_registry
+
+    with mock.patch.object(section_comment, "fetch_comments", return_value=_REBUILD_COMMENTS):
+        assert section_comment.main(["todo", "--rebuild-pending"]) == 0
+
+    entries = todo_pending_registry.pending_entries(rebuild_root)
+    assert sorted((e["source_ticket"], e["comment_id"]) for e in entries) == [
+        ("A", "11"), ("B", "12"), ("C", "13"),
+    ]
+    path = todo_pending_registry.registry_path(rebuild_root)
+    assert Path(f"{path}.corrupt").read_text(encoding="utf-8") == "{bad"
+
+
+def test_rebuild_pending_gh_failure_leaves_file_untouched(rebuild_root, capsys):
+    import todo_pending_registry
+
+    with mock.patch.object(section_comment, "fetch_comments", side_effect=RuntimeError("gh down")):
+        assert section_comment.main(["todo", "--rebuild-pending"]) == gh_common.EXIT_DEGRADED
+
+    path = todo_pending_registry.registry_path(rebuild_root)
+    assert path.read_text(encoding="utf-8") == "{bad"
+    assert not Path(f"{path}.corrupt").exists()
+    assert "gh down" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("owned_content", [None, "{bad"])
+def test_rebuild_pending_requires_owned_registry(rebuild_root, capsys, owned_content):
+    import owned_issues_registry
+
+    owned = owned_issues_registry.registry_path()
+    owned.unlink()
+    if owned_content is not None:
+        owned.write_text(owned_content, encoding="utf-8")
+
+    with mock.patch.object(section_comment, "fetch_comments") as fetch:
+        assert section_comment.main(["todo", "--rebuild-pending"]) == gh_common.EXIT_DEGRADED
+
+    fetch.assert_not_called()
+    assert "rebuild-owned" in capsys.readouterr().err
+
+
+def test_rebuild_pending_write_failure_exits_degraded(rebuild_root, monkeypatch):
+    import todo_pending_registry
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(todo_pending_registry, "_write_atomic", fail)
+    with mock.patch.object(section_comment, "fetch_comments", return_value=_REBUILD_COMMENTS):
+        assert section_comment.main(["todo", "--rebuild-pending"]) == gh_common.EXIT_DEGRADED
+
+
+def test_rebuild_pending_is_exclusive_with_scope_flags():
+    parser = section_comment.build_parser()
+    assert parser.parse_args(["todo", "--rebuild-pending"]).rebuild_pending
+    for extra in (["--all"], ["--issue", "33"]):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["todo", "--rebuild-pending", *extra])
+
+
+# --- dedup：批次取留言（留言 API 呼叫次數不隨命中張數線性增長） ---
+
+
+def _comments_for(number: int) -> list:
+    """假 issue 的留言：3 的倍數含 alpha、101 號的 alpha 在第 101 則。"""
+    bodies = [f"note {number}"]
+    if number % 3 == 0:
+        bodies.append("Alpha in comment")
+    if number == 101:
+        bodies = ["filler"] * 100 + ["alpha beyond first page"]
+    return [{"body": body} for body in bodies]
+
+
+def _graphql_issue(number: int) -> dict:
+    comments = _comments_for(number)
+    return {
+        "comments": {
+            "nodes": comments[:100],
+            "pageInfo": {"hasNextPage": len(comments) > 100},
+        }
+    }
+
+
+class _FakeGh:
+    """gh 替身：記錄留言 API 呼叫；`graphql_mode` 控制批次查詢的失敗形態。"""
+
+    def __init__(self, numbers: list, graphql_mode: str = "ok", rest_fails: bool = False):
+        self.numbers = numbers
+        self.graphql_mode = graphql_mode
+        self.rest_fails = rest_fails
+        self.graphql_calls: list = []
+        self.rest_calls: list = []
+
+    def __call__(self, args, *a, **kw):
+        if args[:3] == ["gh", "search", "issues"]:
+            hits = [
+                {"number": n, "title": f"t{n}", "body": "", "url": "u", "state": "open"}
+                for n in self.numbers
+            ]
+            return _completed(stdout=json.dumps(hits))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return self._graphql(args)
+        number = int(args[2].split("/")[-2])
+        self.rest_calls.append(number)
+        if self.rest_fails:
+            return _completed(returncode=1, stderr="rest down")
+        return _completed(stdout=json.dumps(_comments_for(number)))
+
+    def _graphql(self, args):
+        query = next(x for x in args if x.startswith("query="))
+        numbers = [int(n) for n in re.findall(r"issue\(number:\s*(\d+)\)", query)]
+        self.graphql_calls.append(numbers)
+        if self.graphql_mode == "fail":
+            return _completed(returncode=1, stderr="graphql down")
+        if self.graphql_mode == "timeout":
+            raise subprocess.TimeoutExpired(args, 60)
+        if self.graphql_mode == "bad_json":
+            return _completed(stdout="<html>")
+        if self.graphql_mode == "bad_shape":
+            broken = {f"i{n}": {"comments": {"nodes": None}} for n in numbers}
+            return _completed(stdout=json.dumps({"data": {"repository": broken}}))
+        repository = {f"i{n}": _graphql_issue(n) for n in numbers}
+        if self.graphql_mode == "partial":
+            for n in numbers[::2]:
+                repository[f"i{n}"] = None
+            payload = {"data": {"repository": repository}, "errors": [{"message": "x"}]}
+            return _completed(returncode=1, stdout=json.dumps(payload))
+        return _completed(stdout=json.dumps({"data": {"repository": repository}}))
+
+
+def _run_search(fake: _FakeGh) -> list:
+    with mock.patch("subprocess.run", side_effect=fake):
+        results, skipped = section_comment.search_duplicates(["alpha note"])
+    assert skipped == 0
+    return [(i["number"], i["matched_tokens"], i["hit_fields"]) for i in results["alpha note"]]
+
+
+def _expected_hits(numbers: list) -> list:
+    """逐張抓取路徑的結果：以每張 issue 的全部留言比對。"""
+    def fields(n):
+        text = " ".join(c["body"] for c in _comments_for(n)).lower()
+        return ["comments"] if ("alpha" in text or "note" in text) else []
+
+    return [(n, ["alpha", "note"], fields(n)) for n in sorted(numbers)]
+
+
+def test_dedup_comment_api_calls_fewer_than_hit_count():
+    fake = _FakeGh(list(range(1, 39)))
+    assert _run_search(fake) == _expected_hits(fake.numbers)
+    assert len(fake.graphql_calls) + len(fake.rest_calls) < 38
+    assert [len(c) for c in fake.graphql_calls] == [20, 18]
+    assert fake.rest_calls == []
+
+
+@pytest.mark.parametrize("mode", ["fail", "timeout", "bad_json", "bad_shape", "partial"])
+def test_dedup_graphql_failure_falls_back_to_per_issue_fetch(mode, capsys):
+    fake = _FakeGh(list(range(1, 26)), graphql_mode=mode)
+    assert _run_search(fake) == _expected_hits(fake.numbers)
+    assert "WARNING" in capsys.readouterr().err
+    if mode == "partial":
+        missing = [n for chunk in fake.graphql_calls for n in chunk[::2]]
+    else:
+        missing = fake.numbers
+    assert sorted(fake.rest_calls) == sorted(missing)
+
+
+def test_dedup_graphql_timeout_stops_remaining_batches():
+    fake = _FakeGh(list(range(1, 39)), graphql_mode="timeout")
+    assert _run_search(fake) == _expected_hits(fake.numbers)
+    assert len(fake.graphql_calls) == 1
+    assert sorted(fake.rest_calls) == fake.numbers
+
+
+def test_dedup_issue_over_100_comments_fetched_in_full():
+    fake = _FakeGh([100, 101])
+    assert _run_search(fake) == _expected_hits([100, 101])
+    assert len(fake.graphql_calls) == 1
+    assert fake.rest_calls == [101]
+
+
+def test_dedup_all_comment_fetches_failing_warns_without_abort(capsys):
+    fake = _FakeGh([3, 4], graphql_mode="fail", rest_fails=True)
+    assert [(n, f) for n, _, f in _run_search(fake)] == [(3, []), (4, [])]
+    assert "WARNING" in capsys.readouterr().err
+

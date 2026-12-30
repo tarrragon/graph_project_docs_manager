@@ -5,12 +5,12 @@
 
 import { describe, expect, test } from 'claude-code/testing'
 
-import { TICKET_349 } from './fixtures'
+import { TICKET_349, sessionJson } from './fixtures'
 import { groupToggleKey, laneGroupId } from '../hooks/layout'
 import { MERGE_LOG_PATH } from '../hooks/mergeGate'
 import { ticketFileCandidates } from '../hooks/shared'
 import { USER_TODOS_GROUP_ID } from '../hooks/userTodos'
-import { COORDINATION_TICKET, PANE_TEST_TIMEOUT_MS, sessionStub, startBoard } from './paneHarness'
+import { COORDINATION_TICKET, NOW_MS, PANE_TEST_TIMEOUT_MS, SESSIONS, childrenOf, sessionStub, startBoard, textsOf } from './paneHarness'
 
 const COORDINATION_TICKET_FILE = ticketFileCandidates(COORDINATION_TICKET)[0] ?? ''
 /** 佇列票 337.3（L13 的佇列）的票檔路徑。 */
@@ -59,6 +59,61 @@ describe('Pane：用戶待辦', () => {
     const lane7 = await ui.find({ type: 'Button', key: groupToggleKey(laneGroupId(7)) })
     expect(drawn.indexOf('用戶待辦（5）')).toBeGreaterThanOrEqual(0)
     expect(drawn.indexOf('用戶待辦（5）')).toBeLessThan(drawn.indexOf(lane7?.text ?? '\u0000'))
+    await ui.unmount()
+  })
+
+  test('項與項之間空一行，含欄位的項各欄分行縮排', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+    const command = `claude -n 拆檔 --autocompact 400k --settings '{"autoCompactEnabled":true}'`
+    const coordination = withSolutionLines([
+      '**用戶待辦**（560）：裁定標注',
+      `**用戶待辦**（L88-開線）：開一個 session 接 L88。在哪裡：專案根目錄的新終端機。命令：${command} 時機：隨時。做完：不用回報`,
+    ])
+    const { ui } = await startBoard($, on, sessionStub({ [`/repo/${COORDINATION_TICKET_FILE}`]: coordination }))
+    const texts = textsOf(childrenOf(await ui.drawn()))
+    const from = texts.indexOf('裁定標注｜560')
+    expect(texts.slice(from, from + 7)).toEqual([
+      '裁定標注｜560',
+      ' ',
+      '開一個 session 接 L88｜L88-開線',
+      '  在哪裡：專案根目錄的新終端機',
+      `  命令：${command}`,
+      '  時機：隨時',
+      '  做完：不用回報',
+    ])
+    await ui.unmount()
+  })
+
+  /** L7 有一則 compact 待辦、session 閒置的檔案組；回傳的 files 可在看板開啟後再加來源紀錄。 */
+  const compactTodoFiles = (): Record<string, string> => ({
+    [`/repo/${COORDINATION_TICKET_FILE}`]:
+      '---\nstatus: in_progress\n---\n## Solution\n**L7 現行佇列**（看板）：351\n**用戶待辦**（L7-compact）：壓縮。命令：/compact 時機：隨時。\n',
+    [`${SESSIONS}/1.json`]: sessionJson({ pid: 1, name: '看板', status: 'idle', cwd: '/repo', sessionId: 'aaaaaaaa-1', statusUpdatedAt: NOW_MS }),
+  })
+  const DIAGNOSTIC_LOG = '/repo/.claude/hook-logs/session-source-diagnostic/diagnostic.log'
+  /** 看板開啟 20 秒後的一筆 compact 來源紀錄（本地時間字串）。 */
+  const compactLogLine = (): string => {
+    const later = new Date(NOW_MS + 20_000)
+    const local = new Date(later.getTime() - later.getTimezoneOffset() * 60_000).toISOString().slice(0, 19)
+    return `[${local}] source=compact session_id=aaaaaaaa\n`
+  }
+
+  test('看板開著、之後來源紀錄才出現 compact，line_status 列出 compact 待辦已完成', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+    const files = compactTodoFiles()
+    const { ui, clock } = await startBoard($, on, { files, sessionEntries: ['1.json'], sessionRoot: '/repo' })
+    const lineStatus = async () => JSON.stringify(await $.tool.call({ tool: 'mcp__line-board__line_status', input: {} }))
+    expect(await lineStatus()).not.toContain('compact 待辦已完成')
+    files[DIAGNOSTIC_LOG] = compactLogLine()
+    await clock.advance(31_000)
+    expect(await lineStatus()).toContain('L7 compact 待辦已完成')
+    await ui.unmount()
+  })
+
+  test('首次看到時間由看板刷新記下：compact 之前沒呼叫過 line_status 也列出', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+    const files = compactTodoFiles()
+    const { ui, clock } = await startBoard($, on, { files, sessionEntries: ['1.json'], sessionRoot: '/repo' })
+    files[DIAGNOSTIC_LOG] = compactLogLine()
+    await clock.advance(31_000)
+    expect(JSON.stringify(await $.tool.call({ tool: 'mcp__line-board__line_status', input: {} }))).toContain('L7 compact 待辦已完成')
     await ui.unmount()
   })
 

@@ -14,7 +14,7 @@
 - 單一文件架構：每個 Ticket 的設計、執行日誌、狀態追蹤都在同一個檔案中
 - 獨立操作：主線程和代理人可以獨立查詢和更新狀態
 
-**方法論版本**：v3.0.0（Frontmatter 版 - 單一文件架構）
+**方法論版本**：v3.0.1（Frontmatter 版 - 單一文件架構）
 
 **與其他方法論的關係**：
 
@@ -55,7 +55,7 @@ v3.0 將「狀態追蹤 + 5W1H 設計 + 執行日誌」三者合併到單一 `{v
 
 ### 2.1 檔案位置和命名
 
-Ticket 檔案依三層版本結構存放（`major / minor / patch`），命名規則固定為 `{VERSION}-W{WAVE}-{SEQ}.md`：
+Ticket 檔案依三層版本結構存放（`major / minor / patch`），檔名即票號，格式見 `.claude/references/ticket-id-conventions.md` 第 1 節：
 
 ```text
 docs/work-logs/
@@ -63,13 +63,13 @@ docs/work-logs/
     └── v0.18/                       # minor 版本 group
         └── v0.18.0/                 # patch 版本資料夾
             ├── tickets/             # Ticket 檔案目錄
-            │   └── {VERSION}-W{WAVE}-{SEQ}.md
+            │   └── <票號>.md
             └── v0.18.0-main.md      # 主版本日誌
 ```
 
 - 版本資料夾：`vX.Y.Z`
 - Tickets 目錄：`tickets/`
-- Ticket 檔案：`{VERSION}-W{WAVE}-{SEQ}.md`
+- Ticket 檔案：`<票號>.md`
 - 舊版本 `v0.15.x` 為 CSV 格式（唯讀，未轉三層結構），相容處理見衛星檔
 
 ### 2.2 Frontmatter 欄位定義
@@ -80,7 +80,7 @@ frontmatter 是 Ticket 的設計與狀態 schema，分為識別、職責、5W1H�
 
 | 欄位 | 類型 | 必填 | 說明 |
 | ---- | ---- | ---- | ---- |
-| `ticket_id` | string | 是 | 票號（格式：`{VERSION}-W{WAVE}-{SEQ}`） |
+| `ticket_id` | string | 是 | 票號（格式見 ticket-id-conventions.md） |
 | `version` | string | 是 | 版本號（例如：`0.16.0`） |
 | `wave` | int | 是 | Wave 編號（1, 2, 3...） |
 

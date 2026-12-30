@@ -11,7 +11,7 @@ skill 內容跨專案流動時，來源專案的檔案路徑、版本號、腳�
 |------|------|------|
 | MISSING_PATH | blocking | 引用的路徑其頂層目錄存在於本專案，但該檔不存在 |
 | MISSING_SCRIPT | blocking | 指示執行的腳本在本專案與 skill 目錄皆不存在 |
-| FOREIGN_TICKET_ID | advisory | ticket ID 的版本段在 docs/work-logs/ 找不到對應目錄 |
+| FOREIGN_TICKET_ID | advisory | ticket ID 的版本段在 docs/work-logs/ 找不到對應目錄；新格式（<標籤>-<流水號>）為該標籤在 docs/work-logs/ 沒有任何票檔 |
 
 **為何 FOREIGN_TICKET_ID 只作 advisory**：跨專案共享的 skill 引用其開發歷史的
 ticket ID 是既有的大量存量（DOC-010 的範疇），與「他專案殘留內容」是不同的問題。
@@ -45,6 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib.skill_case_guard import warn_skill_md_case_mismatch
+from lib.ticket_id_pattern import LEAK_WITH_SUFFIX_RE, RESIDUE_BOUNDED_RE
 
 EXEMPT_MARKER = "skill-residue-exempt"
 
@@ -73,7 +74,7 @@ _PATH_RE = re.compile(r"(?<![\w./-])((?:lib|test|tests)/[A-Za-z0-9_./-]+\.(?:dar
 _SCRIPT_RE = re.compile(
     r"(?:uv run|python3?|dart run|node)\s+((?:\./)?[.A-Za-z0-9_/-]+\.(?:py|dart|ts|js))"
 )
-_TICKET_ID_RE = re.compile(r"\b(\d+\.\d+\.\d+)-W\d+-\d+(?:\.\d+)*\b")
+_TICKET_ID_RE = RESIDUE_BOUNDED_RE
 
 
 BLOCKING_KINDS = frozenset({"MISSING_PATH", "MISSING_SCRIPT"})
@@ -170,8 +171,22 @@ def _version_is_known(version: str, versions: set[str]) -> bool:
     return any(".".join(parts[: i + 1]) in versions for i in range(len(parts)))
 
 
+def _foreign_tag_ids(line: str, project_root: Path) -> list[str]:
+    """行內屬於他專案的新格式票號：以標籤（字母）開頭，且該標籤在本專案沒有任何票檔。
+
+    命中才查檔案，沒有新格式票號的行不碰檔案系統。
+    """
+    worklog = project_root / "docs" / "work-logs"
+    ids = [m.group(1) for m in LEAK_WITH_SUFFIX_RE.finditer(line) if m.group(1)[0].isalpha()]
+    return [i for i in ids if not any(worklog.rglob(f"tickets/{i.partition('-')[0]}-*.md"))]
+
+
 def _resolvable(ref: str, project_root: Path, skill_dir: Path | None) -> bool:
     """Whether the reference points at something that exists.
+
+    The `.claude/` root (skill_dir's grandparent) and every sibling skill's
+    subtree are also tried, so framework-relative references such as
+    `lib/hook_io.py` resolve even when the project root has its own lib/.
 
     Three roots are tried before calling a reference broken. Beyond the project
     root and the skill directory, the skill's whole subtree is searched by
@@ -185,8 +200,13 @@ def _resolvable(ref: str, project_root: Path, skill_dir: Path | None) -> bool:
         return False
     if (skill_dir / ref).exists():
         return True
+    claude_root = skill_dir.parent.parent
+    if (claude_root / ref).exists():
+        return True
     tail = Path(ref).name
-    return any(skill_dir.rglob(tail))
+    if any(skill_dir.rglob(tail)):
+        return True
+    return any(skill_dir.parent.glob(f"*/**/{tail}"))
 
 
 def scan_file(
@@ -229,6 +249,8 @@ def scan_file(
             if _version_is_known(match.group(1), versions):
                 continue
             found.append(Residue(skill, path, lineno, "FOREIGN_TICKET_ID", match.group(0)))
+        for ticket_id in _foreign_tag_ids(line, project_root):
+            found.append(Residue(skill, path, lineno, "FOREIGN_TICKET_ID", ticket_id))
 
     return found
 

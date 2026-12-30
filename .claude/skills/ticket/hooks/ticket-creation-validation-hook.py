@@ -10,6 +10,10 @@ PostToolUse Hook: ticket-creation-validation-hook.py
 
 驗證新建立的 Ticket 是否包含完整的 decision_tree_path 欄位。
 
+為何需要: 缺 decision_tree_path 的票無法追溯派發依據。
+來源: 不明，由行為反推
+對應規則: .claude/pm-rules/agent-dispatch-enforcement.md〈派發記錄要求〉
+
 觸發條件：
   - Hook 類型: PostToolUse (Write 工具執行後)
   - 檔案路徑: 符合 docs/work-logs/**/tickets/*.md 模式（版本目錄可為任意層數）

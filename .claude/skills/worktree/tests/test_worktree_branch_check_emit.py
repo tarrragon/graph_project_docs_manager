@@ -29,7 +29,8 @@ def _run(monkeypatch, command, result, target_warning=None):
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
     monkeypatch.setattr(hook.sys.stdin, "isatty", lambda: False, raising=False)
     monkeypatch.setattr(hook, "check_git_state", lambda: result)
-    monkeypatch.setattr(hook, "check_target_branch", lambda: target_warning)
+    monkeypatch.setattr(hook, "check_target_branch", lambda *_args: target_warning)
+    monkeypatch.setattr(hook, "get_worktree_list", lambda: [])
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = hook.main()
@@ -44,7 +45,7 @@ def _dirty_result():
 
 
 def test_unmerged_progress_emits_additional_context(monkeypatch):
-    code, out, err = _run(monkeypatch, "git push origin main", _dirty_result())
+    code, out, err = _run(monkeypatch, "git push origin feat-a feat-b", _dirty_result())
     assert code == 0
     assert err == ""
     hso = json.loads(out)["hookSpecificOutput"]
@@ -55,7 +56,7 @@ def test_unmerged_progress_emits_additional_context(monkeypatch):
 
 def test_target_branch_and_unmerged_merge_into_single_output(monkeypatch):
     code, out, err = _run(
-        monkeypatch, "git merge feat-a", _dirty_result(), "[WARNING] 目標分支不符"
+        monkeypatch, "git merge feat-a feat-b", _dirty_result(), "[WARNING] 目標分支不符"
     )
     assert code == 0
     assert err == ""

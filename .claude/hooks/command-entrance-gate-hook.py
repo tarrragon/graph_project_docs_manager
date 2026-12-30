@@ -5,21 +5,20 @@
 # ///
 
 """
-Command Entrance Gate Hook - 阻塞式驗證
+Command Entrance Gate Hook - 引導式提醒
 
-在接收開發/測試/調整命令時進行嚴格驗證，阻止無效的操作。
+在接收開發/測試/調整命令時檢查對應的 Ticket，缺漏時附引導，不阻擋。
 
 功能：
 - 識別開發/測試/調整命令（行為分離原則）
 - 驗證 Ticket 是否存在且已認領
 - 驗證 Ticket 是否包含決策樹欄位
 - 優先掃描當前活躍版本（來自 todolist.yaml 的 current_version）
-- 無效時阻止執行（exit code 2）
+- 無對應 Ticket 或未認領時放行並注入引導
 - 有效時允許執行（exit code 0）
 
 Exit Code：
-- 0 (EXIT_SUCCESS): 命令允許執行（非開發命令或 Ticket 驗證通過）
-- 2 (EXIT_BLOCK): 阻止執行（開發命令但 Ticket 驗證失敗）
+- 0 (EXIT_SUCCESS): 一律放行，需要時附引導
 - 1 (EXIT_ERROR): Hook 執行錯誤
 
 Hook 類型: UserPromptSubmit
@@ -46,7 +45,7 @@ Hook 類型: UserPromptSubmit
 2. 如果是開發命令，必須存在 pending 或 in_progress 的 Ticket
 3. 如果 Ticket 狀態為 pending，放行並注入認領引導（不阻擋）
 4. 如果 Ticket 已認領，必須包含決策樹欄位（decision_tree_path 或 ## 決策樹）
-5. 所有驗證通過才允許執行
+5. 任一項不符都放行，只附引導或提醒
 
 版本過濾（v3.4.0 更新）：
 - 優先掃描當前活躍版本的 Ticket（來自 docs/todolist.yaml 的 current_version 欄位）
@@ -244,7 +243,6 @@ LONG_TEXT_THRESHOLD = 50
 # Exit Code
 EXIT_SUCCESS = 0
 EXIT_ERROR = 1
-EXIT_BLOCK = 2
 
 # 引導式互動訊息：開發命令無對應 Ticket 時，改為放行 + 注入此 context，
 # 指示主線程用 AskUserQuestion 詢問下一步，取代硬阻擋（exit 2）。
@@ -763,7 +761,7 @@ def get_latest_pending_ticket(
 
 def check_ticket_status(prompt: Optional[str] = None, logger=None) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
     """
-    檢查 Ticket 狀態（阻塞式）
+    檢查 Ticket 狀態
 
     此函式執行三層驗證：
     1. Ticket 是否存在；pending 且與 prompt 相關時放行並回傳認領引導（不阻擋）
@@ -791,7 +789,7 @@ def check_ticket_status(prompt: Optional[str] = None, logger=None) -> Tuple[bool
     if ticket_info is None:
         msg = GateMessages.TICKET_NOT_FOUND_ERROR
 
-        logger.warning("未找到待處理 Ticket - 阻止執行")
+        logger.warning("未找到待處理 Ticket - 改為引導")
         return False, msg, None, None
 
     ticket_id, status, content = ticket_info
@@ -813,32 +811,26 @@ def check_ticket_status(prompt: Optional[str] = None, logger=None) -> Tuple[bool
         logger.info(f"Ticket {ticket_id} 為 pending 且與 prompt 相關 - 放行並注入認領引導")
         return True, None, ticket_id, guidance
 
+    # get_latest_pending_ticket 只回傳 pending 與 in_progress，以下為 in_progress
     # 驗證 2：Ticket 是否包含決策樹欄位
-    if status == "in_progress":
-        if not validate_ticket_has_decision_tree(content, logger):
-            # 提醒而非阻擋：UserPromptSubmit exit 2 會丟棄整則 prompt，分不出用戶輸入
-            # 與跨 session 訊息；缺欄的阻擋留給 claim／complete 等寫入點。
-            msg = format_message(GateMessages.DECISION_TREE_MISSING_REMINDER, ticket_id=ticket_id)
-            logger.warning(f"Ticket {ticket_id} 缺少決策樹欄位 - 放行並注入提醒")
-            return True, None, ticket_id, msg
+    if not validate_ticket_has_decision_tree(content, logger):
+        # 提醒而非阻擋：UserPromptSubmit exit 2 會丟棄整則 prompt，分不出用戶輸入
+        # 與跨 session 訊息；缺欄的阻擋留給 claim／complete 等寫入點。
+        msg = format_message(GateMessages.DECISION_TREE_MISSING_REMINDER, ticket_id=ticket_id)
+        logger.warning(f"Ticket {ticket_id} 缺少決策樹欄位 - 放行並注入提醒")
+        return True, None, ticket_id, msg
 
-        # 驗證 3：Ticket 與 prompt 的關聯性（soft check，不阻塊）
-        relevance_warning = None
-        if prompt:
-            is_relevant, warning = check_ticket_relevance(prompt, ticket_id, content, logger)
-            if not is_relevant:
-                relevance_warning = warning
-                logger.warning(f"Ticket {ticket_id} 與 prompt 無關聯，但允許繼續")
+    # 驗證 3：Ticket 與 prompt 的關聯性（soft check，不阻塊）
+    relevance_warning = None
+    if prompt:
+        is_relevant, warning = check_ticket_relevance(prompt, ticket_id, content, logger)
+        if not is_relevant:
+            relevance_warning = warning
+            logger.warning(f"Ticket {ticket_id} 與 prompt 無關聯，但允許繼續")
 
-        # 所有驗證通過
-        logger.info(f"Ticket {ticket_id} 驗證通過，允許繼續")
-        return True, None, ticket_id, relevance_warning
-
-    # 未知狀態
-    msg = format_message(GateMessages.TICKET_STATUS_UNKNOWN_ERROR, ticket_id=ticket_id, status=status)
-
-    logger.warning(f"Ticket {ticket_id} 狀態不明 ({status}) - 阻止執行")
-    return False, msg, ticket_id, None
+    # 所有驗證通過
+    logger.info(f"Ticket {ticket_id} 驗證通過，允許繼續")
+    return True, None, ticket_id, relevance_warning
 
 # ============================================================================
 # 輸出生成
@@ -870,9 +862,6 @@ def generate_hook_output(
     Returns:
         dict - Hook 輸出 JSON
     """
-    # 決定是否阻止：引導式情境放行（不阻擋），僅注入引導 context
-    should_block = is_dev_cmd and not is_valid and not is_guidance
-
     output = {
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit"
@@ -897,10 +886,10 @@ def generate_hook_output(
         "is_development_command": is_dev_cmd,
         "ticket_validation_passed": is_valid,
         "ticket_id": ticket_id,
-        "should_block": should_block,
+        "should_block": False,
         "is_guidance": is_guidance,
         "has_relevance_warning": relevance_warning is not None,
-        "exit_code": "EXIT_BLOCK" if should_block else "EXIT_SUCCESS",
+        "exit_code": "EXIT_SUCCESS",
         "timestamp": datetime.now().isoformat()
     }
 
@@ -923,10 +912,10 @@ def main() -> int:
     5. 如果是開發命令，驗證 Ticket 狀態和決策樹欄位
     6. 生成 Hook 輸出
     7. 儲存日誌
-    8. 決定 exit code（阻塞式）
+    8. 回傳 exit code（一律放行）
 
     Returns:
-        int - Exit code (EXIT_SUCCESS, EXIT_BLOCK, 或 EXIT_ERROR)
+        int - Exit code (EXIT_SUCCESS 或 EXIT_ERROR)
     """
     logger = setup_hook_logging("command-entrance-gate")
     try:
@@ -977,9 +966,8 @@ def main() -> int:
             logger.info(f"Ticket 驗證結果: is_valid={is_valid}, ticket_id={ticket_id}, has_warning={relevance_warning is not None}")
 
         # 步驟 5.5: 判別引導式情境
-        # 無對應 Ticket（驗證失敗且 ticket_id 為 None）→ 引導式放行；
-        # Ticket 存在但畸形 / 未認領（ticket_id 非 None）→ 維持硬阻擋。
-        is_guidance = is_dev_cmd and not is_valid and ticket_id is None
+        # 驗證失敗只來自「無對應 Ticket」→ 引導式放行
+        is_guidance = is_dev_cmd and not is_valid
         guidance_msg = GUIDANCE_NO_TICKET if is_guidance else None
         if is_guidance:
             logger.info("無對應 Ticket，改為引導式放行（注入 AskUserQuestion 引導 context）")
@@ -992,8 +980,6 @@ def main() -> int:
         print(json.dumps(hook_output, ensure_ascii=False, indent=2))
 
         # 步驟 7: 儲存日誌
-        should_block = is_dev_cmd and not is_valid and not is_guidance
-        status = "BLOCKED" if should_block else "ALLOWED"
         warning_status = "WITH_WARNING" if relevance_warning is not None else "OK"
         log_entry = f"""[{datetime.now().isoformat()}]
   Prompt: {prompt[:100]}...
@@ -1001,21 +987,12 @@ def main() -> int:
   TicketValidationPassed: {is_valid}
   TicketID: {ticket_id}
   RelevanceWarning: {warning_status}
-  Status: {status}
+  Status: ALLOWED
 
 """
         save_check_log("command-entrance-gate", log_entry, logger)
 
-        # 步驟 8: 決定 exit code
-        # 阻擋僅限「Ticket 存在但畸形 / 未認領」（is_guidance=False）；
-        # 無 Ticket 的引導式情境（is_guidance=True）放行（exit 0），引導 context 已注入 stdout。
-        if should_block:
-            logger.warning(GateMessages.COMMAND_GATE_BLOCKED)
-            # 將錯誤訊息寫到 stderr，讓 Claude Code 能正確顯示阻擋原因
-            if error_msg:
-                print(error_msg, file=sys.stderr)
-            return EXIT_BLOCK
-
+        # 步驟 8: 一律放行，引導 context 已注入 stdout
         logger.info(GateMessages.COMMAND_GATE_COMPLETE)
         return EXIT_SUCCESS
 

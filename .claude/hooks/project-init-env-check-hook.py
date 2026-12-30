@@ -8,6 +8,10 @@ Project Init 環境檢查 Hook
 
 在 Session 啟動時執行 project-init check，偵測環境問題並輸出引導訊息。
 
+為何需要: 換機器時缺工具要到執行中才發現；啟動時檢查可一次列出。
+來源: 不明，由行為反推
+無規則依據: 只輸出環境問題的引導訊息，不擋 session。
+
 Hook Event: SessionStart
 
 Purpose:
@@ -38,6 +42,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from lib import setup_hook_logging, run_hook_safely, get_project_root, run_git
 
+# argparse 參數錯誤的結束碼；check 本身只用 0（正常）與 1（有異常）
+ARGPARSE_USAGE_ERROR = 2
+
 
 def run_project_init_check(project_root: Path, logger) -> tuple[bool, str]:
     """執行 project-init check 命令。
@@ -49,9 +56,9 @@ def run_project_init_check(project_root: Path, logger) -> tuple[bool, str]:
     Returns:
         (success, output) - 成功標誌和輸出內容
     """
-    try:
-        result = subprocess.run(
-            ["project-init", "check"],
+    def _check(*flags: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["project-init", "check", *flags],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -59,6 +66,12 @@ def run_project_init_check(project_root: Path, logger) -> tuple[bool, str]:
             timeout=30,
             cwd=str(project_root)
         )
+
+    try:
+        result = _check("--problems-only")
+        if result.returncode == ARGPARSE_USAGE_ERROR:
+            logger.info("project-init 不認得 --problems-only（舊版 CLI），改以不帶旗標重跑")
+            result = _check()
 
         output = result.stdout.strip() if result.stdout else ""
         logger.debug(f"project-init check exit code: {result.returncode}")

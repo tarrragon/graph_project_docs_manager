@@ -14,7 +14,7 @@ first_seen: 2026-04-11
 
 ## 根因
 
-用戶的 zsh 配置中有 `chpwd` hook（切換目錄時自動執行 `ls`）。當代理人使用 `cd` 切換到 worktree 目錄時：
+用戶的 zsh 設了會輸出的 `chpwd` hook（切換目錄時自動執行 `ls`）。沒有這種設定的機器不受影響。當代理人使用 `cd` 切換到 worktree 目錄時：
 
 1. `chpwd` hook 自動執行 `ls`，輸出整個目錄的檔案列表（80+ 行）
 2. 大量噪音輸出佔用代理人的 tool call 結果空間
@@ -29,43 +29,9 @@ first_seen: 2026-04-11
 
 ## 防護措施
 
-### 派發代理人時（PM 職責）
-
-1. **明確告知代理人不要使用 `cd`**
-2. **指導使用替代方案**：
-   - 讀取/編輯/建立檔案：使用 Read/Edit/Write 工具搭配**絕對路徑**
-   - 執行命令：使用子 shell `(cd /path && command)` — 子 shell 的 cd 不觸發 chpwd
-   - uv 指令：使用 `uv --directory /path run ...`
-
-### Prompt 模板
-
-在派發 prompt 中加入：
-
-```
-Shell 環境警告：此 shell 的 chpwd hook 會在 cd 時自動輸出 ls。
-絕對不要使用裸 cd 命令。改用：
-- Read/Edit/Write 工具搭配絕對路徑
-- 子 shell: (cd /path && command)
-```
-
-### 主線程 PM 自身同樣適用（受眾擴展）
-
-本 pattern 防護易被讀成「PM 提醒 subagent 不要 cd」，但**主線程 PM 自己裸 cd 同樣觸發 chpwd 淹沒**——PM 不在「安全位置提醒別人」，而是同等暴露。
-
-**chpwd 淹沒發生後的正確反應**：停手重發乾淨命令（`git -C`／子 shell），**不是**把淹沒的輸出當「正常但吵」接受、更不是用預期填補續寫。後者是 confabulation 觸發鏈（輸出淹沒 → result 邊界模糊 → 同訊息腦補），見 PC-166 + `tool-output-trust-rules` 規則 1/4。
-
-## 正確做法
-
-```bash
-# 錯誤：裸 cd 會觸發 chpwd
-cd /path/to/worktree && git status
-
-# 正確：子 shell 隔離
-(cd /path/to/worktree && git status)
-
-# 更佳（git 專用）：用 -C 完全不換目錄、不觸發 chpwd
-git -C /path/to/worktree status
-```
+1. 先確認本機有沒有會輸出的 chpwd：`zsh -ic 'typeset -f chpwd; print -l $chpwd_functions'`。沒有就不需要下列防護。
+2. 有的話，主線程與代理人都改用不換目錄的寫法：git 用 `git -C <abs>`，讀寫檔案用 Read／Edit／Write 加絕對路徑，uv 用 `--project` 或 `--directory`。子 shell 內的 cd 同樣會觸發，不能當作隔離。
+3. 結果已經被淹沒時，停手並重發乾淨命令，不以預期填補（`tool-output-trust-rules` 規則 1、4）。
 
 ## 變體：chpwd 輸出被捕獲進 redirect 致下游處理拿到假資料（near-miss）
 
@@ -95,5 +61,7 @@ git -C /path/to/worktree status
 **Last Updated**: 2026-06-10 — 禁用詞修正：變體標題與本 footer 共 2 處用詞改為「假資料」+ 自稱「本 PC」→「本 pattern」（IMP 類非 PC 類）（文件交叉引用稽核）。
 
 **Last Updated**: 2026-06-07 — 新增「變體：chpwd 輸出被捕獲進 redirect 致 comm 假資料」（near-miss：假 2610 孤兒差點誤報災難性刪除，實為 751）+ `git -C` 正確做法。
+
+**Last Updated**: 2026-12-30 — 防護改為先確認本機有沒有會輸出的 chpwd；更正「子 shell 不觸發」，與變體段的實測一致。
 
 **Last Updated**: 2026-10-07 — 方法 uv 旗標由不存在的 `-d` 改為 `--directory`（uv 0.8.13 實測）。

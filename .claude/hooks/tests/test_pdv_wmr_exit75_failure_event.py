@@ -73,6 +73,7 @@ def wmr_env(monkeypatch):
         _wmr, "classify_worktrees",
         lambda wts, logger: ([("/wt/x", "br-x", ["abc1234 commit"])], [], []),
     )
+    monkeypatch.setattr(_wmr, "is_related_to_tickets", lambda *_args: True)
 
 
 def _run(hook, monkeypatch, capsys, payload):

@@ -45,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks"))
 from lib import (  # noqa: E402
     setup_hook_logging,
     run_hook_safely,
+    find_ticket_file,
     get_project_root,
     scan_ticket_files_by_version,
     parse_ticket_frontmatter,
@@ -53,6 +54,11 @@ from lib import (  # noqa: E402
 )
 from lib.hook_base import get_shared_state_root  # noqa: E402
 from lib.checkout_identity import owning_checkout_root  # noqa: E402
+from lib.ticket_id_pattern import (  # noqa: E402
+    LOOSE_SEQ_BARE_RE,
+    LOOSE_SEQ_VERSIONED_RE,
+    SEARCH_WITH_SUFFIX_RE,
+)
 from datetime import datetime  # noqa: E402
 
 EXIT_SUCCESS = 0
@@ -102,12 +108,9 @@ HANDOFF_KEYWORDS = (
 # 補「下一站」（本專案書寫慣例）。SOT-mirror，同步理由見
 # worklog_parser.py:HANDOFF_KEYWORDS docstring。
 
-TICKET_ID_FULL_PATTERN = re.compile(
-    r"\b(\d+\.\d+\.\d+)-(W\d+-[\d\w]+(?:\.\d+)?)\b"
-)
-TICKET_ID_SHORT_PATTERN = re.compile(
-    r"\b(W\d+-[\d\w]+(?:\.\d+)?)\b"
-)
+TICKET_ID_FULL_PATTERN = LOOSE_SEQ_VERSIONED_RE
+TICKET_ID_ANY_PATTERN = SEARCH_WITH_SUFFIX_RE
+TICKET_ID_SHORT_PATTERN = LOOSE_SEQ_BARE_RE
 
 
 # ---------------------------------------------------------------------------
@@ -211,6 +214,13 @@ def _extract_handoff_section(content: str) -> str:
     return content[line_start:]
 
 
+def _full_ids_in_order(content: str) -> list[str]:
+    """完整票號，依出現位置（SOT-mirror）：舊格式沿用寬鬆序號樣式，新格式取完整形中以標籤（字母）開頭的命中。"""
+    hits = [(m.start(), f"{m.group(1)}-{m.group(2)}") for m in TICKET_ID_FULL_PATTERN.finditer(content)]
+    hits += [(m.start(), m.group(1)) for m in TICKET_ID_ANY_PATTERN.finditer(content) if m.group(1)[0].isalpha()]
+    return [ticket_id for _, ticket_id in sorted(hits)]
+
+
 def _preceded_by_version_prefix(content: str, start: int) -> bool:
     if start == 0:
         return False
@@ -224,8 +234,7 @@ def _extract_ticket_ids(content: str, active_version: Optional[str] = None) -> l
         return []
     seen: list[str] = []
     seen_set: set[str] = set()
-    for match in TICKET_ID_FULL_PATTERN.finditer(content):
-        full_id = f"{match.group(1)}-{match.group(2)}"
+    for full_id in _full_ids_in_order(content):
         if full_id not in seen_set:
             seen.append(full_id)
             seen_set.add(full_id)
@@ -307,35 +316,20 @@ def _scan_pending_dir(project_root: Path) -> Set[str]:
 def _load_ticket_status(project_root: Path, ticket_id: str) -> Optional[str]:
     """從 ticket md frontmatter 輕量解析 status；找不到回 None。
 
-    避免 import ticket_system（PEP 723 dependencies=[]）；用 regex 解析 status: 行。
+    票檔由 lib 的 find_ticket_file 以票號找（含全域索引），不由票號拆版本：新格式票號不含版本，
+    搬過版本的舊票也不在票號版本的目錄。讀檔失敗寫 stderr 並回 None，視為未結案。
     """
-    # ticket id 格式：<version>-W<wave>-<seq>[.<sub>]
-    parts = ticket_id.split("-", 1)
-    if len(parts) < 2:
+    ticket_path = find_ticket_file(ticket_id, project_root)
+    if ticket_path is None:
         return None
-    version = parts[0]
-    bare = version.lstrip("v")
-    sub = bare.split(".")
-    major = sub[0]
-    minor = f"{sub[0]}.{sub[1]}" if len(sub) >= 2 else bare
-
-    # 可能放在 tickets/ 子目錄
-    candidates = [
-        project_root / "docs" / "work-logs" / f"v{major}" / f"v{minor}" / f"v{bare}" / "tickets" / f"{ticket_id}.md",
-        project_root / "docs" / "work-logs" / f"v{major}" / f"v{minor}" / f"v{bare}" / f"{ticket_id}.md",
-    ]
-    for ticket_path in candidates:
-        if not ticket_path.exists():
-            continue
-        try:
-            content = ticket_path.read_text(encoding="utf-8")
-        except Exception:
-            continue
-        # frontmatter 在開頭 --- ... ---
-        m = re.search(r"^status:\s*(\S+)\s*$", content, re.MULTILINE)
-        if m:
-            return m.group(1).strip()
-    return None
+    try:
+        content = ticket_path.read_text(encoding="utf-8")
+    except OSError as e:
+        sys.stderr.write(f"[{HOOK_NAME}] 讀取票檔失敗 {ticket_path}: {e}\n")
+        return None
+    # frontmatter 在開頭 --- ... ---
+    m = re.search(r"^status:\s*(\S+)\s*$", content, re.MULTILINE)
+    return m.group(1).strip() if m else None
 
 
 # ---------------------------------------------------------------------------

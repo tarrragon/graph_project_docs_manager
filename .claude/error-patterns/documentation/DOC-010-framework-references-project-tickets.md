@@ -45,7 +45,7 @@ Auto-memory 位於 `~/.claude/projects/<project>/memory/`，**依專案隔離儲
 ### 規則（已寫入框架）
 
 - `.claude/references/reference-stability-rules.md` 規則 8：框架文件禁止引用專案層級識別符
-- `.claude/agents/AGENT_PRELOAD.md` 規則 12：規則 8 的按需讀取速查版（2026-07-27），含「依賴型 / 歷史錨點型 / 功能字串」三分判準，取代 PM 逐次 prompt 加註的補丁模式。**校準（實測後）**：`.claude/agents/*.md` 主文的 `@-import` 已實測不會展開為內容，AGENT_PRELOAD.md 並非「每次派發都會注入的層級」，代理人須主動 Read 才會取得規則 12。實際每次派發都會注入的層級是 `.claude/rules/core/document-format-rules.md`「引用穩定性規則」小節——該節已在自動載入層放置觸發式指引，於代理人改框架文件時提示須讀取 `reference-stability-rules.md`。判準精度與規則 8 一致，不是「禁止任何 ticket ID」的一刀切版本。
+- `.claude/agents/AGENT_PRELOAD.md` 規則 12：規則 8 的按需讀取速查版（2026-07-27），含「依賴型 / 歷史錨點型 / 功能字串」三分判準，取代 PM 逐次 prompt 加註的補丁模式。**校準（實測後）**：`.claude/agents/*.md` 主文的 `@-import` 已實測不會展開為內容，AGENT_PRELOAD.md 並非「每次派發都會注入的層級」，代理人須主動 Read 才會取得規則 12。實際每次派發都會注入的層級是 `.claude/rules/core/document-writing-style.md`〈引用與環境事實〉——該節寫明框架檔不引用專案票號，並路由到 `reference-stability-rules.md`；`document-format-rules.md` 只在讀寫 `.md` 時載入。判準精度與規則 8 一致，不是「禁止任何 ticket ID」的一刀切版本。
 
 ### PM / 代理人自檢清單
 

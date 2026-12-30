@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.9"
 # dependencies = []
@@ -46,7 +46,9 @@ _DOC_SKILL_DIR = _CLAUDE_DIR / "skills" / "doc"
 sys.path.insert(0, str(_CLAUDE_DIR))  # for `from lib import ...`
 sys.path.insert(0, str(_DOC_SKILL_DIR))  # for `from doc_system.core.uc_registry import ...`
 
+from lib.checkout_identity import is_outside_checkouts  # noqa: E402
 from lib.git_utils import get_action_root  # noqa: E402
+from lib.hook_base import get_target_root  # noqa: E402  # 未由 lib/__init__ re-export
 from lib import (  # noqa: E402
     setup_hook_logging,
     run_hook_safely,
@@ -133,11 +135,27 @@ def main() -> int:
     # worktree 內，若不優先讀取明確覆寫，該偵測會恆常蓋掉呼叫端指定的
     # project_root，使白名單解析讀到錯誤專案的 SSOT。
     project_root = os.environ.get("CLAUDE_PROJECT_DIR") or str(get_project_root())
+    # 專案外且不屬任何 checkout 的檔（暫存區腳本）不檢查；須在作用根改寫前判定
+    try:
+        outside = is_outside_checkouts(file_path, project_root)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("outside_checkout 判定失敗，照常檢查 %s: %s", file_path, exc)
+        outside = False
+    if outside:
+        logger.info("outside_checkout file=%s", file_path)
+        return 0
     # 作用根：payload.cwd 所屬 checkout 優先（情境 C：env 指向 MAIN、cwd 在
     # linked worktree，豁免路徑與 UC 對照須以 worktree 判定）；缺 cwd 不呼叫
     # helper（其缺 cwd 會寫 stderr），沿用上方的根。
     if input_data.get("cwd"):
         project_root = str(get_action_root(input_data, Path(project_root)))
+    # file_path 所屬 checkout 最具體：session 與 payload.cwd 都在 MAIN、file_path 在 linked
+    # worktree 時，白名單與豁免須讀該 worktree。get_target_root 在不適用時（他 repo、相對
+    # 路徑、不在 repo）回退 get_project_root()，此時保留上方 env／cwd 判定。
+    target_root = get_target_root(file_path)
+    if target_root != get_project_root():
+        logger.info("target root 取自 file_path 所屬 checkout: %s", target_root)
+        project_root = str(target_root)
 
     if is_exempt_path(file_path, project_root):
         logger.debug("路徑豁免，跳過驗證：%s", file_path)

@@ -1,8 +1,11 @@
 {
   "respondToBashCommands": false,
+  "env": {
+    "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"
+  },
   "statusLine": {
     "type": "command",
-    "command": "input=$(cat); dir=$CLAUDE_PROJECT_DIR; [ -n \"$dir\" ] || dir=$(printf '%s' \"$input\" | python3 -c 'import json,sys; print((json.load(sys.stdin).get(\"workspace\") or {}).get(\"project_dir\") or \"\")' 2>/dev/null); printf '%s' \"$input\" | python3 \"$dir/.claude/skills/multi-session-orchestration/scripts/statusline_lane.py\" || printf '%s' \"$input\" | sh -c \"$(python3 -c 'import json,os; print(json.load(open(os.path.expanduser(\"~/.claude/settings.json\")))[\"statusLine\"][\"command\"])' 2>/dev/null)\""
+    "command": "export PYTHONUTF8=1; py() { uv run --no-project --quiet python \"$@\"; }; input=$(cat); dir=$CLAUDE_PROJECT_DIR; [ -n \"$dir\" ] || dir=$(printf '%s' \"$input\" | py -c 'import json,sys; print((json.load(sys.stdin).get(\"workspace\") or {}).get(\"project_dir\") or \"\")' 2>/dev/null); printf '%s' \"$input\" | py \"$dir/.claude/skills/multi-session-orchestration/scripts/statusline_lane.py\" || printf '%s' \"$input\" | sh -c \"$(py -c 'import json,os; print(json.load(open(os.path.expanduser(\"~/.claude/settings.json\")))[\"statusLine\"][\"command\"])' 2>/dev/null)\""
   },
   "fallbackModel": [
     "claude-sonnet-4-5[1m]"
@@ -66,11 +69,21 @@
         ]
       },
       {
-        "matcher": "mcp__serena__replace_content|mcp__serena__replace_symbol_body|mcp__serena__insert_after_symbol|mcp__serena__insert_before_symbol|mcp__serena__safe_delete_symbol|mcp__plugin_serena_serena__replace_content|mcp__plugin_serena_serena__replace_symbol_body|mcp__plugin_serena_serena__insert_after_symbol|mcp__plugin_serena_serena__insert_before_symbol|mcp__plugin_serena_serena__safe_delete_symbol",
+        "matcher": "mcp__serena__replace_content|mcp__serena__replace_symbol_body|mcp__serena__insert_after_symbol|mcp__serena__insert_before_symbol|mcp__serena__safe_delete_symbol|mcp__serena__create_text_file|mcp__serena__rename_symbol|mcp__plugin_serena_serena__create_text_file|mcp__plugin_serena_serena__rename_symbol|mcp__plugin_serena_serena__replace_content|mcp__plugin_serena_serena__replace_symbol_body|mcp__plugin_serena_serena__insert_after_symbol|mcp__plugin_serena_serena__insert_before_symbol|mcp__plugin_serena_serena__safe_delete_symbol",
         "hooks": [
           {
             "type": "command",
             "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/mcp-write-tool-on-text-file-guard-hook.py"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__github__issue_write|mcp__github__add_issue_comment|mcp__github__update_issue_comment|mcp__github__sub_issue_write|mcp__github__update_issue_status|mcp__github__assign_copilot_to_issue",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/skills/teaching-sync/hooks/blog-issue-write-guard-hook.py",
+            "timeout": 30
           }
         ]
       },
@@ -113,14 +126,6 @@
           {
             "type": "command",
             "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/skills/strategic-compact/suggest-compact.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/file-type-permission-hook.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/framework-rule-edit-skill-trigger-hook.py"
           },
           {
             "type": "command",
@@ -186,10 +191,6 @@
           {
             "type": "command",
             "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/skills/strategic-compact/suggest-compact.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/framework-rule-edit-skill-trigger-hook.py"
           },
           {
             "type": "command",
@@ -274,13 +275,8 @@
           },
           {
             "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/named-agent-delivery-channel-hint-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-staging-phrase-guard-hook.py",
-            "timeout": 30
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/agent-dispatch-rewrite-hook.py",
+            "timeout": 60
           },
           {
             "type": "command",
@@ -293,20 +289,7 @@
           },
           {
             "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/task-dispatch-readiness-check.py"
-          },
-          {
-            "type": "command",
             "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/askuserquestion-reminder-hook.py"
-          }
-        ]
-      },
-      {
-        "matcher": "TodoWrite",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/5w1h-compliance-check-hook.py"
           }
         ]
       },
@@ -316,6 +299,10 @@
           {
             "type": "command",
             "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/askuserquestion-charset-guard-hook.py"
+          },
+          {
+            "type": "command",
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/askuserquestion-option-form-check-hook.py"
           }
         ]
       }
@@ -341,18 +328,6 @@
           },
           {
             "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/canonical-schema-consistency-check-hook.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/sync-exclusion-channel-parity-check-hook.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/error-patterns-index-consistency-check-hook.py"
-          },
-          {
-            "type": "command",
             "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/scripts/install-skill-clis.py"
           },
           {
@@ -369,16 +344,7 @@
           },
           {
             "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/hook-dependency-isolation-check-hook.py",
-            "timeout": 40
-          },
-          {
-            "type": "command",
             "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/skill-registration-check-hook.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/skill-banned-term-scan-hook.py"
           },
           {
             "type": "command",
@@ -386,11 +352,11 @@
           },
           {
             "type": "command",
-            "command": "python3 $CLAUDE_PROJECT_DIR/.claude/hooks/agent-definition-standard-check-hook.py"
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/branch-status-reminder.py"
           },
           {
             "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/branch-status-reminder.py"
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/output-style-plugin-override-hook.py"
           },
           {
             "type": "command",
@@ -447,25 +413,8 @@
           },
           {
             "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/file-size-guardian-hook.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/skill-body-size-check-hook.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/hook-health-monitor.py"
-          },
-          {
-            "type": "command",
             "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/session-start-scheduler-hint-hook.py",
             "timeout": 54
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/session-start-sync-exclusion-check-hook.py",
-            "timeout": 30
           },
           {
             "type": "command",
@@ -502,7 +451,7 @@
           },
           {
             "type": "command",
-            "command": "python3 $CLAUDE_PROJECT_DIR/.claude/hooks/hook-liveness-summary-hook.py",
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/hook-liveness-summary-hook.py",
             "timeout": 30
           },
           {
@@ -536,7 +485,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/skill-residue-check-hook.py"
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/skills/worktree/hooks/merge-gate-paused-reminder-hook.py",
+            "timeout": 30
           }
         ]
       },
@@ -801,61 +751,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/command-entrance-gate-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/prompt-submit-hook.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/language-guard-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/skills/ticket/hooks/handoff-prompt-reminder-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/parallel-suggestion-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-stall-reminder-hook.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/process-skip-guard-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-count-guard-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/auq-option-pattern-detector-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/skills/wrap-decision/hooks/wrap-decision-tripwire-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/session-registry-heartbeat-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/hook-nonblocking-error-relay-hook.py",
-            "timeout": 30
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/hook-dispatcher.py --group UserPromptSubmit",
+            "timeout": 140
           }
         ]
       }

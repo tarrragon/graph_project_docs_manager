@@ -121,16 +121,21 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib import setup_hook_logging  # noqa: E402
+from lib.framework_untrack import format_rejection, untrack_only  # noqa: E402
 from lib.git_utils import (  # noqa: E402
     get_project_root,
+    decode_git_text,
+    is_allowed_branch,
+    is_protected_branch,
     parse_name_status_z,
     run_git_command,
+    run_git_command_bytes,
 )
 from lib.commit_content_guards import (  # noqa: E402
     Finding,
@@ -154,6 +159,7 @@ PREVALIDATE_CLEAN_TOKEN = "PREVALIDATE_CLEAN"
 
 _HEADS_PREFIX = "refs/heads/"
 _HEAD_REF = "HEAD"
+_STATUS_DELETED = "D"  # git diff --name-status 的刪除狀態
 _EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git 內建空樹物件
 
 
@@ -188,6 +194,42 @@ def _collect_new_commits(new_oid: str, project_root: Path) -> List[str]:
     if not ok or not out:
         return []
     return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _written_branches(ref_lines: List[Tuple[str, str, str]]) -> Dict[str, str]:
+    """本次交易寫入的分支與新值 {分支名: new-oid}，依 stdin 順序；刪除與 HEAD 行不列入。"""
+    return {
+        ref[len(_HEADS_PREFIX):]: new_oid
+        for _old, new_oid, ref in ref_lines
+        if ref.startswith(_HEADS_PREFIX) and not _is_zero_oid(new_oid)
+    }
+
+
+def _protected_branches(branches: Iterable[str]) -> List[str]:
+    return [b for b in branches if is_protected_branch(b) and not is_allowed_branch(b)]
+
+
+def _branch_by_commit(
+    branches: Dict[str, str], commits: Iterable[str], project_root: Path
+) -> Dict[str, Optional[str]]:
+    """各新 commit 依哪個分支判定保護分支規則；同時進入多個分支時取受保護的那個。
+
+    只有受保護分支或只有其他分支時不另外查詢（絕大多數交易屬此類，且本 hook 執行時
+    持有 ref 鎖）；兩類都有時只查一次。沒有分支（detached HEAD）回 None，由下游讀 HEAD。
+    查詢失敗時全部採受保護的分支，落在阻擋側。
+    """
+    protected = _protected_branches(branches)
+    others = [b for b in branches if b not in protected]
+    fallback = (protected or others or [None])[0]
+    result: Dict[str, Optional[str]] = dict.fromkeys(commits, fallback)
+    if not protected or not others:
+        return result
+    ok, out = run_git_command(
+        ["rev-list"] + [branches[b] for b in protected] + ["--not", "--all"], cwd=str(project_root))
+    if not ok:
+        return result
+    in_protected = set(out.split())
+    return {c: (fallback if c in in_protected else others[0]) for c in result}
 
 
 def _first_parent(commit_sha: str, project_root: Path) -> Optional[str]:
@@ -242,9 +284,29 @@ def _rename_map(pre_rev: str, new_rev: str, project_root: Path) -> Dict[str, str
     }
 
 
+def _deleted_paths(pre_rev: str, new_rev: str, project_root: Path) -> Set[str]:
+    """在 new_rev 已不存在的路徑，含改名的舊路徑（不受 diff.renames 設定影響）。"""
+    ok, out = run_git_command(
+        ["diff", "--no-renames", "--name-only", "--diff-filter=D", "-z", pre_rev, new_rev],
+        cwd=str(project_root),
+    )
+    return {path for path in out.split("\0") if path} if ok and out else set()
+
+
+def _commit_message(commit_sha: str, project_root: Path, logger) -> Optional[str]:
+    """commit 的完整訊息；取不到（含無法解碼）回 None，形似字檢查略過，其他檢查照跑。"""
+    ok, out = run_git_command(["log", "-1", "--format=%B", commit_sha], cwd=str(project_root))
+    if ok:
+        return out
+    msg = f"讀不到 commit {commit_sha[:12]} 的訊息，形似字檢查略過：{out}"
+    sys.stderr.write(f"[git-ref-transaction-content-guard] {msg}\n")
+    logger.warning(msg)
+    return None
+
+
 def _git_show(rev_spec: str, project_root: Path) -> str:
-    ok, out = run_git_command(["show", rev_spec], cwd=str(project_root))
-    return out if ok else ""
+    ok, raw = run_git_command_bytes(["show", rev_spec], cwd=str(project_root))
+    return decode_git_text(raw, rev_spec.split(":", 1)[-1]) if ok else ""
 
 
 def _added_text(
@@ -261,8 +323,11 @@ def _added_text(
     if old_path is not None:
         args.append(old_path)
     args.append(rel_path)
-    ok, out = run_git_command(args, cwd=str(project_root))
-    if not ok or not out:
+    ok, raw = run_git_command_bytes(args, cwd=str(project_root))
+    if not ok:
+        return ""
+    out = decode_git_text(raw, rel_path)
+    if not out:
         return ""
     return "\n".join(
         line[1:]
@@ -277,13 +342,15 @@ def _build_commit_scan_file(
     new_rev: str,
     project_root: Path,
     rename_map: Dict[str, str],
+    deleted_paths: Set[str],
 ) -> StagedFile:
     old_path = rename_map.get(rel_path)
     pre_path = old_path if old_path is not None else rel_path
     pre_text = _git_show(f"{pre_rev}:{pre_path}", project_root)
     post_text = _git_show(f"{new_rev}:{rel_path}", project_root)
     added_text = _added_text(pre_rev, new_rev, rel_path, project_root, old_path=old_path)
-    return StagedFile(rel_path, pre_text, post_text, added_text)
+    return StagedFile(
+        rel_path, pre_text, post_text, added_text, deleted=rel_path in deleted_paths)
 
 
 def _build_scan_files_legacy(commit_sha: str, project_root: Path) -> List[StagedFile]:
@@ -298,8 +365,9 @@ def _build_scan_files_legacy(commit_sha: str, project_root: Path) -> List[Staged
     if not changed:
         return []
     rename_map = _rename_map(pre_rev, commit_sha, project_root)
+    deleted_paths = _deleted_paths(pre_rev, commit_sha, project_root)
     return [
-        _build_commit_scan_file(p, pre_rev, commit_sha, project_root, rename_map)
+        _build_commit_scan_file(p, pre_rev, commit_sha, project_root, rename_map, deleted_paths)
         for p in changed
     ]
 
@@ -430,12 +498,8 @@ def _cat_file_batch(specs: List[str], project_root: Path) -> Optional[List[str]]
             size = int(header[2])
             raw = data[pos:pos + size]
             pos += size + 1  # 內容之後固定多一個換行
-            try:
-                text = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                texts.append("")
-                continue
-            texts.append(text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n"))
+            # 無法解碼回 ""，並寫一行略過訊息（settings.json 除外，由語法檢查阻擋）
+            texts.append(decode_git_text(raw, specs[len(texts)].split(":", 1)[-1]))
         elif len(header) == 3 and header[2].isdigit():
             pos += int(header[2]) + 1  # 非 blob（tree 等）：跳過內容，視為空
             texts.append("")
@@ -461,7 +525,12 @@ def _build_scan_files_batched(
             result[commit_sha] = []
             continue
         entries = parse_name_status_z(out)
-        ok, patch = run_git_command(["diff", "-M", pre_rev, commit_sha], cwd=str(project_root))
+        ok, raw_patch = run_git_command_bytes(
+            ["diff", "-M", pre_rev, commit_sha], cwd=str(project_root))
+        # 整體 patch 含非 UTF-8 位元組時 decode_git_text 回 ""（不印訊息，label=None）：
+        # 區段數與條目數不符，退回逐檔實作，由逐檔路徑對無法解碼的檔印略過訊息，
+        # 其餘文字檔照常被檢查。
+        patch = decode_git_text(raw_patch) if ok else ""
         sections = _split_patch_sections(patch) if ok else []
         if len(sections) != len(entries):
             result[commit_sha] = _build_scan_files_legacy(commit_sha, project_root)
@@ -482,12 +551,165 @@ def _build_scan_files_batched(
     cursor = 0
     for commit_sha, _pre_rev, entries, added_texts in pending:
         files = []
-        for (_status, _old_path, new_path), added in zip(entries, added_texts):
+        for (status, _old_path, new_path), added in zip(entries, added_texts):
             pre_text, post_text = texts[cursor], texts[cursor + 1]
             cursor += 2
-            files.append(StagedFile(new_path, pre_text, post_text, added))
+            files.append(StagedFile(
+                new_path, pre_text, post_text, added, deleted=status == _STATUS_DELETED))
         result[commit_sha] = files
     return result
+
+
+# ----------------------------------------------------------------------------
+# 合併閘門持有名額期間，擋非豁免檔推進閘門 target
+# ----------------------------------------------------------------------------
+
+ENV_HOLDER_BYPASS_REASON = "MERGE_GATE_HOLDER_BYPASS_REASON"
+_GATE_COMMAND = "merge-gate"
+
+
+def _is_reuse_exempt_fn():
+    """載入 merge_gate.is_reuse_exempt（豁免清單唯一來源）。"""
+    import importlib.util
+
+    scripts = Path(__file__).resolve().parent.parent / "skills" / "worktree" / "scripts"
+    sys.path.insert(0, str(scripts))
+    spec = importlib.util.spec_from_file_location("merge_gate_for_ref_guard", scripts / "merge_gate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_reuse_exempt
+
+
+def _common_dir(cwd: str) -> Optional[str]:
+    """cwd 所在 repo 的 git common dir 絕對真實路徑；cwd 不存在或解析失敗回 None。"""
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    ok, out = run_git_command(["rev-parse", "--git-common-dir"], cwd=cwd)
+    out = out.strip() if ok and out else ""
+    if not out:
+        return None
+    return os.path.realpath(out if os.path.isabs(out) else os.path.join(cwd, out))
+
+
+def _env_without_git_locals() -> Dict[str, str]:
+    """去掉 git 本地環境變數（GIT_DIR 等）的環境。
+
+    hook 由 git 呼叫時環境帶著本次交易 repo 的 GIT_DIR；沿用它解析別的目錄，
+    得到的仍是交易 repo，holder 會被誤判為同 repo。清單取自 git 本身。
+    """
+    env = dict(os.environ)
+    result = subprocess.run(["git", "rev-parse", "--local-env-vars"],
+                            capture_output=True, text=True, env=env, timeout=10)
+    if result.returncode != 0:
+        raise RuntimeError(f"git rev-parse --local-env-vars 失敗：{result.stderr.strip()}")
+    for name in result.stdout.split():
+        env.pop(name, None)
+    return env
+
+
+def _holder_common_dir(cwd: str) -> Optional[str]:
+    """holder.cwd 所在 repo 的 git common dir；不繼承本次交易的 git 本地環境變數。"""
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    result = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=cwd,
+                            capture_output=True, text=True, env=_env_without_git_locals(), timeout=10)
+    out = result.stdout.strip() if result.returncode == 0 else ""
+    if not out:
+        return None
+    return os.path.realpath(out if os.path.isabs(out) else os.path.join(cwd, out))
+
+
+def _holder_in_same_repo(info: dict, tx_common_dir: Optional[str], logger) -> bool:
+    """holder.cwd 的 common dir 等於本次交易 repo 才算同 repo；無法解析視為不同 repo，寫 stderr 與日誌後放行。"""
+    holder_common = _holder_common_dir(str(info.get("cwd") or ""))
+    if holder_common is None or tx_common_dir is None:
+        msg = f"holder.cwd 或本 repo 的 git common dir 無法解析，視為不同 repo 放行：cwd={info.get('cwd')}"
+        sys.stderr.write(f"[git-ref-transaction-content-guard] {msg}\n")
+        logger.warning(msg)
+        return False
+    return holder_common == tx_common_dir
+
+
+def _live_gate_holder(targets: List[str], project_root: Path, logger) -> Optional[dict]:
+    """同 repo、target 在 targets 內、command[0]==merge-gate 且 pid 存活的 holder；holder 不可讀時寫 stderr 與日誌並略過。"""
+    from lib import slot_gate
+
+    tx_common_dir = _common_dir(str(project_root))
+    for path, info in slot_gate.read_holders(slot_gate.slot_dir()):
+        if info is None:
+            msg = f"holder 檔不可讀，放行（不判定閘門持有）：{path}"
+            sys.stderr.write(f"[git-ref-transaction-content-guard] {msg}\n")
+            logger.warning(msg)
+            continue
+        command, pid = info.get("command"), info.get("pid")
+        if not (isinstance(command, list) and command[:1] == [_GATE_COMMAND] and isinstance(pid, int)):
+            continue
+        if info.get("target") in targets and not slot_gate._pid_gone(pid):
+            if _holder_in_same_repo(info, tx_common_dir, logger):
+                return info
+    return None
+
+
+def _holder_branch(holder: dict) -> str:
+    command = holder.get("command") or []
+    return str(holder.get("branch") or (command[1] if len(command) > 1 else "?"))
+
+
+def _gate_holder_block_message(holder: dict, paths: List[str]) -> str:
+    return (
+        f"[git-ref-transaction-content-guard] 合併閘門持有名額中（持有者分支 {_holder_branch(holder)}，"
+        f"pid={holder.get('pid')}，target={holder.get('target')}），本次推進含豁免清單外路徑 {paths[:3]}，"
+        f"會使閘門驗證結果過期。\n"
+        f"請等閘門釋放名額後再提交；確需立即提交時，在命令前加 {ENV_HOLDER_BYPASS_REASON}=<理由>（理由寫入日誌）。\n"
+    )
+
+
+def _check_gate_holder(targets: List[str], new_commits: Dict[str, Optional[str]],
+                       project_root: Path, logger) -> bool:
+    """回 True 表示應阻擋。"""
+    if not targets:
+        return False
+    holder = _live_gate_holder(targets, project_root, logger)
+    if holder is None:
+        return False
+    from lib import slot_gate
+
+    if os.environ.get(slot_gate.HELD_ENV) == str(holder.get("pid")):
+        return False  # 閘門自身（或其子程序鏈）的寫入
+    is_exempt = _is_reuse_exempt_fn()
+    outside: List[str] = []
+    for sha, parent in new_commits.items():
+        for path in _changed_files(parent or _EMPTY_TREE_SHA, sha, project_root):
+            if not is_exempt(path) and path not in outside:
+                outside.append(path)
+    if not outside:
+        return False
+    reason = os.environ.get(ENV_HOLDER_BYPASS_REASON, "").strip()
+    if reason:
+        msg = f"閘門持有期間以逃生閥放行：理由={reason} holder_pid={holder.get('pid')} paths={outside[:3]}"
+        sys.stderr.write(f"[git-ref-transaction-content-guard] {msg}\n")
+        logger.warning(msg)
+        return False
+    logger.warning("閘門持有期間阻擋：holder=%s paths=%s", holder, outside[:5])
+    sys.stderr.write(_gate_holder_block_message(holder, outside))
+    return True
+
+
+_LOGGED_REJECTIONS = 20
+
+
+def _drop_untracked_only(
+    files: List[StagedFile], parent: Optional[str], commit_sha: str,
+    project_root: Path, logger,
+) -> Tuple[List[StagedFile], List[str]]:
+    """移除「只停止追蹤框架檔」放行的刪除項；回傳（其餘待掃描檔, 不放行原因）。"""
+    if not any(f.deleted for f in files):
+        return files, []
+    allowed, reasons = untrack_only(project_root, parent, commit_sha)
+    if not allowed:
+        return files, reasons
+    logger.info("commit %s 只停止追蹤 %d 個框架檔，放行刪除項", commit_sha[:12], len(allowed))
+    return [f for f in files if not (f.deleted and f.rel_path in allowed)], reasons
 
 
 def main() -> int:
@@ -508,23 +730,30 @@ def main() -> int:
     project_root = Path(top) if ok and top else get_project_root()
 
     new_oids: List[str] = []
-    written_branch: Optional[str] = None
-    for old_oid, new_oid, ref_name in ref_lines:
+    for _old_oid, new_oid, ref_name in ref_lines:
         if not (ref_name.startswith(_HEADS_PREFIX) or ref_name == _HEAD_REF):
             continue
         if _is_zero_oid(new_oid):
             continue  # 刪除，無新內容
         if new_oid not in new_oids:
             new_oids.append(new_oid)
-        # 分支以本次寫入的 ref 為準；HEAD（detached）不帶分支名，維持讀 HEAD。
-        if ref_name.startswith(_HEADS_PREFIX) and written_branch is None:
-            written_branch = ref_name[len(_HEADS_PREFIX):]
+    branches = _written_branches(ref_lines)
 
     new_commits = _collect_new_commits_with_parents(new_oids, project_root)
 
     if not new_commits:
         logger.debug("本次 transaction 無新 commit（純 ref 重新指向），放行")
         return EXIT_ALLOW
+
+    try:
+        gate_blocked = _check_gate_holder(
+            list(branches), new_commits, project_root, logger)
+    except Exception as exc:  # noqa: BLE001 — 閘門持有檢查失敗 fail-open，但必須可見
+        gate_blocked = False
+        sys.stderr.write(f"[git-ref-transaction-content-guard] 閘門持有檢查失敗，放行：{exc}\n")
+        logger.error("閘門持有檢查失敗：%s", exc)
+    if gate_blocked:
+        return EXIT_BLOCK
 
     # MERGE_HEAD 只留給 deny 提示與預驗證 token；合併豁免改逐 commit 依 parent 數判定。
     merge_head_present = _merge_in_progress(project_root)
@@ -536,15 +765,22 @@ def main() -> int:
             sha[:12], parent_counts.get(sha, 0), merge_flags[sha], merge_head_present,
         )
 
+    branch_of = _branch_by_commit(branches, new_commits, project_root)
     scan_files = _build_scan_files_batched(new_commits, project_root)
     findings: List[Finding] = []
+    untrack_rejections: List[str] = []
     for commit_sha in sorted(new_commits):
         files = scan_files.get(commit_sha, [])
+        if not merge_flags[commit_sha]:
+            files, reasons = _drop_untracked_only(
+                files, new_commits[commit_sha], commit_sha, project_root, logger)
+            untrack_rejections.extend(reasons)
         if files:
             findings.extend(
                 _run_all_checks(
                     files, project_root, logger,
-                    is_merge_commit=merge_flags[commit_sha], branch=written_branch,
+                    is_merge_commit=merge_flags[commit_sha], branch=branch_of[commit_sha],
+                    commit_message=_commit_message(commit_sha, project_root, logger),
                 )
             )
 
@@ -563,6 +799,9 @@ def main() -> int:
             "故由本 reference-transaction 原生 hook 補上）。\n"
             "請修正後重新提交：\n"
         )
+        protected = _protected_branches(branches)
+        if len(protected) > 1:
+            header += f"本次交易同時寫入多個受保護分支：{'、'.join(protected)}（下列各項只標出第一個）。\n"
         if merge_head_present:
             # merge 情境下 git 已在本次 ref 寫入被擋前完成合併計算，寫入
             # index 並建立 MERGE_HEAD——本次 deny 只中止 ref 更新，不會撤銷
@@ -577,6 +816,10 @@ def main() -> int:
                 "`git merge --abort` 清理後，再依上列訊息修正內容並重新合併。\n"
             )
         sys.stderr.write(_build_deny_message(deny_findings, header) + "\n")
+        # 放在最尾端：前面可能有上千行違規，終端機只看得到最後
+        if untrack_rejections:
+            logger.warning("停止追蹤框架檔未放行：%s", untrack_rejections[:_LOGGED_REJECTIONS])
+            sys.stderr.write(format_rejection(untrack_rejections))
         return EXIT_BLOCK
 
     if warn_findings:

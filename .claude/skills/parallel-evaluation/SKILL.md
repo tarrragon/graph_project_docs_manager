@@ -2,7 +2,7 @@
 name: parallel-evaluation
 description: "多視角審核/code review 工具。派發三人組（含常駐委員 linux）並行掃描程式碼品質、架構設計、重構評估。Use for: 程式碼審查, 架構評估, 重構掃描, 結論審查, 系統設計變更審查, 功能規劃審查。Use when: Phase 3b 完成後 PR 前, Phase 4 重構評估前, 重大架構決策前, ANA Ticket 結論審查, 任何分析報告產出後, 規則/Skill/方法論變更後, Wave 完成審查, 規格設計完成後"
 metadata:
-  version: 1.3.2
+  version: 1.5.0
 ---
 
 # 並行評估工具
@@ -19,6 +19,8 @@ metadata:
 > Phase 3 強制步驟：(1) 彙整發現 → (2) Worth-It Filter 分類 → (3) **對每個「延後執行」項目執行 `ticket create`** → (4) 將 Ticket ID 填入報告表格 → (5) **結構性發現→錯誤模式記錄**（見下方判斷標準）→ (6) 輸出報告。步驟 3-5 不可省略，報告中不可出現沒有 Ticket ID 的「延後追蹤」行。
 > Phase 3 步驟 5 判斷標準：發現是否為**結構性模式**（跨專案可重現的錯誤類型，而非單次的專案 bug）？若是，執行 `/error-pattern add` 記錄到 `.claude/error-patterns/`。判斷方式：將發現中的專案名稱和檔案路徑替換為通用描述，如果仍然有意義 → 是結構性模式。
 > Phase 3 衝突處理：視角間有衝突時，依衝突分類策略處理（加法vs減法預設減法，linux 品味否決權）。詳見 .claude/methodologies/parallel-evaluation-methodology.md「衝突處理策略」。
+
+**審查結論之後又改動產品碼** → 改動的部分再檢視一次才送閘；做法與免除條件見 `.claude/skills/multi-session-orchestration/references/behavior-change-checkpoints.md` §11。
 
 ## 常駐委員機制
 
@@ -49,6 +51,19 @@ parallel-evaluation 的常駐委員分兩類，加入規則與 opt-out 條件不
 > 各視角 prompt 模板: references/lens-prompts.md
 
 > **跨情境觸發**：標的為防護、守衛、閘門、檢查類產出時（不限上表情境），至少一個視角須附加 `references/lens-prompts.md`「跨情境必問：防護類標的的驗收覆蓋」的四問模板。該問題不可由標的自身的驗收條件回答（PC-BAL-035）。
+
+> **受影響平台**：標的改動觸及路徑、檔案系統、shell、換行任一項時，每個視角須附加 `references/lens-prompts.md`「跨情境必填：受影響平台」欄，並逐項回答 Windows Git Bash 的行為。
+
+## 審查者能力核對（派發前）
+
+審查視角若需讀 commit diff（`git show`、`git diff`、`git log -p`），派發前必須核對該代理人有 Bash 工具。**Why**：無 Bash 的代理人讀不到 commit diff，只能讀工作樹，工作樹內容晚於被審 commit 時會得出錯誤結論。**Consequence**：3.8.1 審查中 code-reviewer 與 code-explorer 無 Bash，改讀工作樹，一項結論因此錯誤（稱某張票沒有回歸測試，實際該 commit 含該測試）。**Action**：
+
+| 視角需要 | 代理人有 Bash | 代理人無 Bash |
+|---------|--------------|--------------|
+| 讀 commit diff | 照常派發，prompt 給 commit hash | 改派有 Bash 的代理人（如 linux、basil-writing-critic），或 PM 先把 diff 貼進 prompt |
+| 只讀工作樹現況 | 照常派發 | 照常派發，prompt 註明「讀的是工作樹，非 commit 當時內容」 |
+
+無 Bash 代理人的清單以派發時 Agent 工具列出的 Tools 欄為準，不憑記憶。
 
 **語言代理人加入規則**：當審查標的涉及語言/框架專屬的基礎設施或開發流程時，將對應語言代理人作為額外審查委員加入標準三人組：
 

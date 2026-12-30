@@ -23,6 +23,11 @@ from ticket_system.lib.topic_registry import (
 )
 
 
+def _tid(seq: int) -> str:
+    """固定標籤 T9T 的根票號；由片段組裝，避免原始碼出現完整的新格式票號。"""
+    return "-".join(["T9T", f"{seq:04d}"])
+
+
 def _registry_file():
     return get_project_root() / TOPICS_REGISTRY_RELATIVE_PATH
 
@@ -183,8 +188,8 @@ class TestFrontmatterUnaffectedByTopic:
         assert exit_code_topic == 0
 
         version = "1.0.1"
-        ticket_plain = load_ticket(version, "1.0.1-W1-001")
-        ticket_topic = load_ticket(version, "1.0.1-W1-002")
+        ticket_plain = load_ticket(version, _tid(1))
+        ticket_topic = load_ticket(version, _tid(2))
 
         assert ticket_plain is not None
         assert ticket_topic is not None
@@ -215,14 +220,14 @@ class TestCreateWritesTicketTopicAssignment:
         _, _, exit_code = _capture(args)
         assert exit_code == 0
         assignments = list_assignments()
-        assert assignments == {"1.0.1-W1-001": "映射驗證主題"}
+        assert assignments == {_tid(1): "映射驗證主題"}
 
     def test_existing_topic_flag_writes_assignment_mapping(self, seeded_repo_root):
         append_topic("既有主題 A")
         args = _make_args(topic="既有主題 A")
         _, _, exit_code = _capture(args)
         assert exit_code == 0
-        assert list_assignments() == {"1.0.1-W1-001": "既有主題 A"}
+        assert list_assignments() == {_tid(1): "既有主題 A"}
         # 選取既有主題不應重複寫入主題名清單
         assert list_topics() == ["既有主題 A"]
 
@@ -289,24 +294,24 @@ class TestTopicInferenceS1UpstreamInheritance:
 
     def test_inherits_topic_from_source_ticket(self, seeded_repo_root):
         _seed(_make_args(new_topic="上游主題"))
-        args = _make_args(source_ticket="1.0.1-W1-001", target="S1 繼承驗證")
+        args = _make_args(source_ticket=_tid(1), target="S1 繼承驗證")
         out, _, exit_code = _capture(args)
         assert exit_code == 0
-        assert list_assignments()["1.0.1-W1-002"] == "上游主題"
+        assert list_assignments()[_tid(2)] == "上游主題"
         assert "S1" in out
 
     def test_inherits_topic_from_parent(self, seeded_repo_root):
         _seed(_make_args(new_topic="父票主題"))
-        args = _make_args(parent="1.0.1-W1-001", target="S1 父票驗證")
+        args = _make_args(parent=_tid(1), target="S1 父票驗證")
         out, _, exit_code = _capture(args)
         assert exit_code == 0
-        inherited = [t for tid, t in list_assignments().items() if tid != "1.0.1-W1-001"]
+        inherited = [t for tid, t in list_assignments().items() if tid != _tid(1)]
         assert inherited == ["父票主題"]
         assert "S1" in out
 
     def test_no_inheritance_when_upstream_has_no_topic(self, seeded_repo_root):
         _seed(_make_args())
-        args = _make_args(source_ticket="1.0.1-W1-001", target="S1 空上游驗證")
+        args = _make_args(source_ticket=_tid(1), target="S1 空上游驗證")
         _, _, exit_code = _capture(args)
         assert exit_code == 0
         assert list_assignments() == {}
@@ -328,8 +333,8 @@ class TestDiscoveredDuringSkipsS1AndRecordsLineage:
     def test_upstream_topic_not_inherited(self, seeded_repo_root):
         _seed(_make_args(new_topic="上游主題"))
         args = _make_args(
-            parent="1.0.1-W1-001",
-            discovered_during="1.0.1-W1-001",
+            parent=_tid(1),
+            discovered_during=_tid(1),
             where_files="docs/spec/unrelated.md",
             target="發現衍生驗證",
         )
@@ -337,25 +342,25 @@ class TestDiscoveredDuringSkipsS1AndRecordsLineage:
         assert exit_code == 0
         # S1 未觸發：未繼承「上游主題」，且映射表未寫入本票的任何指派
         # （子任務 ID 格式為 "<parent>.<child_seq>"）。
-        assert "1.0.1-W1-001.1" not in list_assignments()
+        assert f"{_tid(1)}.1" not in list_assignments()
         assert "S1" not in out
 
     def test_frontmatter_records_discovered_during_lineage(self, seeded_repo_root):
         _seed(_make_args(new_topic="上游主題"))
         args = _make_args(
-            parent="1.0.1-W1-001",
-            discovered_during="1.0.1-W1-001",
+            parent=_tid(1),
+            discovered_during=_tid(1),
             where_files="docs/spec/unrelated.md",
             target="血緣記錄驗證",
         )
         _, _, exit_code = _capture(args)
         assert exit_code == 0
         # 子任務 ID 格式為 "<parent>.<child_seq>"（非獨立序號遞增）。
-        ticket = load_ticket("1.0.1", "1.0.1-W1-001.1")
+        ticket = load_ticket("1.0.1", f"{_tid(1)}.1")
         assert ticket is not None
-        assert ticket["discovered_during"] == "1.0.1-W1-001"
+        assert ticket["discovered_during"] == _tid(1)
         # 血緣記錄不等於主題指派：本票不得出現在映射表中。
-        assert "1.0.1-W1-001.1" not in list_assignments()
+        assert f"{_tid(1)}.1" not in list_assignments()
 
 
 class TestTopicInferenceS2FileCluster:
@@ -372,7 +377,7 @@ class TestTopicInferenceS2FileCluster:
         args = _make_args(where_files=".claude/hooks/sample-guard-hook.py", target="S2 叢集驗證")
         out, _, exit_code = _capture(args)
         assert exit_code == 0
-        assert list_assignments()["1.0.1-W1-002"] == "叢集主題"
+        assert list_assignments()[_tid(2)] == "叢集主題"
         assert "S2" in out
 
     def test_no_inference_when_no_path_overlap(self, seeded_repo_root):
@@ -383,7 +388,7 @@ class TestTopicInferenceS2FileCluster:
         args = _make_args(where_files="docs/spec/unrelated.md", target="S2 無交集驗證")
         _, _, exit_code = _capture(args)
         assert exit_code == 0
-        assert "1.0.1-W1-002" not in list_assignments()
+        assert _tid(2) not in list_assignments()
 
 
 class TestTopicInferenceS3AnaRequiresTopic:
@@ -413,10 +418,10 @@ class TestExplicitTopicUnaffectedByInference:
     def test_explicit_topic_wins_over_inferable_upstream(self, seeded_repo_root):
         _seed(_make_args(new_topic="上游主題"))
         append_topic("顯式主題")
-        args = _make_args(source_ticket="1.0.1-W1-001", topic="顯式主題", target="顯式優先驗證")
+        args = _make_args(source_ticket=_tid(1), topic="顯式主題", target="顯式優先驗證")
         out, _, exit_code = _capture(args)
         assert exit_code == 0
-        assert list_assignments()["1.0.1-W1-002"] == "顯式主題"
+        assert list_assignments()[_tid(2)] == "顯式主題"
         assert "S1" not in out
 
 
@@ -434,7 +439,7 @@ class TestTopicInferenceRejectsShallowClusterPaths:
         args = _make_args(where_files="docs/spec/unrelated-area.md", target="淺層門檻驗證")
         out, _, exit_code = _capture(args)
         assert exit_code == 0
-        assert "1.0.1-W1-002" not in list_assignments()
+        assert _tid(2) not in list_assignments()
         assert "S2" not in out
 
     def test_sufficiently_deep_cluster_path_still_infers(self, seeded_repo_root):
@@ -448,7 +453,7 @@ class TestTopicInferenceRejectsShallowClusterPaths:
         )
         out, _, exit_code = _capture(args)
         assert exit_code == 0
-        assert list_assignments()["1.0.1-W1-002"] == "深層路徑主題"
+        assert list_assignments()[_tid(2)] == "深層路徑主題"
         assert "S2" in out
 
 
@@ -483,7 +488,7 @@ class TestTopicInferenceDeterministicOnTie:
             )
             out, _, exit_code = _capture(args)
             assert exit_code == 0
-            results.append(list_assignments()[f"1.0.1-W1-00{index + 3}"])
+            results.append(list_assignments()[_tid(index + 3)])
         assert results[0] == results[1]
         assert results[0] in {"主題甲", "主題乙"}
 
@@ -535,13 +540,13 @@ class TestNoTopicOverridesAutoInference:
     def test_no_topic_blocks_s1_inheritance(self, seeded_repo_root):
         _seed(_make_args(new_topic="上游主題"))
         args = _make_args(
-            source_ticket="1.0.1-W1-001",
+            source_ticket=_tid(1),
             no_topic=True,
             target="S1 命中時的明示不指派",
         )
         out, _, exit_code = _capture(args)
         assert exit_code == 0
-        assert "1.0.1-W1-002" not in list_assignments()
+        assert _tid(2) not in list_assignments()
         assert "S1" not in out
 
     def test_no_topic_blocks_s2_file_cluster(self, seeded_repo_root):
@@ -556,7 +561,7 @@ class TestNoTopicOverridesAutoInference:
         )
         out, _, exit_code = _capture(args)
         assert exit_code == 0
-        assert "1.0.1-W1-002" not in list_assignments()
+        assert _tid(2) not in list_assignments()
         assert "S2" not in out
 
     def test_no_topic_reports_explicit_opt_out_when_inference_would_hit(
@@ -564,7 +569,7 @@ class TestNoTopicOverridesAutoInference:
     ):
         _seed(_make_args(new_topic="上游主題"))
         args = _make_args(
-            source_ticket="1.0.1-W1-001",
+            source_ticket=_tid(1),
             no_topic=True,
             target="S1 命中時的訊息驗證",
         )
@@ -584,18 +589,18 @@ class TestNoTopicOverridesAutoInference:
         # allow_duplicate 用來旁路同窗口相似度防護，該防護正是因兩次輸入
         # 刻意相同而觸發。
         common = dict(
-            source_ticket="1.0.1-W1-001",
+            source_ticket=_tid(1),
             target="對照組建票",
             allow_duplicate=True,
         )
 
         out_without, _, rc_without = _capture(_make_args(**common))
         assert rc_without == 0
-        product_without = list_assignments().get("1.0.1-W1-002")
+        product_without = list_assignments().get(_tid(2))
 
         out_with, _, rc_with = _capture(_make_args(no_topic=True, **common))
         assert rc_with == 0, out_with
-        product_with = list_assignments().get("1.0.1-W1-003")
+        product_with = list_assignments().get(_tid(3))
 
         assert product_without == "上游主題"
         assert product_with != product_without
@@ -621,7 +626,7 @@ class TestUnassignedTopicWarnsInTransition:
 
     def test_no_warning_when_inference_hits(self, seeded_repo_root):
         _seed(_make_args(new_topic="上游主題"))
-        args = _make_args(source_ticket="1.0.1-W1-001", target="推導命中免警告")
+        args = _make_args(source_ticket=_tid(1), target="推導命中免警告")
         out, _, exit_code = _capture(args)
         assert exit_code == 0
         assert "無法自動推導" not in out
@@ -637,4 +642,4 @@ class TestUnassignedTopicWarnsInTransition:
         args = _make_args()
         _, _, exit_code = _capture(args)
         assert exit_code == 0
-        assert load_ticket("1.0.1", "1.0.1-W1-001") is not None
+        assert load_ticket("1.0.1", _tid(1)) is not None

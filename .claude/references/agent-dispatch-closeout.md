@@ -10,7 +10,7 @@
 
 被派發 agent 在 prompt 收尾段須附此驗證準則，避免 malformed heredoc 使 `ticket track append-log` 未真正執行卻被誤判為「CLI bug」。
 
-**Why/Consequence**：append-log 內容若以 heredoc 傳入而指令 malformed（delimiter 不符、未正確 pipe 到 `ticket`），shell 會把 heredoc 內容自己 echo 出來、ticket CLI 根本未執行，ticket md 無變更。agent 若把這段 shell echo 誤讀為 CLI 回應，會誤歸因為「append-log 失效」並放棄收尾章節（如 Exit Status），造成可觀測性資訊靜默遺失（實證：W1-008 ANA，subagent Exit Status 殘留 placeholder；PM 同 section 重現逐字持久化）。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+**Why/Consequence**：append-log 內容若以 heredoc 傳入而指令 malformed（delimiter 不符、未正確 pipe 到 `ticket`），shell 會把 heredoc 內容自己 echo 出來、ticket CLI 根本未執行，ticket md 無變更。agent 若把這段 shell echo 誤讀為 CLI 回應，會誤歸因為「append-log 失效」並放棄收尾章節（如 Exit Status），造成可觀測性資訊靜默遺失（實證：一次 ANA 派發中 subagent 的 Exit Status 殘留 placeholder；PM 以同一 section 重現時內容逐字持久化，排除 append-log 本身失效）。
 
 **Action**（收尾自律）：
 
@@ -45,12 +45,11 @@ ticket track append-log {ticket_id} --section "<section>" "<裁決內容>"
 
 ---
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ## 收尾 --as 全覆蓋與建票 who 對齊
 
 **核心原則**：派發 prompt 的收尾指引必須教 agent 對 `check-acceptance` / `set-acceptance` / `complete` 三命令**一律帶 `--as <自身 agent 名稱>`**；PM 建票（尤其子票）必須以 `--who` 設定預期執行代理人。
 
-**Why**：identity-guard telemetry 首輪 13 筆樣本（W1-049）顯示兩個資料品質缺口——92% warn 噪音來自 check-acceptance 未帶 --as（SOP 過去只教 complete）；唯一 deny 是 false positive（子票 who.current 繼承 parent 而非實際執行者，誠實申報的 agent 被誤擋後學會拿掉 --as 繞過）。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+**Why**：identity-guard telemetry 首輪 13 筆樣本顯示兩個資料品質缺口——92% warn 噪音來自 check-acceptance 未帶 --as（SOP 過去只教 complete）；唯一 deny 是 false positive（子票 who.current 繼承 parent 而非實際執行者，誠實申報的 agent 被誤擋後學會拿掉 --as 繞過）。
 
 **Consequence**：兩缺口不補，warn-only 轉強制的評估資料永遠失真，且誤傷會訓練 agent 繞過申報（與防護目標反向）。
 
@@ -64,14 +63,13 @@ ticket track append-log {ticket_id} --section "<section>" "<裁決內容>"
 
 ---
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ## 收尾義務標準段
 
 > **用途**：派發 prompt 收尾段的標準模板，把「勾選 acceptance」與「填寫 ticket body」兩項收尾義務明文寫入指令，取代僅靠代理人自律（AGENT_PRELOAD 規則 2.4）記得執行。
 >
 > **設計依據**：代理人在回覆文字中勾選 acceptance 項目，但未實際執行 `ticket track set-acceptance` 寫入 frontmatter，導致 complete 被二度擋下的摩擦；PM 改在 prompt 明示指令後已有效收斂。
 >
-> **範圍擴充（0.4.1-W2-008）**：W17-064 的「Solution 缺 `### 自檢結果`」warning 對 PM 於 complete 時發出，0.4.0 十八票 + 0.4.1-W1-001 皆被忽略——受眾與時點雙錯，warning 送到 PM 手上時代理人工作已結束，PM 補寫是事後貼標籤，不是自檢本身。W2-008 決策：正確供給側是代理人執行期的 template 義務，故本標準段一併納入「### 4. Solution 自檢結果子章節義務」。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+> **範圍擴充**：「Solution 缺 `### 自檢結果`」的 warning 對 PM 於 complete 時發出，一個版本的十八張票與下一版的首張票皆被忽略——受眾與時點雙錯，warning 送到 PM 手上時代理人工作已結束，PM 補寫是事後貼標籤，不是自檢本身。決策：正確供給側是代理人執行期的 template 義務，故本標準段一併納入「### 4. Solution 自檢結果子章節義務」。
 
 **Why**：agent 的最終回覆文字（final message）屬記錄平面，與 ticket frontmatter 的世界平面語意不對稱（見 `tool-output-trust-rules` 規則 5）。回覆裡寫「acceptance 已勾選」不代表 frontmatter 真的被改，acceptance-gate-hook 只讀 frontmatter，兩者不同步時 complete 必被擋；同理，自檢的產出者是執行期的代理人，事後對 PM 的 warning 無法讓已完成的工作補回自檢過程，只能在派發時把自檢寫入代理人的收尾動作才有效。
 
@@ -101,7 +99,7 @@ ticket track set-acceptance <ticket-id> --check 1 2 --as <自身 agent 名稱>
 |------|---------|
 | Solution | 實際變更摘要（新增/修改的方法、檔案） |
 | Test Results | 測試執行結果（通過數/總數，或 DOC 類型免填時明示原因） |
-| Exit Status | W17-010 schema（status/reason/confidence/acceptance_met 等） | <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+| Exit Status | Exit Status YAML schema（status/reason/confidence/acceptance_met 等） |
 
 ### 3. 建票血緣回填義務
 
@@ -118,7 +116,6 @@ ticket track set-acceptance <ticket-id> --check 1 2 --as <自身 agent 名稱>
 
 兩通道皆由 CLI 自動回填血緣欄位：`create --source-ticket` 在建立當下即回填 `source_ticket` / `spawned_tickets` 雙向欄位；`add-spawn-request` 於 PM 執行 `resolve-spawn-request <id> SR-N --status processed --spawned-ticket <ticket-id>` 時回填。`--related-to` 不具備此機制，僅供無血緣意圖的弱關聯引用（見 field-semantics.md「用戶情境對照表」）。欄位定義以 `.claude/skills/ticket/references/field-semantics.md` 為唯一權威來源，本節不重複定義。
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ### 4. Solution 自檢結果子章節義務
 
 收尾段須明示：`complete` 前，Solution 章節必須含 `### 自檢結果` 子章節，依 `.claude/references/agent-self-check-template.md` 執行，且**對照 acceptance 逐項附證據**（非泛稱「已自檢」）。
@@ -135,6 +132,21 @@ acceptance 逐一附證據（如「acceptance N：已於 X 檔案 Y 行落實，
 | IMP / ANA ticket | 強制 |
 | DOC ticket | 子章節選填（complete 閘門不檢查 DOC，見 `agent-self-check-template.md`〈自檢結果寫入範本〉必填範圍），但仍需執行掃描 |
 | 純機械任務（格式修正、路徑替換） | 僅限 DOC 可省略子章節；IMP／ANA 不論任務性質，complete 閘門皆要求子章節 |
+
+**正向對照：還原舊版後轉紅**
+
+適用於兩種 IMP 票：修正既有行為錯誤的票，以及新增或修改守衛、檢核器、lint 規則、guard hook 的票。其他票不適用。
+
+**固定項**：自檢結果或 Test Results 須含一則紅燈對照的實跑結果。只把本票修改的產品檔還原為修改前版本，測試檔維持修改後，重跑正向對照的測試，記下轉紅的項數與測試名稱；再恢復修改重跑，記下全綠的數字。
+
+```text
+紅燈對照：只把 <本票修改的產品檔> 還原為修改前版本（git stash 該檔）後重跑 <測試命令>，
+正向對照 <N> 項 FAILED（<測試名>），反向對照仍綠；恢復修改後 <M> passed。
+```
+
+- **Why**：測試全綠分不出「修改有效」與「測試本來就不會紅」。還原後轉紅，才證明這些測試對本次修改有鑑別力。
+- **Consequence**：缺這一則時，沒有鑑別力的測試會以綠燈過關，守衛失效也不會被發現。`.claude/rules/core/test-assertion-design-rules.md` 規則 E1、E2 只規定測試怎麼寫，沒有要求留下實跑證據。
+- **Action**：還原後沒有任何測試轉紅時，先補正向對照的測試再收尾。環境無法執行時，寫明原因與所用命令，不以推論代替。
 
 > **與既有「Layer 1 自檢觸發指引」章節的差異**：該章節是通用的文字品質/禁用字/Schema 掃描指令；本項額外要求自檢結果**逐一對照 acceptance 編號**，讓 PM 與 acceptance-gate-hook 可直接核對「每項 acceptance 有無對應證據」，而非僅有一段籠統的自檢摘要。
 

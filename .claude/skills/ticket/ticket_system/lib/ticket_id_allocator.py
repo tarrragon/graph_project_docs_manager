@@ -1,19 +1,19 @@
 """Ticket ID 與 wave 的解析與配號。
 
-建票時 ticket ID 可由使用者指定序號，或在未指定時自動配號。自動配號須跨三個
-來源掃描既有序號以避免碰撞——本地 tickets 目錄、main ref 上的檔案清單、
-以及同層 worktree——因為並行 session 各自持有工作區，只看本地會配出重複 ID。
+根票號為 `<標籤>-<流水號>`，子票號為 `<父票>.N`。根票序號可由使用者指定，或在
+未指定時自動配號；自動配號的掃描來源見 ticket_builder.get_next_tagged_seq
+（並行 session 各自持有工作區，只看本地會配出重複 ID）。
 
-自 commands/create.py 抽出（分群結論第 A 群）：本群有 39 項專屬測試
-（id_allocation_race / id_scan_main_ref / id_sibling_worktree_scan / auto_seq_collision
-四檔），是該次分群中回歸保護最厚的一群，且介面單純——輸入 args 與版本，輸出
+自 commands/create.py 抽出（分群結論第 A 群），介面單純——輸入 args 與版本，輸出
 (版本, ticket_id, wave) 三元組。
 """
 from __future__ import annotations
 
 import argparse
-from typing import Optional
+import itertools
+from typing import Iterator, Optional
 
+from ticket_system.lib.claude_lib_loader import load_claude_lib
 from ticket_system.lib.constants import (
     MAX_CHILDREN_WARNING_THRESHOLD,
     MAX_TICKET_DEPTH,
@@ -25,17 +25,49 @@ from ticket_system.lib.messages import (
     format_error,
     format_warning,
 )
+from ticket_system.lib.paths import get_ticket_state_root
 from ticket_system.lib.ticket_builder import (
     format_child_ticket_id,
-    format_ticket_id,
+    format_tagged_ticket_id,
     get_next_child_seq,
-    get_next_seq,
+    get_next_tagged_seq,
+    ticket_id_in_use,
 )
-from ticket_system.lib.ticket_loader import get_ticket_path
 from ticket_system.lib.ticket_validator import (
     extract_wave_from_ticket_id,
     validate_ticket_id,
 )
+
+
+def load_ticket_tag(component: str) -> Optional[str]:
+    """取得本複本的標籤；取不到時輸出錯誤與指引並回傳 None（不改用舊格式）。"""
+    module = load_claude_lib("ticket_id_tag")
+    if module is None:
+        hint = "找不到 .claude/lib/ticket_id_tag.py，請重新執行 sync-pull"
+    else:
+        try:
+            return module.get_or_create_tag(get_ticket_state_root())
+        except module.TicketTagError as exc:
+            hint = str(exc)
+    print(format_error(ErrorEnvelope(
+        component=component,
+        action="resolve_ticket_id",
+        errno="TICKET_TAG_UNAVAILABLE",
+        hint=hint,
+    )))
+    return None
+
+
+def iter_root_ticket_ids(component: str) -> Optional[Iterator[str]]:
+    """依序產生未使用的根票號 `<標籤>-<流水號>`；標籤取不到時回傳 None。
+
+    呼叫端須持有 create_id_allocation_lock 直到票檔落盤，預演除外。
+    """
+    tag = load_ticket_tag(component)
+    if tag is None:
+        return None
+    start = get_next_tagged_seq(tag)
+    return (format_tagged_ticket_id(tag, seq) for seq in itertools.count(start))
 
 
 def resolve_ticket_id_and_wave(args: argparse.Namespace, version: str) -> Optional[tuple]:
@@ -99,25 +131,23 @@ def resolve_ticket_id_and_wave(args: argparse.Namespace, version: str) -> Option
             return None
 
         if args.seq is None:
-            # auto-seq 模式：get_next_seq 回傳值已內部保證可用（內聚
-            # collision guard 至 get_next_seq 降級分支），caller 不再兜底。
-            # 防護：兩來源（本地 glob + main ref）同時掃空降級時，
-            # get_next_seq 內的 resolve_available_seq 推進至本地檔案系統可用
-            # 序號——僅保證本地 FS 可用，main-only 票不在保證範圍（措辭
-            # 對齊；PC-152 collision 家族；消除 caller while-loop 特例外洩）。
-            seq = get_next_seq(version, wave)
-            ticket_id = format_ticket_id(version, wave, seq)
+            ids = iter_root_ticket_ids("create")
+            if ids is None:
+                return None
+            ticket_id = next(ids)
         else:
             # 顯式 --seq 模式：尊重用戶意圖，撞號報錯退出（不覆寫、不自動跳號）。
-            seq = args.seq
-            ticket_id = format_ticket_id(version, wave, seq)
-            if get_ticket_path(version, ticket_id).exists():
+            tag = load_ticket_tag("create")
+            if tag is None:
+                return None
+            ticket_id = format_tagged_ticket_id(tag, args.seq)
+            if ticket_id_in_use(ticket_id):
                 print(format_error(ErrorEnvelope(
                     component="create",
                     action="resolve_ticket_id",
                     errno="TICKET_ID_ALREADY_EXISTS",
                     hint=(
-                        f"顯式 --seq {seq} 對應的 Ticket ID 已存在: {ticket_id}。"
+                        f"顯式 --seq {args.seq} 對應的 Ticket ID 已存在: {ticket_id}。"
                         f"請改用其他 --seq，或省略 --seq 由系統自動配下一個可用序號"
                     ),
                 )))
@@ -129,7 +159,7 @@ def resolve_ticket_id_and_wave(args: argparse.Namespace, version: str) -> Option
             component="create",
             action="resolve_ticket_id",
             errno="INVALID_TICKET_ID_FORMAT",
-            hint=f"Ticket ID 格式無效: {ticket_id}（預期: <version>-W<wave>-<seq>）",
+            hint=f"Ticket ID 格式無效: {ticket_id}（預期: <標籤>-<流水號>）",
         )))
         return None
 

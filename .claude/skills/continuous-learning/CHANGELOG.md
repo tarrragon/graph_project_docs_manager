@@ -1,6 +1,18 @@
 # continuous-learning 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 4.4.2（2026-12-28）— 本版變更：
+
+- **Stop 提示不再使模型多跑一回合**：`evaluate-session.py` 與 `session-experience-persistence-reminder-hook.py` 在 Stop 只記訊號、不輸出；新增的 `deferred-stop-reminder-inject-hook.py` 在下一則 prompt 併成一則（三行以內，沒有就不必回覆）。評估提示在本 session 第一次只需有寫入類動作，之後需距上次 30 分鐘以上且其間有寫入類動作。不再建立 `.claude/skills/learned/`。最後一回合之後沒有下一則 prompt 時，該次提示不會送出。
+
+**Version**: 4.4.1（2026-12-23）— 〈2. Knowledge Capture（按需）〉步驟 2 之後加一行讀者問句的路由，指向 teaching-sync 的正本（若已安裝）；走 `/error-pattern add` 者由其步驟 6c 問。三分流不變。
+
+**Version**: 4.4.0（2026-12-21）— `evaluate-session.py` 的 Stop 提示（additionalContext）加一行糾正問句：「本 session 是否被用戶糾正流程或判斷」，附 pm-quality-baseline 規則 7〈糾正條款〉路徑；未達訊息門檻時照舊不輸出。測試在 `hooks/tests/test_stop_reminder_hooks.py` 新增正向對照與未達門檻對照。
+
+**Version**: 4.3.0（2026-12-21）— Knowledge Capture 步驟 1 加引用：結論來自用戶糾正時先依 pm-quality-baseline 規則 7〈糾正條款〉判定是否回報框架，條款內容不在本 skill 重寫。
+
+**Version**: 4.2.2（2026-12-04）— 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 4.2.1（2026-11-15）— 移除框架檔內的專案層級票號（規則 8 存量清理），改為自足敘述或佔位符；行為不變
 

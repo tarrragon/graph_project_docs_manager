@@ -20,7 +20,8 @@
 方法：
   1. 掃描 transcript，抽取所有 Agent/Task tool_use 的 prompt 全文與
      對應 ticket_id（用 `Ticket: <id>` 這行解析）。
-  2. 依骨架關鍵字（見 SKELETON_PATTERNS）逐行分類為骨架行/非骨架行。
+  2. 以 lib/dispatch_skeleton.py 的 is_skeleton_line（整行比對骨架常數）
+     逐行分類為骨架行/非骨架行。舊版骨架的紀錄會有較多行計為非骨架。
   3. 非骨架文字去空白後切 5-gram，與該票 md 全文的 5-gram 集合比對，
      算覆蓋率（高 = 票內已有 = 重述；低 = 票內沒有 = 補洞）。
   4. 輸出統計表（總數、行數分位數、覆蓋率分位數、重述/混合/補洞分佈、
@@ -34,6 +35,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
@@ -43,19 +45,6 @@ from statistics import median
 REPO_ROOT = Path(__file__).resolve().parents[5]
 DEFAULT_PROJECT_SLUG = "-Users-mac-eric-project-flutter-balance"
 CLAUDE_PROJECTS_DIR = Path.home() / ".claude" / "projects"
-
-# 骨架行判準：對應 agent-dispatch-template.md 權威版固定段落的關鍵字。
-# 命中任一 pattern 視為骨架行（重述模板結構），不計入非骨架文字。
-SKELETON_PATTERNS = [
-    re.compile(r"^Ticket[:：]"),
-    re.compile(r"^##\s*任務"),
-    re.compile(r"讀取\s*[Tt]icket"),
-    re.compile(r"認領[:：]?\s*`?ticket track claim"),
-    re.compile(r"依\s*Context Bundle"),
-    re.compile(r"衝突.*停手|停手.*上報|NeedsContext"),
-    re.compile(r"遇阻.*回報|禁繞過\s*Hook"),
-    re.compile(r"收尾[:：]"),
-]
 
 # 非骨架行的次分類，供輸出「類別 x 票內已有/不存在」交叉表。
 LINE_CATEGORY_PATTERNS = [
@@ -67,8 +56,16 @@ LINE_CATEGORY_PATTERNS = [
 ]
 
 
-def is_skeleton_line(line: str) -> bool:
-    return any(p.search(line) for p in SKELETON_PATTERNS)
+def _load_skeleton_line_rule():
+    """依檔案路徑載入 lib/dispatch_skeleton.py 的 is_skeleton_line（骨架文字同一來源）。"""
+    module_path = Path(__file__).resolve().parents[1] / "lib" / "dispatch_skeleton.py"
+    spec = importlib.util.spec_from_file_location("_dispatch_skeleton_ssot", module_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_skeleton_line
+
+
+is_skeleton_line = _load_skeleton_line_rule()
 
 
 def categorize_line(line: str) -> str:
@@ -92,7 +89,16 @@ def find_ticket_body(ticket_id: str) -> str | None:
     return matches[0].read_text(encoding="utf-8", errors="ignore")
 
 
-TICKET_ID_PATTERN = re.compile(r"\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)?")
+def _load_ticket_id_ssot():
+    """依檔案路徑載入 .claude/lib/ticket_id_pattern.py（SSOT，僅用標準函式庫）。"""
+    ssot_path = Path(__file__).resolve().parents[4] / "lib" / "ticket_id_pattern.py"
+    spec = importlib.util.spec_from_file_location("_ticket_id_pattern_ssot", ssot_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+TICKET_ID_PATTERN = _load_ticket_id_ssot().SEARCH_SINGLE_SUFFIX_RE
 
 
 def extract_ticket_id(prompt: str) -> tuple[str | None, str | None]:

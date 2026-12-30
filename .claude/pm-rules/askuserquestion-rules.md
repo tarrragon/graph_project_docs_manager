@@ -6,33 +6,53 @@
 
 ## 通用觸發原則（行為驅動，優先於場景枚舉）
 
-### 前置關卡：先判斷該不該問（維度 A）
+### 前置關卡：這一題該不該交用戶（維度 A）
 
-> 來源：CC v2.1.154 行為對齊 + ANA。本關卡在「要問就用 AUQ」（維度 B）之前執行。
+本關卡在「要問就用 AUQ」（維度 B）之前執行。交用戶的有八類（用戶裁定，2026-12-27）：
 
-進入下方維度 B 原則之前，先自問：**此決策我是否有足夠 context 自己決定？**
+1. 品味與風格
+2. 對外發布
+3. 不可逆的動作
+4. 權限設定
+5. CLAUDE.md 與自動載入規則
+6. 要用戶動手或改變日常操作
+7. 改寫用戶既有裁定
+8. 費用、安全、法律與個人資料
 
-**Why**：AUQ 規則的核心是「要問就用工具，不用純文字」（維度 B），但這不等於「鼓勵多問」。有足夠 context（規格已定、專案慣例、合理預設可覆蓋）卻仍列選項問，是過度提問。CC v2.1.154 起平台亦傾向「僅在 genuinely cannot decide 時才用 multiple-choice」。
+其他由主控決定並寫進票面，檢討時列出。第 2 至 8 類以下稱授權類。提問前依序判定，前一列成立就不往下：
 
-**Consequence**：過度提問讓用戶為 PM 能自決的事反覆做選擇，稀釋真正需要用戶價值觀的關鍵決策；長期產生「狼來了」效應，降低用戶對 PM 提問的信任。
-
-**Action**：
-
-| 判斷 | 處理 |
+| 判定 | 處理 |
 |------|------|
-| 有足夠 context 自己決定 | 直接決定 + 在回應顯性說明理由與依據，不問 |
-| 命中下列「必須問」硬性類別 | 進入下方維度 B 觸發原則，用 AUQ |
+| 屬授權類 | 先做完 WRAP，依〈交出前的必要內容〉以 AUQ 交用戶 |
+| 既有條文、既有裁定或已查到的事實足以決定 | 主控決定，寫進票面〈決定紀錄〉，回覆只列結論 |
+| 多取得一份資料會改變答案，或選錯的後果能用可觀測的事實指出 | 先量測，以 WRAP 決定並寫進〈決定紀錄〉；主控已有傾向時派乾淨 context 的代理人 |
+| 缺的事實只有用戶知道 | 問那個事實，不列方案讓用戶選 |
+| 品味與風格：各選項的後果寫不出可查證的差別 | 先用證據刪去可排除的選項，再以 AUQ 交用戶，寫明已排除哪些 |
 
-**「context 足夠」辨識訊號**（讓「自己決定」分支具備與硬性類別對等的可驗證邊界）：規格已明列該決策 / 專案慣例有先例可循 / 合理預設可事後低成本回退——三者任一成立即屬可自決。三者皆不成立時，重新對照下方硬性類別。
+票的先後依 `.claude/pm-rules/work-selection-priority.md` 決定，不問用戶。屬八類而自行決定，即 PC-014 的合理化跳過。
 
-**「必須問」硬性類別**（防止維度 A 淪為 PC-014 合理化跳過藉口）：
+**Why**：用戶多半照推薦項選。**Consequence**：把證據可決定的題目交出去，推薦項未經查證的假設就成為裁定。**Action**：依上表判定；自行決定的事項寫進〈決定紀錄〉與〈本版自行決定事項〉（格式見 `.claude/pm-rules/decision-record.md`），用戶可翻案。
 
-1. 不可逆 / 高成本後果（刪除、發布、覆寫、外部副作用）
-2. 用戶價值觀 / 偏好（風格、優先序、無客觀對錯的取捨）
-3. 需用戶授權（規則 / 流程 / 架構的方向性改動）
-4. 規格缺口（需求不明確，無合理預設可覆蓋）
+用戶沒有判斷依據的題目不交用戶。領域專業問題能低成本改回時，由主控查證後決定並附理由。涉及不可逆、費用、安全、法律或個人資料時仍交用戶同意，由主控先給結論，把後果說到不懂該領域也能判斷。
 
-命中任一硬性類別即**必須問**，不得以「我能猜」跳過。維度 A 是精準化（減少該自決卻問的情況），**不放寬**維度 B——PC-064 禁純文字列選項、hook 強制層完全不變。
+新功能需求最多先問一題經驗，條件是答案會改變產品設計，而用戶還沒透露。問使用經驗，不問程度。用戶已說「不懂」就不問。用戶是新手也是目標使用者時，驗收條件加一條：不懂術語的人能直接使用。
+
+用戶委託：用戶說明自己不懂並交由主控決定時，在該領域、該需求內有效，不再追問；不延伸到其他領域或授權類，日後也不當成用戶偏好引用。決策來源寫三種之一：用戶裁定、用戶委託（附原話與範圍）、主控決定。經驗程度不跨 session 保存，也不寫進公開 repo。
+
+### 交出前的必要內容
+
+授權類的題目交出前先做完 WRAP，question 與 description 內寫齊四項：
+
+1. 這個動作在哪些情境會被觸發
+2. 風險與選錯的後果
+3. 比較過哪些做法、各自為何排除
+4. 主控的結論
+
+用戶回答的是同不同意，不是從頭評估。題目牽涉某張票時，先讀完它的 blockedBy、同檔關係與來源分析的比較表。數字門檻寫出量測來源，沒有就寫「無量測依據」。
+
+多線協調時，主控有各線待裁定事項就不用會阻塞的提問，順序見 `.claude/skills/multi-session-orchestration/SKILL.md`〈每則來訊的處理迴圈〉。有線在等候，或還有不依賴答案的工作時，授權類提問寫成協調票的用戶待辦行，並在回覆以文字提出，不開提問視窗；這是「交用戶必用 AskUserQuestion」的唯一例外。沒有線在等、也沒有其他工作可做時，才開提問視窗。提問的同一步，先列出並開始不依賴答案的工作。
+
+**Why**：提問視窗開著時，主控收不到同儕訊息。**Consequence**：等主控的線全部停下；曾有一次授權提問等了 4 小時 42 分，整個版本沒有進度。**Action**：開視窗前先確認沒有線在等候，也沒有其他工作可做。
 
 ### 維度 B：要問就用 AUQ 工具
 
@@ -123,7 +143,7 @@ PM 需要用戶做任何決策時（包含多選路由和二元 yes/no 確認）
 
 **Consequence**：使用者只能在被限定的清單內選擇；若推薦方案的假設被後續查證推翻，已耗費使用者一輪決策成本（某次文件索引接線方式選型即為此例：首輪三個選項可被一句話概括、未通過框架概括測試，且首輪標為推薦的方案基於未查證的基本率假設，被現實檢驗證偽）。
 
-**Action**：識別到選項間存在副作用取捨時，先執行 `/wrap-decision` 的 W 階段（假選項偵測 + 框架概括測試 + 方案性質三類涵蓋），選項清單取自其產出再呈現 AUQ。處置取捨類選項的完整檢查清單見下方「選項空間檢查」節；判準 substance 權威來源見 `.claude/skills/wrap-decision/SKILL.md`「二元處置取捨」節（已擴充涵蓋設計選型類）。
+**Action**：識別到選項間存在副作用取捨時，先執行 `/wrap-decision` 的 W 階段（假選項偵測 + 框架概括測試 + 方案性質三類涵蓋），選項清單取自其產出再呈現 AUQ。完整檢查清單見下方「選項空間檢查」節；判準權威來源見 `.claude/skills/wrap-decision/SKILL.md`「二元處置取捨」節。
 
 ### 規則 2：ToolSearch 前置載入（deferred tool 通用機制的具體應用）
 
@@ -157,7 +177,7 @@ PC-064 核心禁令（禁止列純文字選項）適用於「PM→用戶決策�
 
 ### 規則 4：無 Ticket 場景仍適用
 
-即使當前工作不在正式 Ticket 追蹤中（如臨時修正、流程更新、用戶直接指示的小任務），通用觸發原則和 commit 後路由（#16/#11）仍然適用。**不存在「非正式任務可跳過」的豁免。**
+即使當前工作不在正式 Ticket 追蹤中（如臨時修正、流程更新、用戶直接指示的小任務），前置關卡與通用觸發原則仍然適用。**不存在「非正式任務可跳過」的豁免。**
 
 | 場景 | AskUserQuestion 適用？ |
 |------|----------------------|
@@ -180,167 +200,32 @@ PM 遇到「驗證類子任務」（跑測試、靜態掃描、建置、打包�
 | 建置 / 打包驗證 | 否（直接派發） |
 | AC 實況驗證 | 否（直接派發） |
 | 實機驗證（`/verify`、`/run` build-and-drive） | 否（**PM 前台執行**，非派發——見 `.claude/references/pm-role-details.md`「實機驗證屬 PM 職責」） |
-| 驗證結果決定 Ticket 是否繼續 | **是**（例外，回頭詢問） |
-| 驗證結果決定版本發布與否 | **是**（例外，回頭詢問） |
+| 驗證結果決定 Ticket 是否繼續 | 否（依結果與票面驗收判定） |
+| 驗證結果決定版本發布與否 | **是**（對外發布） |
 
 **理由**：驗證類任務有明確 SOP（執行指令 → 產出報告 → 寫回 Ticket），詢問用戶只會阻礙主線。通用觸發原則（規則 1-3）因「PM 不向用戶呈現選擇」而不成立。
 
 > 完整規則：.claude/pm-rules/parallel-dispatch.md（驗證類任務自動派發章節）
 > 詳細 SOP：.claude/references/background-dispatch-rules.md（驗證類任務自動派發章節）
 
-### 規則 6：預設選項設計規則（PC-066 防護）
+### 規則 6：推薦項的依據（PC-066 防護）
 
-> **來源**：PC-066 — 輔助決策系統未在 Context 沉重時主動觸發。AskUserQuestion 的 Recommended 選項是 PM 在 context 沉重時最可能接受的「省力路徑」；若 Recommended 為「跳過評估」，會在最需要 WRAP/多視角的時刻繞過防護機制。
+評估在提問之前做完，不把「先做 WRAP」「先做多視角審查」列為選項；沒有做過評估的題目不交出。
 
-**適用範圍**：以下類型的 AskUserQuestion 提問適用本規則：
+| 類別 | 標記 | description |
+|------|------|-------------|
+| 授權類 | 推薦項標 `(Recommended by WRAP)`，放 options 第一位 | 寫出結論的依據 |
+| 品味與風格 | 不標推薦 | 主控的傾向寫成文字，並標明只是傾向 |
 
-| 提問類型 | 範例情境 |
-|---------|---------|
-| 重大決策路由 | 升級規則 / 新建 Skill / 改架構 / 廢棄方案 |
-| ANA Ticket 路由 | claim ANA 後選擇分析方向 / 結論審查方式 |
-| Session 關鍵分歧 | 派發策略選擇 / 任務拆分方式 / 評估深度 |
-| 高風險變更前 | 影響跨專案的框架變更 / 破壞性操作 |
+選項涉及用戶價值偏好時一律不標推薦，判別見 `.claude/skills/wrap-decision/references/anti-paternalism.md`〈與 askuserquestion-rules 的適用邊界〉。跨 session 依賴監測觸發時，標記另依 `.claude/references/power-asymmetry-rules.md` §5.4。
 
-**強制要求**：
+**Why**：context 沉重時，推薦項是最容易被接受的省力路徑。**Consequence**：推薦項沒有評估支撐，用戶的一次點選就繞過 WRAP。**Action**：先評估再提問；依上表標記。
 
-| 要求 | 內容 |
-|------|------|
-| Recommended 選項必須為 WRAP 或多視角 | 至少快速 WRAP（5 分鐘）；保守型用完整 WRAP；激進型用多視角審查 |
-| 禁止「跳過評估」作為 Recommended | 「直接執行」「快速處理」「先做了再說」不得置於 Recommended 位置 |
-| 跳過評估必須附理由 | 若情境特別簡單可跳過 WRAP，PM 必須在 description 明示理由（如「已執行過 WRAP，本次僅為前次選項的執行細節確認」） |
-| Recommended 標記格式 | label 結尾加 `(Recommended)` 並置於 options 第一位 |
+### 規則 7：多個待辦子任務直接判定能否並行
 
-**Recommended 標籤分級（補充）**：
+沒有 `blockedBy` 且 `where.files` 不重疊的子任務直接並行派發，不問用戶先後。分組以 `ticket track parallel-check <id>` 產生；涉及 `.claude/` 時另守 PC-137 的並行數限制。不能並行的依 `.claude/pm-rules/work-selection-priority.md` 排序，回覆寫明衝突原因。
 
-適用於規則 6「適用範圍」三類情境（ANA Ticket 路由 / 重大決策路由 / Session 關鍵分歧），一般場景維持原格式 `(Recommended)` 不變。
-
-| 證據強度 | 標籤格式 | 使用時機 | description 要求 |
-|---------|---------|---------|-----------------|
-| 有 WRAP/多視角支撐 | `(Recommended by WRAP)` 或 `(Recommended by 多視角)` | 已完成 WRAP 四階段或多視角審查後提問 | 可省略證據揭露（標籤自明） |
-| 無充分證據的 PM 傾向 | `(My current guess)` | Claude 根據不完整資訊的初步判斷，尚未 WRAP | **必須**在 description 明示「Claude 無充分資訊優勢，此為初步猜測」 |
-
-共同要求：
-- 仍置於 options 第一位（保留 PC-066 原設計）
-- 保留所有 PC-064 禁令（禁止純文字列選項）
-- 一般場景（非 ANA/重大決策/Session 關鍵分歧）仍用 `(Recommended)` 原格式
-
-**反模式（禁止）**：
-
-| 反模式 | 範例 | 修正 |
-|-------|------|------|
-| 「直接執行」設為 Recommended | A) 直接派發 thyme (Recommended)  B) 先 WRAP  C) 多視角 | A) 先快速 WRAP (Recommended)  B) 直接派發  C) 多視角 |
-| 「跳過評估」隱藏在簡短標籤 | A) 開始實作 (Recommended)  B) 評估  | A) 快速 WRAP (Recommended)  B) 直接實作（已評估過）  C) 多視角 |
-| 提問缺少 WRAP/多視角選項 | A) 派發 thyme  B) 派發 basil | A) 先快速 WRAP (Recommended)  B) 派發 thyme  C) 派發 basil |
-| 有 WRAP 支撐卻標 `(Recommended)` 而非 `(Recommended by WRAP)` | 完成 WRAP 後標 A) 方案 X (Recommended) | 改為 A) 方案 X (Recommended by WRAP)，讓用戶知道此建議有證據支撐 |
-| 無 WRAP 但用 `(Recommended)` 暗示權威（適用範圍三情境） | A) 方案 X (Recommended)（實為 Claude 初步傾向） | 改為 A) 方案 X (My current guess) + description 揭露「此為初步猜測」 |
-
-**判斷流程**：
-
-```
-準備 AUQ 提問 → 此提問屬於「適用範圍」之一？
-    +── 否 → 一般場景，依規則 1-5 處理
-    +── 是 ↓
-        檢查 Recommended 選項是否為 WRAP 或多視角？
-            +── 是 → 通過，發送 AUQ
-            +── 否 ↓
-                有附跳過理由嗎？
-                    +── 有 → 通過，但 description 必須包含理由
-                    +── 沒 → 不通過，重新設計選項排序
-```
-
-**理由**：
-
-- Context 沉重時 PM 工作記憶縮小，最可能接受 Recommended 提示
-- Recommended 是「省力路徑」的訊號設計，必須對齊「決策品質防護」目標而非「省事」
-- AUQ 預設選項是 PM 自我防護的最後一道規則層機制，與 decision-tree.md「Context 重度檢查層」協同生效
-- 標籤分級讓用戶區分「Claude 有證據支撐的建議」vs「Claude 初步傾向」，符合規則 5 權力不對等下的透明化要求（詳見 `.claude/references/power-asymmetry-rules.md` §5.6 機制 2：預設答案透明化）
-
-> **與 PC-014 / PC-064 的關係**：本規則防止 PM 用 AUQ 後因 Recommended 設計不當而再次跳過評估（PC-014 的工具升級後變體）。Recommended 設計必須與規則 1-3 共同達成「不省略決策品質」的目標。
-
-### 規則 6 附則：與 anti-paternalism 的適用邊界（流程路由 vs 價值取捨）
-
-> **背景**：`.claude/skills/wrap-decision/references/anti-paternalism.md` 將 Recommended 標記列為暗黑模式（dark pattern），要求改以文字揭露傾向；本規則卻要求特定情境標記 `(Recommended)` 或依證據強度分級為 `(Recommended by WRAP)`。兩份文件字面各自讀作「一律禁止標記」與「特定情境必須標記」，需要顯性邊界避免臨場裁量。
-
-**判別依據**：選項間的差異是否涉及使用者價值偏好（風格、風險承受度、個人化選擇，無客觀對錯的取捨）。
-
-| 選項類型 | 判別特徵 | Recommended 標記 | 依循文件 |
-|---------|---------|------------------|---------|
-| 流程路由類 | 選項差異是「下一步做什麼」（例：Handoff vs 續做、派發方式、任務排序），有客觀機制支撐（如 Context 資源保護），不涉及個人偏好 | 可標記，依本規則分級 | 本規則規則 6 |
-| 價值取捨類 | 選項差異涉及使用者價值偏好（方案選擇的風險承擔、個人化建議、無客觀對錯的取捨） | 禁止標記，改依 anti-paternalism 以文字揭露傾向 | anti-paternalism.md |
-
-> 本表與 `.claude/skills/wrap-decision/references/anti-paternalism.md`「與 askuserquestion-rules 的適用邊界」判別表對稱；內容以該表為 substance 權威來源，未來修改請先改該表再同步本表。
-
-**Why**：Recommended 標記把「有證據支撐的建議」與「作者主觀傾向」用同一視覺符號呈現。流程路由類選項中這無害——「Handoff 優先」的依據是 Context 資源保護這類客觀機制，不是替使用者決定其價值觀；價值取捨類選項中，標記會讓使用者的偏好被系統性導向某個選項，構成 anti-paternalism 定義的暗黑模式（位置偏誤與 confirmshaming 效果疊加）。
-
-**Consequence**：缺邊界時兩種失敗同時可能發生：(1) 誤把價值取捨類選項套用本規則分級（例：個人化建議標 `(Recommended by WRAP)`），使用者的自主選擇被暗示為次優；(2) 誤把流程路由類選項套用 anti-paternalism 禁令（例：Handoff 選項改為純文字揭露、不標記），會與既有 Hook 強制層（acceptance-gate-hook 等）的 Recommended 格式要求衝突，且喪失本規則「省力路徑必須對齊決策品質」的既有設計。
-
-**Action**：設計 AUQ 選項前，先問「這些選項的差異是否涉及使用者的價值偏好？」是 → 套用 anti-paternalism（不標記，改以文字揭露傾向）；否（純流程/執行路徑選擇）→ 套用本規則規則 6（依證據強度分級標記）。
-
-> 對稱條款見 `.claude/skills/wrap-decision/references/anti-paternalism.md`「與 askuserquestion-rules 的適用邊界」章節。
-
-### 規則 7：多子任務情境必須含「平行派發」選項
-
-> **來源**：某次多子任務並行派發實證。PM 在「下一步」場景列出多個 pending 子任務時，若僅列「逐一接手」選項而漏列「平行派發」會系統性低估並行容量，造成 session context 不必要消耗。
-
-**Why**：候選項裡同時出現 ≥ 2 個 pending 子任務（兄弟 / 同父或範圍互斥的同類）時，PM 預設大腦容易陷入「依序執行」思維；若選項中不主動列「平行派發 N 個」，用戶等於只能在「逐一接手」之間選，無法行使「同時推進」的決策權。
-
-**Consequence**：違反此規則會讓 session context 用在序列等待而非並行推進，且用戶無從察覺漏掉的平行選項——AUQ 介面只呈現 PM 給的選項，未列即不存在。
-
-**Action**：
-
-| 情境 | 強制要求 |
-|------|---------|
-| 提問選項含 ≥ 2 個 pending 子任務 / 兄弟 ticket | 必須額外列「平行派發 N 個」選項（label 含具體 ticket ID 或數量） |
-| 子任務間有檔案衝突或 PC-137 限制（≥ 3 並行 .claude/ Edit）導致無法平行 | 必須顯式列「無可平行派發」選項並在 description 說明衝突原因 |
-| 部分可平行（子集互斥，子集衝突） | 列具體可平行子集（如「平行派發 .a + .b（檔案互斥）」），衝突項另列 |
-
-**判斷流程**：
-
-```
-準備 AUQ 提問 → 選項中含 ≥ 2 個 pending 子任務 / 兄弟 ticket？
-    +── 否 → 規則 7 不適用，依規則 1-6 處理
-    +── 是 ↓
-        逐對比對 where.files 路徑前綴（含 PC-137 .claude/ ≥ 3 限制）
-            +── 全部互斥 → 必須加「平行派發 N 個」選項
-            +── 全部衝突 → 必須加「無可平行派發」選項並說明
-            +── 部分互斥 → 必須列具體可平行子集
-```
-
-**範例（可平行 case）**：
-
-> Wave 6 剩 {ticket_id_a} (`src/overview/`) 與 {ticket_id_c} (`docs/spec/`) 兩個 pending，檔案範圍互斥。
->
-> 選項應含：
-> - A) 平行派發 {ticket_id_a} + {ticket_id_c}（檔案互斥）(Recommended)
-> - B) 接手 {ticket_id_a} 獨立執行
-> - C) 接手 {ticket_id_c} 獨立執行
-> - D) /clear 結束 session
-
-**範例（不可平行 case）**：
-
-> Wave 6 剩 {ticket_id_a} 與 {ticket_id_b} 兩個 pending，但 .6.2 blockedBy .6.1（依序）。
->
-> 選項應含：
-> - A) 接手 {ticket_id_a}（.6.2 阻擋中）(Recommended)
-> - B) 無可平行派發（{ticket_id_b} 依賴 .6.1 先完成）— 說明用，不執行
-> - C) /clear 結束 session
-
-**反模式（禁止）**：
-
-| 反模式 | 修正 |
-|-------|------|
-| 多 pending ticket 提問僅列逐一接手，不列平行 | 加「平行派發 N 個」或「無可平行派發」選項 |
-| 列了「平行派發」但未含具體 ticket ID / 衝突原因 | label 含 ticket ID 集合，description 說明互斥 / 衝突理由 |
-| 假設 PM 會自行判斷可平行而省略選項 | 強制列出（規則 7 是 schema 級要求） |
-
-**與其他規則的銜接**：
-
-- 規則 5（驗證類自動派發）優先：若多子任務皆為驗證類，直接背景派發不需 AUQ
-- 規則 6（Recommended 設計）：平行派發若為合理路徑，可標 `(Recommended)`；若仍需 WRAP 評估，Recommended 留給 WRAP 選項
-- PC-137（≥ 3 並行 .claude/ Edit）：規則 7 必須在判斷流程中納入此限制
-- 後續 CLI 強制層：未來 `ticket track parallel-check <id>` 命令落地後，AUQ 設計可呼叫該 CLI 自動分組
-
-> **與後續 CLI 強制層互補**：本規則是規則層自律（PM 設計 AUQ 選項時主動納入），CLI 強制層將提供 CLI 強制層（auq-option-pattern-detector-hook 偵測 + ticket CLI 衝突分組）。兩者形成「規則層提示 + CLI 層強制」雙層閉環。
+**Why**：能否並行由依賴與檔案重疊決定，都查得到。**Consequence**：逐張問先後會讓可並行的工作排隊等答覆。**Action**：先跑 `parallel-check`，再依結果派發。
 
 ---
 
@@ -350,7 +235,7 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 
 | 題型 | 判別標準 | 處理方式 |
 |------|---------|---------|
-| 決策題 | 答案空間可列 ≤5 個選項覆蓋 90%+；不同答案導致 PM 執行路徑分歧 | 強制 AUQ + 規則 1-6 |
+| 決策題 | 答案空間可列 ≤5 個選項覆蓋 90%+；不同答案導致 PM 執行路徑分歧 | 先過前置關卡；要交用戶時用 AUQ，依規則 1-6 |
 | 釐清題 | 答案為開放文字描述；無法窮舉選項；多發生於用戶→PM 方向的主動對話 | 開放式提問（PC-064 適用邊界適用；見規則 3） |
 | 混合題 | 決策 + 補充描述組合（如場景 #6 任務拆分） | AUQ 決策層 + description/notes 欄位補充 |
 
@@ -370,38 +255,34 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 
 ## 場景列表
 
-### 18 個強制使用場景（#11 細分為 #11a/#11b）
+### 18 個場景的判定者（#11 細分為 #11a/#11b）
 
-> **象限對照**（A=降低摩擦 / B=保留現狀 / C=增加摩擦）為單一來源：`.claude/references/friction-management-decision-points.md` 的「AskUserQuestion 18 場景覆蓋對照」表。本表不再重複象限欄，避免雙寫同步風險。
+「執行者判定」的場景不發問，回覆寫明結果與依據。其他文件寫「以 AskUserQuestion 詢問（場景 #N）」而本表標為執行者判定時，以本表為準。象限對照見 `.claude/references/friction-management-decision-points.md`。
 
-| # | 場景 | 觸發條件 | 決策點 | Hook 提醒 |
-|---|------|---------|--------|-----------|
-| 1 | 驗收方式確認 | ticket track complete 前（P0 優先級時觸發；DOC/ANA/非 P0 IMP 自動決定，不觸發） | ticket-lifecycle 驗收階段 | acceptance-gate-hook |
-| 2 | Complete 後下一步 | ticket track complete 後 | ticket-lifecycle 完成階段 | acceptance-gate-hook |
-| 3 | Wave/任務收尾確認 | 當前 Wave 無 pending Ticket（**前置步驟**：強制執行 `/parallel-evaluation` Wave 多視角審查，審查完成並建立發現 Ticket 後才進入 #3 選項；情境 C1：有其他 Wave → #3a；情境 C2：全完成 → 技術債整理 + /version-release check） | ticket-lifecycle 收尾 | post-git-commit-hook |
-| 4 | 方案選擇 | 多個技術方案 | 決策樹第負一層 | prompt-submit-hook |
-| 5 | 優先級確認 | 多任務排序 | 決策樹第負一層 | prompt-submit-hook |
-| 6 | 任務拆分確認 | 認知負擔 > 10 | 決策樹第負一層 | prompt-submit-hook |
-| 7 | 派發方式選擇 | Task subagent / Agent Teams / 序列 | 決策樹第負一層 | askuserquestion-reminder-hook |
-| 8 | 執行方向確認 | 並行/序列、先後順序 | 決策樹第負一層 | prompt-submit-hook |
-| 9 | Handoff 方向選擇 | 多個兄弟/子任務可選 | ticket-lifecycle 完成階段 | - |
-| 10 | 開始/收尾確認 | 確認是否開始執行 | 決策樹第負一層 | - |
-| 11a | Commit 後 Context 刷新 Handoff（情境 A） | ticket 仍 in_progress；**前置：main 必須 clean**（見下方「#11 /clear 前置條件」） | 決策樹第八層 Checkpoint 2 | post-git-commit-hook |
-| 11b | Commit 後任務切換 Handoff（情境 B） | ticket completed + 同 Wave 有 pending；**前置：main 必須 clean** | 決策樹第八層 Checkpoint 2 | post-git-commit-hook |
-| 12 | 流程省略確認 | 省略意圖偵測 | 決策樹第八層 | process-skip-guard-hook |
-| 13 | 後續任務路由確認 | Phase 3b 完成且豁免條件不符時、Phase 4b（豁免）/4c 完成、版本完成（C2）、incident 或分析完成後有多個後續路由可選（Phase 1/2/3a 全自動不觸發；Phase 3b 豁免條件符合時自動進入 4b 不觸發） | 決策樹第八層 | phase-completion-gate（擴充） |
-| 14 | parallel-evaluation 觸發確認 | 階段完成後 | 決策樹第八層 | phase-completion-gate（擴充） |
-| 15 | Bulk 變更前備份確認 | 批量修改前 | 決策樹第八層 | - |
-| 16 | 錯誤學習經驗確認 | commit 完成後（#11a/#11b 之前）；docs:/chore:/style: 等 commit 自動跳過；選項簡化為二元確認 | 決策樹第八層 Checkpoint 1.5 | post-git-commit-hook |
-| 17 | 錯誤經驗改進追蹤 | ticket complete 時有新增 error-pattern | ticket-lifecycle 完成階段 | acceptance-gate-hook（擴充） |
-
-**Hook 覆蓋狀態**：13/18 場景有 Hook 自動提醒（13/18 = 72%）。其中 #13/#14 為條件式觸發（僅當 TDD Phase 完成且 worklog 更新時），未計入 13/18 計數，列於下方 Hook 提醒機制表僅供參考。#15 沒有 hook 提醒：parallel-suggestion-hook 只把「批量」當成繼續請求的關鍵字之一，不輸出備份確認。
-
-**Phase 1-3 自治 commit 相容性**：場景 #11/#16 由 post-git-commit-hook 觸發，但 Phase 1-3 代理人自治 commit 時，因 subagent 禁止使用 AskUserQuestion，Hook 提醒自然跳過——這是預期行為，Phase 1-3 的 commit 不需要 PM 介入 Handoff 或錯誤學習決策。
+| # | 場景 | 判定者與判準 |
+|---|------|-------------|
+| 1 | 驗收方式確認 | 執行者判定：依票的類型與優先級 |
+| 2 | Complete 後下一步 | 執行者判定：依佇列與 `work-selection-priority.md` |
+| 3 | Wave/任務收尾確認 | 執行者判定：先執行 `/parallel-evaluation` Wave 審查並建立發現票；有其他 Wave 就續做，全部完成走技術債整理與 `/version-release check` |
+| 4 | 方案選擇 | 依前置關卡：證據可決定的由執行者判定，授權類、品味與風格交用戶 |
+| 5 | 優先級確認 | 執行者判定：依 `work-selection-priority.md` |
+| 6 | 任務拆分確認 | 執行者判定：依認知負擔閾值 |
+| 7 | 派發方式選擇 | 執行者判定：依 `parallel-dispatch.md`〈派發機制選用準則〉 |
+| 8 | 執行方向確認 | 執行者判定：依依賴與檔案重疊（規則 7） |
+| 9 | Handoff 方向選擇 | 執行者判定：同 #2 |
+| 10 | 開始/收尾確認 | 執行者判定：票面齊備即開始 |
+| 11a | Commit 後 Context 刷新 Handoff（ticket 仍 in_progress） | 執行者判定：依 context 用量與票的狀態。請用戶執行 `/clear` 或 `/compact` 是請求動作，不列選項：有協調票時寫用戶待辦，沒有時以一句話說明 |
+| 11b | Commit 後任務切換 Handoff（ticket completed） | 同 #11a |
+| 12 | 流程省略確認 | 交用戶：用戶的話有省略意圖而沒說清楚省略哪一步時，問那一步；已說清楚就照做。主控不主動提 |
+| 13 | 後續任務路由確認 | 執行者判定：依 `tdd-completion-routing.md`；版本發布屬對外發布，交用戶 |
+| 14 | parallel-evaluation 觸發確認 | 執行者判定：依該 skill 的觸發條件 |
+| 15 | Bulk 變更前備份確認 | 交用戶：屬不可逆的動作 |
+| 16 | 錯誤學習經驗確認 | 執行者判定：依下方捕獲時分流判準直接記錄 |
+| 17 | 錯誤經驗改進追蹤 | 執行者判定：有待落地的教訓就建票，機械式改寫不建票 |
 
 ### 場景 #16 知識捕獲時分流（強制）
 
-選擇「記錄錯誤學習」後，執行捕獲時分流判準（記錄前必答；判別問句：「另一個專案的 session 讀到這段，能用嗎」）：
+有可重現的錯誤模式時，執行者依捕獲時分流判準記錄（記錄前必答；判別問句：「另一個專案的 session 讀到這段，能用嗎」）：
 
 | 學習成果性質 | 判別 | 目的地 |
 |------------|------|--------|
@@ -411,9 +292,7 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 
 **強制要求**：分流判準必答，不得省略評估直接落筆；memory 不是任何分支的目的地。框架相關的錯誤學習類需先過根因成熟度門檻，完整判準見 `.claude/pm-rules/pm-quality-baseline.md` 規則 7。
 
-### 場景執行順序約束
-
-**#16 必須先於 #11a/#11b**（強制）：commit 後先執行 #16（錯誤學習），再進入 #11（Handoff）。
+commit 後先完成 #16，再處理 #11。
 
 ---
 
@@ -421,19 +300,15 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 
 ## #11 /clear 前置條件（強制）
 
-> **來源**：一次 session 結束遺失事件。session 結束前 main 未提交變更若隨 /clear 丟失 context，後人僅見檔案不知決策理由；強制將 #11 Handoff 選項的觸發前提綁到「main clean」上，避免 PM 為了快點 /clear 跳過 commit。
->
-> **Why**：#11 Handoff 是 /clear 進入路徑最近的上游節點；前置條件綁在這裡能在「呈現選項」階段就攔截 dirty main，無需等到 /clear 觸發後再補救。
->
-> **Consequence**：缺前置檢查時 PM 在 main dirty 狀態仍可呈現 #11，用戶選 Handoff 後 context 已退場，commit 機會永久失去。
->
-> **Action**：產出 #11 AUQ 選項前先執行 `git rev-parse --abbrev-ref HEAD` + `git status --short`；若位於 main 且有未提交變更，**從 AUQ 移除 /clear 相關選項**，改先提 commit 引導；commit 完成後再次評估是否呈現 #11。
+請用戶執行 `/clear` 之前，先執行 `git rev-parse --abbrev-ref HEAD` 與 `git status --short`：
 
-| 前置檢查 | 通過條件 | 不通過時動作 |
-|---------|---------|------------|
-| 主倉庫 + main 分支 + 有未提交變更 | 先 `git add` + `git commit`（commit message 含決策理由）才能呈現 #11 | **不得**呈現 #11 AUQ；改為先引導用戶 commit |
-| Worktree（feature 分支）+ 有未提交變更 | 提示用戶但不阻擋 | 仍可呈現 #11；description 註明「worktree 有未提交，由 worktree owner 後續處理」 |
-| 所有變更皆已 commit | 通過 | 直接呈現 #11 |
+| 狀態 | 動作 |
+|------|------|
+| 在 main 且有未提交變更 | 先 commit（訊息含決策理由），再請用戶執行 |
+| 在 worktree 且有未提交變更 | 可以請用戶執行，註明由 worktree owner 後續處理 |
+| 全部已 commit | 可以請用戶執行 |
+
+**Why**：`/clear` 之後對話消失，後人只看得到檔案。**Consequence**：未提交變更的決策理由永久遺失。**Action**：依上表處理。
 
 > 完整 main vs worktree 差別對待規則：`.claude/pm-rules/session-switching-sop.md`「main vs worktree 差別對待（強制）」章節。
 
@@ -463,17 +338,67 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 
 副作用取捨的識別特徵：選項在回答「這個東西該留還是該拿掉」（典型形態為保留 / 回退 / 停用 / 刪除的組合，或「維持現狀 vs 改動程度」的程度軸），或選項為設計選型（如接線方式、架構形態）且在不同維度上代價方向相反（例如強度高者風險亦高）。兩者共享同一失效機制：選項清單由直覺產生、未經 W 階段擴增即呈現。
 
+同樣屬於本檢查的識別特徵：時程與納入與否的選項（本版做或延後、納入或不納入）；轉述他方的選項；票面或規格寫死的選項集；含數字門檻的選項（附量測來源，沒有就寫「無量測依據」）。
+
 | 檢查項 | 正確行為 | 違規訊號 |
 |--------|---------|---------|
 | 選項來源 | 先跑 WRAP W 階段（反向框架 + 三類涵蓋），清單取自其產出 | 直覺浮出兩三個對立選項即直接列出 |
 | 框架檢查 | 已問過「原框架的反面是什麼」並記錄答案 | 全部選項落在同一程度軸上 |
 | 三類涵蓋 | 改造既有 / 零工具 / 新增工具三類至少檢視過，不適用者說明理由 | 選項全屬同一性質 |
+| 轉述的選項 | 產出方交出前跑 W 階段，或轉述方在提問前跑 | 以「是他方的建議」為由原樣照列 |
+| 數字門檻 | 指出量測來源；指不出就在選項寫明「無量測依據」 | 上限、名額、次數、比例沒有出處也沒有標註即列為選項 |
 
-**Action**：識別到正要列處置類選項，或代價方向相反的設計選型選項時停手，執行 `/wrap-decision` 的 W 階段，清單取自其產出。W 階段產出與直覺清單一致時照列即可——最低成本是一次檢查，不是一次重寫。處置涉及防護能力增減（移除守衛、降級閘門、停用檢查）或不可逆變更時，W 階段不足，須跑完整 WRAP。
+**Action**：正要列的選項符合本節任一識別特徵時停手，執行 `/wrap-decision` 的 W 階段，清單取自其產出。W 階段產出與直覺清單一致時照列即可——最低成本是一次檢查，不是一次重寫。處置涉及防護能力增減（移除守衛、降級閘門、停用檢查）或不可逆變更時，W 階段不足，須跑完整 WRAP。
 
-**與選項前提檢查的分工**：前提檢查是減法（刪除前提不成立的選項），本檢查是加法（補上框架外的選項）。兩者都執行才構成完整的選項品質把關。
+**與選項前提檢查的分工**：前提檢查是減法（刪除前提不成立的選項），本檢查是加法（補上框架外的選項）。兩者與〈選項說明最低結構〉都執行才構成完整的選項品質把關。
 
 > 本檢查的 Why / Consequence / 升級條件理由 / 實證案例，substance 權威來源見 `.claude/skills/wrap-decision/SKILL.md`「二元處置取捨」節——本節與該節為同一判準的兩處落地，未來修改請以該節為準並同步本節。
+
+## 類別與依據標示（強制）
+
+**每一題的 question 結尾加一行「類別：<值>｜依據：<票號或段名>」，讓用戶看得出這題為什麼交給他。**
+
+| 值 | 何時用 | 依據 |
+|----|--------|------|
+| 授權 | 〈前置關卡〉第 2 至 8 類 | 必填：做完的評估所在的票號或段名 |
+| 品味 | 〈前置關卡〉第 1 類 | 必填：已用證據排除哪些選項的紀錄 |
+| 用戶事實 | 缺的事實只有用戶知道 | 可省略 |
+
+一次送多題時每題各寫一行。寫在 description 不算。缺少或不合格時，`askuserquestion-option-form-check-hook.py` 擋下整次提問並指出第幾題，補上後重送；用戶看不到被擋下的那次。
+
+寫不出類別或依據，代表這題還不該交出：還沒評估就先做 WRAP；可由資料決定的由主控決定並記錄。hook 分不出「寫了依據但沒做評估」，也不檢查數字；數字門檻沒有量測時，在該選項寫「無量測依據」。
+
+**Why**：不該交出的題目與該交出的題目，在對話框裡看起來一樣。**Consequence**：用戶多半照推薦項選，未經評估的假設就成為裁定。**Action**：先過〈前置關卡〉再寫標示，不為了通過檢查而補一個類別。
+
+## 選項說明最低結構（強制）
+
+**使用者只看對話框，也要能做決定。AUQ 的 question 與每個 option.description 依此撰寫：question 交代背景與要決定的事，description 交代做什麼、會導致什麼、代價或差別。**
+
+**Why**：使用者可能只看得到對話框，對話框外的回覆文字不保證可見。背景若只寫在對話裡，送不到做決定的人；選項若只列名稱，使用者看不出各選項的前因後果。
+
+**Consequence**：使用者在資訊不足下選擇，等於把判斷交回給提問者；或是再追問一輪，問答失去釐清的作用。
+
+**Action**：組 AUQ 參數時依下表逐位置填寫，送出前對照反例欄檢查。
+
+| 位置 | 必含 | 反例 |
+|------|------|------|
+| question | 一句背景（發現了什麼，或為何要決定）＋要決定的事；提到的項目以名稱寫出 | 「要選哪個？」；「上述方案要採用哪個？」（以「上述」「這個」「以上」代替名稱） |
+| 每個 option.description | 做什麼、會導致什麼（結果）、代價或與其他選項的差別 | 只重述 label；只寫優點不寫代價 |
+| 標 (Recommended) 的選項 | description 內寫出推薦理由 | 只有標記沒有理由 |
+
+**背景須在參數內自足**：對話中已寫過的分析、決策表或檔案內容，不能當作使用者已讀。question 與 description 要在不讀對話的前提下成立；欄位放不下完整分析時，寫出結論與決定所需的最少事實，不寫「見上文」。
+
+**與規則 6 的關係**：規則 6 管 Recommended 放在哪個選項、標籤如何分級；本節管 Recommended 選項的 description 要寫出理由。兩者同時適用。
+
+**與選項前提檢查、選項空間檢查的分工**：前提檢查刪除前提不成立的選項，空間檢查補上框架外的選項，本節檢查留下的每一個選項是否說得清楚。三者都執行才構成完整的選項品質把關。
+
+## 送出前檢查清單
+
+- [ ] 每個選項的觸發前提在當前情境成立？（選項前提檢查）
+- [ ] 已過〈前置關卡〉，授權類已寫齊〈交出前的必要內容〉？
+- [ ] 符合〈選項空間檢查〉識別特徵的選項取自 WRAP W 階段產出？
+- [ ] question 含背景與具體名稱，每個 description 寫出做什麼、結果、代價或差別，Recommended 項寫出理由？（選項說明最低結構）
+- [ ] 每一題的 question 結尾有「類別：…｜依據：…」？（類別與依據標示）
 
 ## 違規處理
 
@@ -483,23 +408,17 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 | 跳過確認直接執行 | 提醒後繼續 |
 | 未載入就使用 AskUserQuestion | ToolSearch 載入後重試 |
 | 假選項（前提不成立仍列出） | 刪除該選項後重新產出 AUQ |
-| 副作用取捨類選項（處置類或設計選型類）未經 WRAP W 階段產出 | 停止，執行 `/wrap-decision` W 階段後重新產出 AUQ |
+| 符合〈選項空間檢查〉識別特徵的選項未經 WRAP W 階段產出 | 停止，執行 `/wrap-decision` W 階段後重新產出 AUQ |
+| question 缺背景或以指示詞代替名稱、description 缺結果或代價、Recommended 無理由 | 依〈選項說明最低結構〉補齊後重新產出 AUQ |
+| question 缺類別與依據標示，或值不合格 | hook 擋下；寫得出就補上重送，寫不出就不交用戶 |
 
 ---
 
 ## Hook 提醒機制
 
-以下 Hook 在關鍵決策點自動輸出 AskUserQuestion 提醒：
+提醒文字集中在 `.claude/lib/ask_user_question_reminders.py`。只有 #12 的提醒要求發問，其他提醒只帶判定指示；#15 沒有 hook 提醒。
 
-| Hook | 觸發時機 | 覆蓋場景 |
-|------|---------|---------|
-| post-git-commit-hook | git commit 成功後，in_progress 票所在 Wave 的 pending=0 | #3 Wave 完成審查 |
-| prompt-submit-hook | 用戶提問含決策關鍵字 | #4 方案 + #5 優先級 + #6 拆分 + #8 執行方向 |
-| askuserquestion-reminder-hook | Task 派發含多個 Ticket ID | #7 派發方式 |
-| post-git-commit-hook | git commit 成功後 | #11 Commit Handoff + #16 錯誤學習 |
-| process-skip-guard-hook | 用戶輸入含省略關鍵字 | #12 流程省略 |
-| phase-completion-gate-hook | Phase 完成時 worklog 寫入後（條件式，未計入 12 計數） | #13 後續路由 + #14 parallel-evaluation |
-| acceptance-gate-hook | ticket track complete 命令 | #1 驗收方式 + #2 下一步 + #17 錯誤經驗改進 |
+送出 AskUserQuestion 時，`askuserquestion-option-form-check-hook.py` 擋下缺類別與依據標示的提問，並提示選項說明的形式缺漏。
 
 ---
 
@@ -514,12 +433,19 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 - .claude/pm-rules/parallel-dispatch.md - 並行派發指南
 - .claude/error-patterns/process-compliance/PC-014-askuserquestion-rationalization-skip.md - 合理化跳過模式
 - .claude/error-patterns/process-compliance/PC-064-pm-text-options-without-askuserquestion.md - 列純文字選項無意識疏失模式
-- .claude/error-patterns/process-compliance/PC-066-decision-quality-autopilot.md - 輔助決策系統未主動觸發（規則 6 預設選項規則來源）
-- .claude/skills/wrap-decision/references/anti-paternalism.md - Recommended 標記暗黑模式論述（規則 6 附則的對稱邊界說明）
+- .claude/error-patterns/process-compliance/PC-066-decision-quality-autopilot.md - 輔助決策系統未主動觸發（規則 6 來源）
+- .claude/skills/wrap-decision/references/anti-paternalism.md - Recommended 標記暗黑模式論述（規則 6 引用其適用邊界）
+- .claude/hooks/askuserquestion-charset-guard-hook.py - AUQ 送出前的 PreToolUse 守衛（字元集）
+- .claude/hooks/askuserquestion-option-form-check-hook.py - AUQ 送出前的類別與依據標示檢查（擋下）、選項說明形式檢查（提示）
 
 ---
 
-**Last Updated**: 2026-11-12
+**Last Updated**: 2026-12-27
+**Version**: 4.1.0 — 新增〈類別與依據標示（強制）〉：每題標明授權、品味或用戶事實與依據，缺少時由 hook 擋下。來源：用戶裁定（2026-12-27）
+**Version**: 4.0.0 — 〈前置關卡〉改為用戶確認的八類加依序判定表，新增用戶沒有判斷依據、用戶委託與〈交出前的必要內容〉；規則 6、規則 7、場景表改為評估在提問前做完、多數場景由執行者判定。來源：用戶裁定（2026-12-27）、`tarrragon/claude#218`
+**Version**: 3.20.0 — 票的先後不屬「必須問」：硬性類別 2 加註，場景 5、8、9 改由 PM 依 `work-selection-priority.md` 決定。來源：用戶裁定（2026-12-22）
+**Version**: 3.19.0 — 新增〈選項說明最低結構（強制）〉：question 含背景與具體名稱、每個 description 寫做什麼／結果／代價或差別、Recommended 項寫理由，三位置各附反例；寫明使用者可能只看得到對話框，背景須在參數內自足；新增〈送出前檢查清單〉彙整三項選項品質檢查；違規處理表與選項空間檢查的分工句同步
+**Version**: 3.18.0 — 場景 #17 觸發欄註明選項含「機械式改寫，無教訓，不建票」且不預設推薦建票，與 acceptance-gate-hook 提醒文字一致
 **Version**: 3.17.2 — 場景 #15 的 Hook 提醒欄改為無，Hook 提醒機制表移除 parallel-suggestion-hook 一列：該 hook 只把「批量」當繼續請求關鍵字，不輸出備份確認；Hook 覆蓋狀態由 14/18 更正為 13/18
 **Version**: 3.17.1 — 場景 #11a、#11b、#16 的觸發欄、Phase 1-3 相容性段與 Hook 提醒機制表，觸發 hook 由 `commit-handoff-hook`（已併入、未註冊）改為實際發出提醒的 `post-git-commit-hook`（經 `hook-dispatch-registry.json` 的 `PostToolUse:Bash` 群組執行）
 **Version**: 3.17.0 — 規則 1 新增「列選項前提（副作用取捨）」子節：候選選項間存在副作用取捨（不同維度代價方向相反）時，列選項前須先跑 WRAP W 階段，三明示 + 案例佐證（案例敘事改描述性標籤，不引用專案層級 ticket ID，依規則 8 全禁原則）；「選項空間檢查」節識別特徵擴充涵蓋設計選型類（標題同步更名為「副作用取捨類」），與 wrap-decision SKILL.md「二元處置取捨」節（已同步擴充）保持一致；違規處理表對應項同步更名

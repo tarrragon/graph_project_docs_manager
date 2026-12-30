@@ -34,38 +34,17 @@ Exit code 1:   ls: scripts/sync-claude-push.sh: No such file or directory
 
 ## 根本原因
 
-Claude Code 的 Bash 工具在同一 session 內保持**持久 shell 狀態**。
+主線程沒有設定 `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` 時，`cd` 之後的目錄會帶到下一次 Bash 呼叫，後續命令的相對路徑都以新目錄計算。
 
-- `cd` 執行後，工作目錄永久改變（直到 session 結束）
-- 後續所有 Bash 命令相對路徑都基於新工作目錄計算
-- 與一般 terminal 的行為完全一致，但跨越多個工具呼叫時容易被忽視
+設了這個變數的主線程，以及所有子代理人，每次呼叫都回到同一個起始目錄，不會發生本問題。框架的 `settings.json` 預設已設定。
 
 ---
 
 ## 防護方案
 
-### 立即修復（發現污染後）
-
-```bash
-# 確認當前目錄
-pwd
-
-# 切回專案根目錄
-cd /path/to/project
-```
-
-### 預防措施（避免污染）
-
-```bash
-# 方法 1：子 shell（推薦）
-(cd .claude/skills/ticket && uv run ticket track list)
-
-# 方法 2：uv --directory 參數
-uv --directory .claude/skills/ticket run ticket track list
-
-# 方法 3：每次命令前明確指定絕對路徑
-cd /project/root && ./scripts/sync-push.sh
-```
+1. 確認 `settings.json` 的 env 有 `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1`。
+2. 要換目錄時，把 cd 與命令寫在同一次呼叫：`cd .claude/skills/ticket && uv run ticket track list`；git 用 `git -C <abs>`。
+3. 工具回報找不到檔案或票時，先跑 `pwd`，再懷疑工具或資料。
 
 ---
 
@@ -77,6 +56,8 @@ cd /project/root && ./scripts/sync-push.sh
 | 2026-06-18（app_tunnel v1.2.0） | PM 跑診斷散落多次裸 cd（`cd .../skills/ticket`、`cd /project/app_tunnel; ...`） | cwd 停在 `.claude/skills/ticket` 後，**安裝版 `ticket` CLI 的 `get_project_root()` 從錯誤 cwd 解析**，`ticket track list/complete` 回「沒有 Tickets / 找不到 Ticket」——但 ticket md 與索引皆正常。PM 未先察覺 cwd 汙染，**連環提出三個錯誤假設**（sync-pull 的 track.py 回歸、frontmatter 損壞、.version-release.yaml config 破壞）並逐一查證，耗費多輪。最終 `cd /project/app_tunnel` 還原 cwd 後一切正常。多次 `[Bash Edit Guard]` WARN 全程在場被忽略。 | 新症狀類：cwd 汙染不只使相對路徑失敗，更使**下游工具 `get_project_root()` 解析到錯誤 root → 假性「找不到資源」false negative → 連環錯誤假設瀑布**。「工具回報找不到」時，**第一順位排查 cwd**（`pwd`）而非懷疑工具/資料損壞（對齊 tool-output-trust 規則 5：記錄/工具回報非 ground truth，世界平面以 cwd-correct 重查為準）。warning-only 已三度被忽略 → 升級為 DENY（見下）。 |
 
 > **Why warning-only 不夠（已三度復發）**：hook 每次都在 context 印出明確 WARN，PM 仍重複裸 cd。提示層對「順手 cd」攔截力不足。**根治升級**：既然依設計（子 shell / `git -C` / `uv --directory` / 絕對路徑）從不需要持久 cd，bare cd 永遠是錯誤 → `bash-edit-guard-hook` 由 WARN 升級為 **DENY**（在命令送出當下擋下，cwd 永不被汙染），並補 heredoc/quoted 內字面 cd 的 FP 抑制（上游 PR，framework hook）。預防 > 事後提示。
+>
+> **現況**：平台變數讓 cd 不再延續後，守衛縮小為只擋無法確定執行目錄的寫法，判定表見 `.claude/references/bash-tool-usage-details.md`〈守衛的判定〉。
 
 ---
 

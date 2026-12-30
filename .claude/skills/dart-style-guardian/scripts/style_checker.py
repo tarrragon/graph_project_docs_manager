@@ -24,7 +24,7 @@ import re
 import json
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Generator
+from typing import Callable, Generator
 from collections import defaultdict
 
 
@@ -84,7 +84,16 @@ DEFAULT_TOKENS: dict[str, str | None] = {
 }
 DEFAULT_I18N_ACCESSOR: str | None = None
 DEFAULT_I18N_COMPLIANCE_PATTERN = r"AppLocalizations\.of\(|context\.l10n"
-DEFAULT_EXEMPT_MARKERS = ["magic-exempt", "i18n-exempt"]
+# 與 .claude/config/presence_profiles.py 的 dart profile override_markers 同一集合：
+# presence-detection-hook 會建議作者加這些標記，本檢查器不認就會互相矛盾。
+# 一致性由 .claude/hooks/tests/test_dart_style_guardian_hook.py 比對。
+DEFAULT_EXEMPT_MARKERS = [
+    "presence-exempt",
+    "i18n-exempt",
+    "color-exempt",
+    "magic-exempt",
+    "style-exempt",
+]
 
 
 @dataclass
@@ -144,24 +153,88 @@ def load_config(start: Path | None = None) -> StyleConfig:
         return StyleConfig()
 
     try:
+        # ValueError 涵蓋 JSON 語法錯誤與編碼錯誤
         raw = json.loads(config_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+    except (ValueError, OSError) as exc:
         print(
             f"[style-guardian] 讀取 {config_path} 失敗（{exc}），使用中性預設。",
             file=sys.stderr,
         )
         return StyleConfig()
 
-    tokens = dict(DEFAULT_TOKENS)
-    tokens.update({k: v for k, v in raw.get("tokens", {}).items() if k in tokens})
-    i18n = raw.get("i18n", {})
+    if not isinstance(raw, dict):
+        print(
+            f"[style-guardian] 讀取 {config_path} 失敗（頂層不是物件），使用中性預設。",
+            file=sys.stderr,
+        )
+        return StyleConfig()
+
+    return _build_config(raw, config_path)
+
+
+def _valid_field(value, label: str, check: Callable[[object], bool], default):
+    """值合格回原值；缺省（None、空字串）靜默回預設；不合格回預設並指名欄位。"""
+    if value is None or value == "":
+        return default
+    if check(value):
+        return value
+    print(
+        f"[style-guardian] {label} 不合格式（{type(value).__name__}），使用預設。",
+        file=sys.stderr,
+    )
+    return default
+
+
+def _is_object(value: object) -> bool:
+    return isinstance(value, dict)
+
+
+def _is_string(value: object) -> bool:
+    return isinstance(value, str)
+
+
+def _is_pattern(value: object) -> bool:
+    """非空白且可編譯的正則；空白樣式會讓含空白的行全部視為合規。"""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        re.compile(value)
+    except re.error:
+        return False
+    return True
+
+
+def _is_marker_list(value: object) -> bool:
+    """每項皆為非空白字串的清單；空清單合格，代表停用豁免。"""
+    return isinstance(value, list) and all(
+        isinstance(item, str) and item.strip() for item in value
+    )
+
+
+def _build_config(raw: dict, config_path: Path) -> StyleConfig:
+    """逐欄驗證型別後組出 StyleConfig。"""
+    label = f"{config_path} 的 "
+    raw_tokens = _valid_field(raw.get("tokens"), label + "tokens", _is_object, {})
+    i18n = _valid_field(raw.get("i18n"), label + "i18n", _is_object, {})
     return StyleConfig(
-        tokens=tokens,
-        i18n_accessor=i18n.get("accessor") or DEFAULT_I18N_ACCESSOR,
-        i18n_compliance_pattern=(
-            i18n.get("compliance_pattern") or DEFAULT_I18N_COMPLIANCE_PATTERN
+        tokens={
+            key: _valid_field(
+                raw_tokens.get(key), f"{label}tokens.{key}", _is_string, default
+            )
+            for key, default in DEFAULT_TOKENS.items()
+        },
+        i18n_accessor=_valid_field(
+            i18n.get("accessor"), label + "i18n.accessor",
+            _is_string, DEFAULT_I18N_ACCESSOR,
         ),
-        exempt_markers=raw.get("exempt_markers") or list(DEFAULT_EXEMPT_MARKERS),
+        i18n_compliance_pattern=_valid_field(
+            i18n.get("compliance_pattern"), label + "i18n.compliance_pattern",
+            _is_pattern, DEFAULT_I18N_COMPLIANCE_PATTERN,
+        ),
+        exempt_markers=_valid_field(
+            raw.get("exempt_markers"), label + "exempt_markers",
+            _is_marker_list, list(DEFAULT_EXEMPT_MARKERS),
+        ),
         loaded_from=config_path,
     )
 
@@ -255,6 +328,25 @@ def build_exempt_pattern(config: StyleConfig) -> str | None:
     return "|".join(markers) if markers else None
 
 
+COMMENT_ONLY_LINE = re.compile(r'^\s*//')
+
+
+def is_line_exempt(lines: list[str], index: int, exempt_pattern: str | None) -> bool:
+    """標記寫在同一行，或寫在緊鄰上方的整行註解，即豁免。
+
+    上一行是程式碼加行尾標記時不算：該標記豁免的是它自己那一行，
+    連帶放行下一行會讓未標記的違規無聲通過。
+    """
+    if not exempt_pattern:
+        return False
+    if re.search(exempt_pattern, lines[index]):
+        return True
+    if index == 0:
+        return False
+    previous = lines[index - 1]
+    return bool(COMMENT_ONLY_LINE.match(previous) and re.search(exempt_pattern, previous))
+
+
 def should_skip_file(file_path: str) -> bool:
     """Check if file should be skipped."""
     for pattern in EXCLUDE_PATTERNS:
@@ -292,7 +384,7 @@ def check_patterns(
         if should_skip_line(line, exception_patterns):
             continue
 
-        is_exempt = bool(exempt_pattern and re.search(exempt_pattern, line))
+        is_exempt = is_line_exempt(lines, line_num - 1, exempt_pattern)
 
         for pattern, suggestion in patterns:
             for match in re.finditer(pattern, line):

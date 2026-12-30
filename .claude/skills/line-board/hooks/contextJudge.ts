@@ -149,23 +149,33 @@ function localHourMinute(at: number): string {
  * 依 session 名稱找存活 session 與其用量檔；名稱為主控以主控門檻判定，其他為一般線（收線的線不在看板上，不會呼叫）。
  * 持有 in_progress 票＝佇列中有票在主 checkout 為 in_progress。
  */
-export function laneContextLabel(input: {
+export function laneContextLabel(input: LaneContextInput): string {
+  if (input.sessionName === null) return ''
+  const { mark, record } = laneContextFacts(input)
+  const resumed = recentResume(record, input.nowMs)
+  return contextMarkLabel(mark) + (resumed === null ? '' : resumeBadgeText(resumed))
+}
+
+/** 一條線的 context 判定輸入。 */
+export type LaneContextInput = {
   sessionName: string | null
   tokens: readonly QueueToken[]
   tickets: readonly TicketStatus[]
   sessions: readonly SessionState[]
   usages: Readonly<Record<string, ContextUsageRecord>>
   nowMs: number
-}): string {
-  const { sessionName, tokens, tickets, sessions, usages, nowMs } = input
-  if (sessionName === null) return ''
+}
+
+/** 一條線的標記與用量檔：看板線標題、line_status 與待辦過期項（todoStale.ts）共用。 */
+export function laneContextFacts(input: LaneContextInput): { mark: ContextMark; record: ContextUsageRecord | null } {
+  const { sessionName, tokens, tickets, sessions, usages } = input
+  if (sessionName === null) return { mark: null, record: null }
   const sessionId = findSessionByName(sessions, sessionName)?.sessionId ?? null
   const record = sessionId === null ? null : (usages[sessionId] ?? null)
   const role: ContextRole = sessionName === COORDINATOR_SESSION_NAME ? 'coordinator' : 'lane'
   const inProgress = new Set(tickets.filter(ticket => ticket.status === IN_PROGRESS_STATUS).map(ticket => ticket.id))
   const holdsInProgress = tokens.some(token => token.kind === 'ticket' && inProgress.has(token.id))
-  const resumed = recentResume(record, nowMs)
-  return contextMarkLabel(contextMarkOf({ record, role, holdsInProgress })) + (resumed === null ? '' : resumeBadgeText(resumed))
+  return { mark: contextMarkOf({ record, role, holdsInProgress }), record }
 }
 
 /** 用量檔存在但解析不成立的 session：以 sessionId 為鍵，值為原因（usageReaders.ts 的 readContextUsageStates 產生）。 */
@@ -178,7 +188,7 @@ export type ContextUsageFailures = Readonly<Record<string, string>>
  * - 沒有用量檔：`ctx 無用量檔`
  * 名稱未寫、名稱不在存活 session 中、session 檔沒有 sessionId 時為 null：持有者無從查起，依據段已說明。
  */
-export function laneContextStatus(input: Parameters<typeof laneContextLabel>[0] & { failures: ContextUsageFailures }): string | null {
+export function laneContextStatus(input: LaneContextInput & { failures: ContextUsageFailures }): string | null {
   const { sessionName, sessions, usages, failures, nowMs } = input
   if (sessionName === null) return null
   const sessionId = findSessionByName(sessions, sessionName)?.sessionId ?? null

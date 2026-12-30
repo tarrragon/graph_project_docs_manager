@@ -70,3 +70,58 @@ def test_wave_id_needs_prefix_to_count_as_ticket():
     text = "## Solution\n**L5 現行佇列**（s-a）：W3-012\n"
     assert statusline_lane.active_lanes(text, "0.5.0-W1-") == {5: "s-a"}
     assert statusline_lane.active_lanes(text, "") == {}
+
+
+# ---------------------------------------------------------------- 新票號格式（<標籤>-<流水號>）
+TAG = "K7M"
+OTHER_TAG = "AB2"
+TAG_PREFIX = TAG + "-"
+LEGACY_PREFIX = "4.0.0-W1-"
+
+
+def _new_id(tag, number):
+    return "-".join((tag, number))
+
+
+def _pairs(queue, prefix):
+    return [(t["id"], t["note"]) for t in ql.parse_queue(queue, prefix)]
+
+
+@pytest.mark.parametrize(
+    "prefix, queue, expected",
+    [
+        (LEGACY_PREFIX, "1043 → 0042", [(LEGACY_PREFIX + "1043", ""), (LEGACY_PREFIX + "0042", "")]),
+        (TAG_PREFIX, "0042 → 0043.1.2 ∥ 12345",
+         [(TAG_PREFIX + "0042", ""), (TAG_PREFIX + "0043.1.2", ""), (TAG_PREFIX + "12345", "")]),
+        (TAG_PREFIX, "100", []),
+        (TAG_PREFIX, "W1-100", []),
+        (LEGACY_PREFIX, "2026-12-29 開工", []),
+        (TAG_PREFIX, "1043abc", []),
+        (TAG_PREFIX, "0042.1（待合併）", [(TAG_PREFIX + "0042.1", "（待合併）")]),
+        (TAG_PREFIX, "0042待合併", [(TAG_PREFIX + "0042", "待合併")]),
+        (TAG_PREFIX, _new_id(OTHER_TAG, "0007"), [(_new_id(OTHER_TAG, "0007"), "")]),
+        (TAG_PREFIX, "2026-12-29", []),
+    ],
+    ids=["legacy-four-digits", "tag-serials", "tag-three-digits", "tag-wave-form", "date-with-text",
+         "ascii-suffix", "sub-serial-note", "cjk-adjacent", "other-tag-full-id", "date"],
+)
+def test_ticket_id_formats(prefix, queue, expected):
+    assert _pairs(queue, prefix) == expected
+
+
+@pytest.mark.parametrize(
+    "coordinator, expected",
+    [
+        ("0.5.0-W1-349", "0.5.0-W1-"),
+        ("0.5.0-W1-349.1", "0.5.0-W1-"),
+        (_new_id(TAG, "0042"), TAG_PREFIX),
+        (_new_id(TAG, "0042.1"), TAG_PREFIX),
+        (_new_id(TAG, "042"), None),
+        ("RFC-2119", None),
+        ("W10-0001", None),
+        (_new_id(TAG, "0042") + "-說明", None),
+        ("待定", None),
+    ],
+)
+def test_ticket_prefix_of_formats(coordinator, expected):
+    assert ql.ticket_prefix_of(coordinator) == expected

@@ -4,6 +4,7 @@
 # 用途：
 #   控制 framework-rule-edit-skill-trigger-hook 在 transcript 未含
 #   `Skill compositional-writing` 呼叫紀錄時的行為。
+#   該 hook 已撤 PreToolUse 註冊，本開關只在重新註冊後生效。
 #
 # 預設 false（exit 0 警告）的理由（ginger ROI 警示）：
 #   - 預估每日觸發 15-40 次（v0.18.x framework 編輯爆量期）

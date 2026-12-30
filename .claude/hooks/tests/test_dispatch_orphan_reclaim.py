@@ -109,7 +109,7 @@ def test_wipe_count_keeps_orphan_of_cleared_session(monkeypatch):
     # E2 正向對照：擁有者 session 經 /clear 結束（registry 已無該 session，
     # 判定為 orphan_confirmed），其子代理仍可能寫檔，條目必須仍計入佔用
     monkeypatch.setattr(
-        wipe_hook, "get_active_dispatches", lambda root: [_entry("cleared", "s-cleared")]
+        wipe_hook, "_read_dispatches_strict", lambda root: [_entry("cleared", "s-cleared")]
     )
     _registry(monkeypatch, {"s-alive": _fresh()})
     assert (

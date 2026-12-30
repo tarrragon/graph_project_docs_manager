@@ -110,6 +110,10 @@ def list_tickets(version: str) -> list[Dict[str, Any]]:
         # 去重檢查：已載入此核心 ID，跳過此檔案
         if core_id in loaded_core_ids:
             continue
+        # 本目錄只有帶後綴的附屬檔、主票檔已搬走：load_ticket 會跨版本找到主票，
+        # 但它不屬於本版本，不列入
+        if ticket_id_raw != core_id and not (tickets_dir / f"{core_id}{ticket_file.suffix}").is_file():
+            continue
         # 載入 Ticket 資料（load_ticket 會安全處理不存在或格式錯誤的檔案）
         ticket = load_ticket(version, core_id)
         # 只加入成功載入的 Ticket，跳過失敗的檔案

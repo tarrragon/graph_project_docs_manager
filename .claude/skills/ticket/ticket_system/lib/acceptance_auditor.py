@@ -32,6 +32,7 @@ from .constants import (
 # 原本 acceptance_auditor 內有平行版本（簡單 regex，無 word boundary / 表格豁免），
 # 與 ticket_validator 版本邏輯漂移；現統一使用 ticket_validator 版本。
 from .ticket_validator import _is_placeholder as _shared_is_placeholder
+from .id_parser import calculate_chain_info, extract_id_components, parse_sequence
 from .ticket_validator import extract_version_from_ticket_id
 
 
@@ -193,8 +194,10 @@ def _check_children_recursive(children_ids: List[str], version: str, visited: Op
             continue
         visited.add(child_id)
 
-        # 載入子任務
-        child_ticket = load_ticket(version, child_id)
+        # 載入子任務：以子票自身 ID 的版本載入，取不到才退回父票版本
+        child_ticket = load_ticket(
+            extract_version_from_ticket_id(child_id) or version, child_id
+        )
         if not child_ticket:
             incomplete.append(f"找不到檔案：{child_id}")
             continue
@@ -681,12 +684,15 @@ def _extract_root_ticket_id(ticket_id: str) -> str:
         ticket_id: Ticket ID
 
     Returns:
-        任務鏈根 ID
+        任務鏈根 ID；無法解析時原樣回傳
     """
-    # 移除小數點後的子任務編號
-    parts = ticket_id.split(".")
-    # 取前三個部分（版本-Wave-序號）
-    return ".".join(parts[:3])
+    return calculate_chain_info(ticket_id).get("root") or ticket_id
+
+
+def _child_sequence(ticket_id: str) -> List[int]:
+    """根序號之後的子序號（<根票>.1.2 為 [1, 2]）；根票或無法解析時為空清單。"""
+    components = extract_id_components(ticket_id)
+    return parse_sequence(components["sequence"])[1:] if components else []
 
 
 def _get_all_siblings_in_chain(root_id: str, version: str) -> List[Dict[str, Any]]:
@@ -778,11 +784,7 @@ def _has_followup_in_chain(ticket_id: str, version: str) -> bool:
     root_id = _extract_root_ticket_id(ticket_id)
     siblings = _get_all_siblings_in_chain(root_id, version)
 
-    # 提取當前 Ticket 的序號深度和值
-    # 例如："<ticket-id>.1.2" → [52, 1, 2]
-    current_parts = ticket_id.split(".")
-    root_parts = root_id.split(".")
-    current_sequence = [int(p) for p in current_parts[3:]]  # 去掉版本-Wave-序號部分
+    current_sequence = _child_sequence(ticket_id)
 
     # Guard Clause：如果當前沒有子序號，則檢查是否有 ".1" 的子任務
     if not current_sequence:
@@ -801,8 +803,7 @@ def _has_followup_in_chain(ticket_id: str, version: str) -> bool:
             continue
 
         # 提取兄弟的序號
-        sibling_parts = sibling_id.split(".")
-        sibling_sequence = [int(p) for p in sibling_parts[3:]]  # 去掉版本-Wave-序號部分
+        sibling_sequence = _child_sequence(sibling_id)
 
         # 檢查是否同層且序號更大
         # 同層 = 序號深度相同且前面的部分相同
@@ -936,10 +937,9 @@ def run_audit(ticket_id: str, version: Optional[str] = None) -> AuditReport:
     """
     # 解析版本號
     if version is None:
-        try:
-            version = resolve_version(None)
-        except ValueError as e:
-            raise ValueError(f"無法解析版本號：{e}")
+        version = extract_version_from_ticket_id(ticket_id)
+        if not version:
+            raise ValueError(f"無法由票號解析版本號：{ticket_id}")
 
     # 載入 Ticket
     ticket = load_ticket(version, ticket_id)

@@ -9,10 +9,14 @@ Ticket ID 驗證 Hook
 
 驗證 Ticket 檔案中的 ID 格式是否符合規範。
 
+為何需要: 手寫的票 ID 格式錯誤時，ticket CLI 讀不到該票。
+來源: 不明，由行為反推
+對應規則: .claude/references/ticket-id-conventions.md〈5. Hook 驗證規則〉
+
 功能：
-- 驗證 Ticket ID 格式符合正則表達式: ^(\\d+\\.\\d+\\.\\d+)-W(\\d+)-(\\d+(?:\\.\\d+)*)$
-- 驗證 Ticket ID 版本與檔案所在目錄版本一致
-- 驗證波次號在合理範圍（1-10）
+- 驗證 Ticket ID 格式符合 lib/ticket_id_pattern.py 的 FULL_ANCHORED_RE（新舊格式皆可）
+- 驗證票的 version 欄位與檔案所在目錄版本一致（欄位缺席時取舊格式票號的版本）
+- 驗證票的 wave 欄位在合理範圍（WAVE_MIN 至 WAVE_MAX；欄位缺席時取舊格式票號的波次）
 - 格式錯誤時輸出警告訊息
 
 Hook 類型: PostToolUse（非阻塞）
@@ -42,13 +46,18 @@ from lib import (
     setup_hook_logging, run_hook_safely, read_json_from_stdin,
     save_check_log, validate_hook_input
 )
+from lib.hook_ticket import (
+    parse_ticket_frontmatter, version_from_frontmatter, wave_from_frontmatter
+)
+from lib.ticket_id_pattern import FULL_ANCHORED_RE, SEARCH_WITH_SUFFIX_RE
 
 # ============================================================================
 # 常數定義
 # ============================================================================
 
 # Ticket ID 正規表達式（支援描述性後綴）
-# ^(\d+\.\d+\.\d+)-W(\d+)-(\d+(?:\.\d+)*)(-[a-z0-9][a-z0-9-]{0,59})?$
+# 來源：lib/ticket_id_pattern.py 的 FULL_ANCHORED_RE（四群組：版本／wave／seq 含後綴／選填 slug；
+# 新格式票號的版本與 wave 群組是 None，兩者一律由 frontmatter 取）
 # 範例：<version>-W<wave>-<seq>, <version>-W<wave>-<seq>.1, <version>-W<wave>-<seq>.1.2
 #       <version>-W<wave>-<seq>-phase1-design, <version>-W<wave>-<seq>-analysis
 # 後綴可選，允許描述性後綴以 "-" 開頭，只含小寫字母、數字、連字號
@@ -59,7 +68,7 @@ from lib import (
 #   因此保持複製。修改此值時，務必同步更新：
 #   - .claude/skills/ticket/ticket_system/lib/constants.py (TICKET_ID_PATTERN)
 #   詳見 .claude/rules/core/ticket-id-conventions.md
-TICKET_ID_REGEX = r"^(\d+\.\d+\.\d+)-W(\d+)-(\d+(?:\.\d+)*)(-[a-z0-9][a-z0-9-]{0,59})?$"
+TICKET_ID_REGEX = FULL_ANCHORED_RE.pattern
 
 # 已知的標準後綴清單（定義於 .claude/rules/core/ticket-id-conventions.md）
 #
@@ -99,9 +108,9 @@ KNOWN_TICKET_SUFFIXES = [
 
 # Ticket ID 在檔案中可能出現的位置
 TICKET_ID_MARKERS = [
-    r"^ticket_id:\s*[\"']?(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)[\"']?",  # YAML frontmatter
-    r"^id:\s*[\"']?(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)[\"']?",  # 備選 YAML 欄位
-    r"^# [\[\#]?(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)[\]\:]?",  # Markdown 標題
+    rf"^ticket_id:\s*[\"']?{SEARCH_WITH_SUFFIX_RE.pattern}[\"']?",  # YAML frontmatter
+    rf"^id:\s*[\"']?{SEARCH_WITH_SUFFIX_RE.pattern}[\"']?",  # 備選 YAML 欄位
+    rf"^# [\[\#]?{SEARCH_WITH_SUFFIX_RE.pattern}[\]\:]?",  # Markdown 標題
 ]
 
 # Wave 合理範圍
@@ -248,7 +257,9 @@ def is_known_suffix(suffix: str) -> bool:
     return suffix in KNOWN_TICKET_SUFFIXES
 
 
-def validate_ticket_id_format(ticket_id: str, logger) -> Tuple[bool, str, bool]:
+def validate_ticket_id_format(
+    ticket_id: str, logger, frontmatter: Optional[Dict[str, Any]] = None
+) -> Tuple[bool, str, bool]:
     """
     驗證 Ticket ID 格式（支援寬鬆驗證）
 
@@ -258,6 +269,7 @@ def validate_ticket_id_format(ticket_id: str, logger) -> Tuple[bool, str, bool]:
     Args:
         ticket_id: Ticket ID
         logger: Logger 實例
+        frontmatter: 票檔 frontmatter；wave 取其欄位，缺席時退回舊格式票號
 
     Returns:
         tuple - (is_valid, message, has_suffix)
@@ -279,9 +291,8 @@ def validate_ticket_id_format(ticket_id: str, logger) -> Tuple[bool, str, bool]:
         logger.error(msg)
         return False, msg, False
 
-    # 提取版本、波次和後綴
-    version = match.group(1)
-    wave = int(match.group(2))
+    # 波次讀欄位；後綴取自票號
+    wave = wave_from_frontmatter(frontmatter, ticket_id)
     suffix = match.group(4)
 
     # 判斷是否帶後綴
@@ -290,12 +301,12 @@ def validate_ticket_id_format(ticket_id: str, logger) -> Tuple[bool, str, bool]:
     if has_suffix:
         # 帶後綴 ID：寬鬆驗證（只提示，不阻止）
         logger.info(f"Ticket ID 帶描述後綴: {ticket_id}")
-        logger.debug(f"  版本: {version}, 波次: {wave}, 後綴: {suffix}")
+        logger.debug(f"  波次: {wave}, 後綴: {suffix}")
 
         if is_known_suffix(suffix):
             msg = (
                 f"識別到已知後綴模式 '{suffix}'\n"
-                f"核心 Ticket ID: {version}-W{wave}-{match.group(3)}\n"
+                f"核心 Ticket ID: {ticket_id[:match.end(3)]}\n"
                 f"詳見: .claude/rules/core/ticket-id-conventions.md"
             )
             logger.info(msg)
@@ -312,7 +323,12 @@ def validate_ticket_id_format(ticket_id: str, logger) -> Tuple[bool, str, bool]:
     else:
         # 標準 ID：完整驗證
         logger.info(f"Ticket ID 格式正確: {ticket_id}")
-        logger.debug(f"  版本: {version}, 波次: {wave}")
+        logger.debug(f"  波次: {wave}")
+
+        if wave is None:
+            msg = f"票檔缺少 wave 欄位或值不是整數，票號也不含波次: {ticket_id}"
+            logger.warning(msg)
+            return False, msg, False
 
         # 驗證波次在合理範圍
         if not (WAVE_MIN <= wave <= WAVE_MAX):
@@ -328,15 +344,19 @@ def validate_ticket_id_format(ticket_id: str, logger) -> Tuple[bool, str, bool]:
 def validate_ticket_id_version_consistency(
     ticket_id: str,
     directory_version: Optional[str],
-    logger
+    logger,
+    frontmatter: Optional[Dict[str, Any]] = None
 ) -> Tuple[bool, str]:
     """
-    驗證 Ticket ID 版本與目錄版本一致
+    驗證票的版本與目錄版本一致
+
+    版本讀 version 欄位，缺席時退回舊格式票號；搬過版本的票前綴與目錄不同屬正常。
 
     Args:
         ticket_id: Ticket ID
         directory_version: 目錄中提取的版本號
         logger: Logger 實例
+        frontmatter: 票檔 frontmatter
 
     Returns:
         tuple - (is_consistent, warning_message)
@@ -347,24 +367,23 @@ def validate_ticket_id_version_consistency(
         logger.debug("無法從目錄提取版本，跳過版本一致性檢查")
         return True, ""
 
-    # 從 Ticket ID 中提取版本
-    match = re.match(TICKET_ID_REGEX, ticket_id)
-    if not match:
-        return False, "無法從 Ticket ID 中提取版本"
+    ticket_version = version_from_frontmatter(frontmatter, ticket_id)
+    if ticket_version is None:
+        msg = f"票檔缺少 version 欄位，票號也不含版本: {ticket_id}"
+        logger.warning(msg)
+        return False, msg
 
-    id_version = match.group(1)
-
-    if id_version != directory_version:
+    if ticket_version != directory_version:
         msg = (
             f"Ticket ID 版本與目錄版本不一致\n"
-            f"  Ticket ID 版本: {id_version}\n"
+            f"  票的版本: {ticket_version}\n"
             f"  目錄版本: {directory_version}\n"
-            f"  建議: 確認 Ticket ID 和檔案位置是否正確"
+            f"  建議: 確認 version 欄位和檔案位置是否正確"
         )
         logger.warning(msg)
         return False, msg
 
-    logger.info(f"版本一致: {id_version}")
+    logger.info(f"版本一致: {ticket_version}")
     return True, ""
 
 def validate_ticket_id(file_path: str, ticket_id: str, logger) -> Tuple[bool, str]:
@@ -384,8 +403,10 @@ def validate_ticket_id(file_path: str, ticket_id: str, logger) -> Tuple[bool, st
             - is_valid: Ticket ID 是否有效
             - message: 錯誤或資訊訊息
     """
+    frontmatter = parse_ticket_frontmatter(Path(file_path), logger)
+
     # 步驟 1: 驗證格式（返回 has_suffix 標誌）
-    is_valid, format_msg, has_suffix = validate_ticket_id_format(ticket_id, logger)
+    is_valid, format_msg, has_suffix = validate_ticket_id_format(ticket_id, logger, frontmatter)
     if not is_valid:
         return False, format_msg
 
@@ -400,7 +421,8 @@ def validate_ticket_id(file_path: str, ticket_id: str, logger) -> Tuple[bool, st
     is_consistent, warning_msg = validate_ticket_id_version_consistency(
         ticket_id,
         directory_version,
-        logger
+        logger,
+        frontmatter
     )
 
     if not is_consistent:

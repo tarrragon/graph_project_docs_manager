@@ -6,27 +6,15 @@
 
 ---
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ## 唯讀派發豁免 worktree 強制（框架 issue 36）
 
 > **用途**：派發實作代理人執行**唯讀規劃/分析階段**（如 TDD Phase 3a 只讀不寫）時，prompt 首行宣告 `Dispatch-Mode: readonly` 可豁免 worktree 強制，不需先建立/切換 worktree 即可派發。
 >
-> **權威來源**：完整判準（聲明方式三條件 AND、反例、關鍵字豁免已移除、與 Agent 工具 `dispatch_mode` 參數失效的實測結論）見 `.claude/pm-rules/worktree-operations.md`「唯讀派發豁免 worktree 強制」節；本節僅提供派發 prompt 骨架速查。
+> **權威來源**：完整判準（聲明方式三條件 AND、反例、關鍵字豁免已移除、與 Agent 工具 `dispatch_mode` 參數失效的實測結論）見 `.claude/pm-rules/worktree-operations.md`「唯讀派發豁免 worktree 強制」節；本節不自帶骨架。
+>
+> **骨架正本**：`.claude/references/agent-dispatch-template.md`〈骨架（權威版）〉（產生實作為 `dispatch_skeleton.py` 的 `SKELETON_TEMPLATE_REVIEW`，以 `ticket track dispatch {ticket_id} --as {agent_name} --kind review` 產出）。
 
-**聲明方式**：prompt **首行**（strip 後第一行，非文中任意位置）逐字寫 `Dispatch-Mode: readonly`：
-
-```markdown
-Dispatch-Mode: readonly
-
-Ticket: {ticket_id}
-
-## 任務
-
-{一句話動作描述，僅唯讀規劃/分析內容}
-
-讀取 ticket：`ticket track full {ticket_id}`
-認領：`ticket track claim {ticket_id} --as {agent_name}`
-```
+**聲明方式**：prompt **首行**（strip 後第一行，非文中任意位置）逐字寫 `Dispatch-Mode: readonly`，票號行 `Ticket: {ticket_id}` 為第二行；骨架其餘內容依正本。
 
 **禁止**：本次派發若涉及任何 Edit/Write（即使小改），不得使用本宣告——宣告後 hook 判定放行、不建 worktree，若代理人實際寫入檔案，寫入會直接落在派發當下的 cwd，可能污染主 repo 或既有 worktree。
 
@@ -40,18 +28,17 @@ Ticket: {ticket_id}
 | 外部（非本專案）`.claude/` 路徑 | 不可用（不受本豁免影響，判斷序列中先於本豁免被阻擋） |
 | Agent 工具 `dispatch_mode: "readonly"` 結構化參數 | 無效——CC runtime 剝離 Agent tool_input 自訂欄位，唯一有效聲明方式是本節的 prompt 首行文字 |
 
-**與既有審查模式豁免（W10-084）的關係**：關鍵字豁免已移除，審查派發唯一路徑為首行宣告。理由：實作票收尾標準用語「Phase 4 評估」必然命中子字串，守衛失效方向為放行；改為未宣告即阻擋。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+**與既有審查模式關鍵字豁免的關係**：關鍵字豁免已移除，審查派發唯一路徑為首行宣告。理由：實作票收尾標準用語「Phase 4 評估」必然命中子字串，守衛失效方向為放行；改為未宣告即阻擋。
 
 ---
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ## worktree 派發 base 同步指引
 
 > **用途**：派發 `isolation: "worktree"` agent 時，在 prompt 加入 base 同步指引，使 agent 開始工作前先將 worktree merge 至最新 main。
 >
 > **設計依據**：cc runtime `isolation:worktree` 以派發瞬間 main HEAD 為快照、不後續同步；worktree 共享 git object store，可在 worktree 內直接 merge main 取得最新內容。
 >
-> **前提**：本指引假設 agent 在 auto-worktree 內完成所有工作（file ops + ticket CLI）。禁止 `isolation: worktree` + prompt 導向另一個外部 worktree 的組合派發——該模式導致 ticket CLI 寫入與 code changes 分裂到不同分支（ghost commits）。替代方案見 `.claude/pm-rules/parallel-dispatch.md`「Redirect 派發反模式禁令（W1-016）」。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+> **前提**：本指引假設 agent 在 auto-worktree 內完成所有工作（file ops + ticket CLI）。禁止 `isolation: worktree` + prompt 導向另一個外部 worktree 的組合派發——該模式導致 ticket CLI 寫入與 code changes 分裂到不同分支（ghost commits）。替代方案見 `.claude/references/parallel-dispatch-worktree-details.md`〈Redirect 派發反模式禁令（強制）〉。
 
 ### cc runtime worktree base 選擇邏輯（實證歸納）
 
@@ -65,7 +52,7 @@ Ticket: {ticket_id}
 |------|---------|
 | base 選取時機 | cc runtime 在 **PM 觸發派發的瞬間**，以當時 main HEAD commit 為 worktree base |
 | 後續同步 | base 建立後**不後續同步** main；main 新增 commit 不會自動反映到 worktree |
-| 觸發案例（W1-048.4.1） | PM 派發 thyme（isolation=worktree）時，main HEAD 為 W4-002；W1-047.1 / W1-048.x 的新增 commit 不在 worktree，agent 以舊檔案為基礎工作 | <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+| 觸發案例 | PM 派發 thyme（isolation=worktree）時，main 已前進數個 commit，新增 commit 不在 worktree，agent 以舊檔案為基礎工作 |
 | git object store | worktree 與主 repo **共享** git object store（bare repository 設計），可在 worktree 內直接執行 `git merge main` 取得主 repo 已 commit 的內容 |
 | 何時會落差最大 | 高 commit 頻率的 Wave（PM 或其他 agent 持續 commit main）；base 初始時間越早落差越大 |
 
@@ -102,7 +89,6 @@ Ticket: {ticket_id}
 object store，可直接 merge），確認本地檔案為最新 main 後再開始工作。
 ```
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ### 環境前置欄位（框架 issue 46）
 
 > **用途**：worktree 派發 prompt 補「環境前置」選填欄位，載明 worktree 是 git 層隔離、非 git 狀態不隨之而來的事實，並指引該狀態的具體補齊命令應寫在哪裡。
@@ -164,25 +150,22 @@ PM 收尾步驟與身份：
 
 ```bash
 # 合併 worktree 分支並確認測試通過後，於主 checkout 執行
-ticket track set-who <ticket-id> --current rosemary-project-manager
 ticket track complete <ticket-id> --as rosemary-project-manager
 ```
 
-`set-who` 使 who.history 保留實作者與交接時間、Executing Agent 欄保留實作者，who.current 記錄收尾者。PM 只執行 complete，不代填自檢。身份做法的比較與依據見 `.claude/references/agent-definition-standard-details.md`〈隔離派發的收尾界線〉。上方「收尾義務標準段」與「收尾 --as 全覆蓋」章節的範例套用於隔離派發時，刪去末步 complete 即可。
+`complete --as rosemary-project-manager` 自動把 who.current 交接給 PM，原執行者與交接時間記入 who.history，Executing Agent 欄保留實作者。PM 只執行 complete，不代填自檢。身份做法的比較與依據見 `.claude/references/agent-definition-standard-details.md`〈隔離派發的收尾界線〉。上方「收尾義務標準段」與「收尾 --as 全覆蓋」章節的範例套用於隔離派發時，刪去末步 complete 即可。
 
 ---
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ## worktree 快照過舊防護
 
 > **用途**：session 中途新建 ticket / 檔案後才派發 `isolation: "worktree"` agent 時，prompt 第 0 步強制驗證與同步，並在阻塞回報後正確判斷是重派新 agent 還是 SendMessage 恢復舊 agent。
 >
-> **與「worktree 派發 base 同步指引」的差異**：該節提供通用的 `git merge main` 指引；本節針對 W2-007 兩次獨立觀測補兩項更精確的防護——(1) merge 後另加 ls/grep 驗證目標檔案確實存在，不只信任 merge 指令本身成功；(2) 阻塞回報後的恢復方式判準（重派 vs SendMessage），W1-035 未涵蓋此決策點。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+> **與「worktree 派發 base 同步指引」的差異**：該節提供通用的 `git merge main` 指引；本節依兩次獨立觀測補兩項更精確的防護——(1) merge 後另加 ls/grep 驗證目標檔案確實存在，不只信任 merge 指令本身成功；(2) 阻塞回報後的恢復方式判準（重派 vs SendMessage），base 同步指引未涵蓋此決策點。
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ### 機制定性
 
-isolation worktree 以**session 起始快照**建立，非派發當下的 main HEAD。W2-006 首派與二派兩個 worktree 皆停在 session 起始 commit，落後 main 5 個以上 commit；三派在 prompt 第 0 步加 `git merge main --no-edit` 後成功完成（13/13 測試綠）。快照過舊在該次觀測中 2/2 重現，merge main 防護 2/2 有效（含 W2-005 代理人自主採用）。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+isolation worktree 以**session 起始快照**建立，非派發當下的 main HEAD。同一張票的首派與二派兩個 worktree 皆停在 session 起始 commit，落後 main 5 個以上 commit；三派在 prompt 第 0 步加 `git merge main --no-edit` 後成功完成（13/13 測試綠）。快照過舊在該次觀測中 2/2 重現，merge main 防護 2/2 有效（含另一張票的代理人自主採用）。
 
 **Why**：session 起始快照機制是 cc runtime 行為，PM 無法從外部改變；session 中途建立的 ticket / 檔案對此後派發的 worktree agent 不可見，agent 會誤判「ticket 不存在」。
 
@@ -198,7 +181,7 @@ merge 後執行 ls <目標檔案路徑> 或 grep 確認本 ticket 相關檔案�
 確認無誤後再開始執行任務；若檔案仍不存在，停手回報而非猜測繼續。
 ```
 
-2. 此步驟疊加在既有「worktree 派發 base 同步指引」的 `git merge main` 指引之上，補的是 merge 之後的**顯性驗證**（ls / grep），不是取代 merge 本身。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+2. 此步驟疊加在既有「worktree 派發 base 同步指引」的 `git merge main` 指引之上，補的是 merge 之後的**顯性驗證**（ls / grep），不是取代 merge 本身。
 
 ### 阻塞回報後：重派新 agent 優先於 SendMessage 恢復
 
@@ -228,6 +211,6 @@ merge 後執行 ls <目標檔案路徑> 或 grep 確認本 ticket 相關檔案�
 | agent 因快照過舊回報阻塞（未產生變更） | 屬上一列的特例：worktree 已清除，重派 |
 | 兩個訊號都取不到（例如完成通知已不在 context，且 `git worktree list` 執行失敗） | 直接重派，不恢復 |
 
-**Source**：0.3.6-W2-007（ANA，兩次獨立觀測 + W2-006 三次派發自然對照組）。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+**Source**：一次 ANA 分析（兩次獨立觀測 + 同一張票三次派發的自然對照組）。
 
 ---

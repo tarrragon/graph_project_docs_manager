@@ -2,7 +2,7 @@
 name: framework-update-adaptation
 description: "Aligns a consumer project after a framework sync-pull: reads the last-adapted version, lists the delta, classifies each item with judgment questions, files tickets per class. Triggers: 框架更新適應, sync-pull 後, 框架 delta, 本地特化被覆寫, 上游廢除."
 metadata:
-  version: 1.1.0
+  version: 1.2.0
 ---
 
 # 框架更新適應
@@ -43,26 +43,45 @@ metadata:
 
 ### Step 1：讀狀態檔，定起點
 
-讀狀態檔的 last-adapted 版本，再讀 `.claude/VERSION` 取得目前版本。兩者相同時，本次沒有 delta，結束。
-
-**狀態檔不存在**（第一次使用）：列出 VERSION 的寫入歷史：
+**準備上游副本**：後面各步都從上游 repo 取版本紀錄與檔案清單，先 clone 一份到暫存目錄（不下載檔案內容，需要時才取）：
 
 ```bash
-git log --format='%h %ad %s' --date=short -- .claude/VERSION | head -5
+C=$(mktemp -d)/claude
+git clone -q -c core.autocrlf=false --filter=blob:none --no-checkout https://github.com/tarrragon/claude.git "$C"
 ```
 
-第一列是寫入目前版本的 commit，第二列是前一次寫入，它寫入的版本是起點的候選。用 `git show <第二列 hash>:.claude/VERSION` 讀出版號，向用戶確認「這個版本之前的 delta 是否都已對齊過」；確認後，連同目錄一起建立狀態檔。
+下文的 `C`、`OLD`、`NEW`、`B`、`BASE` 不會帶到下一次 Bash 呼叫，每次都先用實際路徑與 hash 重新設定。`C` 是空字串時，`git -C ""` 會改在本專案執行，查到的是本專案的歷史而且不報錯。
 
-只有一列（框架剛導入），或用戶表示第二列不是上一次對齊完成的版本時，起點由用戶指定，不自行推定。
+無法連上 GitHub 時停在這一步，不改用本地 git 歷史推測：框架檔不進版控的專案沒有那份歷史，結果會是空清單。
+
+讀狀態檔的 last-adapted 版本，再讀 `.claude/VERSION` 取得目前版本。兩者相同時，本次沒有 delta，結束。
+
+**狀態檔不存在**（第一次使用）：同步基準點 `.claude/sync-base.json` 在版控裡，從它的歷史取上一次拉取的版本：
+
+```bash
+git log --format='%h %ad %s' --date=short -- .claude/sync-base.json | head -5
+git show <第二列 hash>:.claude/sync-base.json          # 取 last_synced_base_sha
+git -C "$C" show <last_synced_base_sha>:VERSION        # 該次拉取的版號，起點的候選
+```
+
+第一列是寫入目前基準點的 commit，第二列是前一次。向用戶確認「這個版本之前的 delta 是否都已對齊過」；確認後，連同目錄一起建立狀態檔。
+
+只有一列、`sync-base.json` 沒有進版控，或用戶表示第二列不是上一次對齊完成的版本時，起點由用戶指定，不自行推定。
 
 ### Step 2：列 delta
 
-delta 有兩個來源，兩個都要取。canonical 的 tag 格式為 `v<版號>`，先確認起點與新版的 tag 都存在：`gh api repos/tarrragon/claude/git/ref/tags/v<版號> --jq .ref`，結束碼非 0 即不存在。
+delta 有兩個來源，兩個都要取，都來自上游副本。先取兩版的 commit，任一命令失敗代表沒有這個 tag，向用戶確認版號：
+
+```bash
+OLD=$(git -C "$C" rev-list -n1 'refs/tags/v<起點>'); NEW=$(git -C "$C" rev-list -n1 'refs/tags/v<新版>')
+```
 
 | 來源 | 指令 | 用途 |
 |------|------|------|
-| canonical 的版本紀錄 | `gh api "repos/tarrragon/claude/contents/CHANGELOG.md?ref=v<新版>" --jq .content \| base64 -d` | 取起點之後到新版之間的條目，作為分類的單位 |
-| canonical 的檔案變更 | `gh api "repos/tarrragon/claude/compare/v<起點>...v<新版>" --jq '.files[] \| .status+" "+(.changes\|tostring)+" "+.filename'` | 檔案清單，含每個檔案的 status 與變更行數 |
+| 版本紀錄 | `git -C "$C" show "$NEW:CHANGELOG.md"` | 取起點之後到新版之間的條目，作為分類的單位 |
+| 檔案變更 | `git -C "$C" -c core.quotepath=false diff --no-renames --name-status "$OLD" "$NEW"` | 檔案清單；A 新增、M 修改、D 刪除。改名顯示為一筆 D 加一筆 A，要看配對時把 `--no-renames` 換成 `-M` |
+
+清單的路徑以上游副本的根為準，對應本專案的 `.claude/`：清單裡的 `hooks/x.py` 在本專案是 `.claude/hooks/x.py`。對本專案下命令時要補上 `.claude/`，漏掉時 git log 沒有輸出，會被誤讀成沒改過。
 
 版本紀錄以 `## [<版號>] - <日期>` 為各版標題，取版號大於起點、小於等於新版的各段。跨越多個版本時，每個版本的條目都要列。檔案清單裡的每個檔案都要歸到某個條目之下；歸不進任何條目的檔案，自成一項，不得略過。
 
@@ -70,20 +89,10 @@ delta 有兩個來源，兩個都要取。canonical 的 tag 格式為 `v<版號>
 
 | 狀況 | 處理 |
 |------|------|
-| status 為 `modified`、變更行數為 0 | 只改了權限位，內容不變。這是唯一可以省略 Step 3 四問的例外：直接歸「不需動作」，理由寫「僅權限位」 |
-| status 為 `removed` 或 `renamed` | 問句 2 必定命中；其餘三問照常判（被刪的檔案也可能是本專案改過的，會同時命中問句 1） |
+| `git -C "$C" diff --summary "$OLD" "$NEW"` 列為 mode change，而 `git -C "$C" diff --stat "$OLD" "$NEW" -- <檔案>` 沒有增刪行 | 只改了權限位，內容不變。這是唯一可以省略 Step 3 四問的例外：直接歸「不需動作」，理由寫「僅權限位」 |
+| 狀態為 D（改名是一筆 D 加一筆 A） | 問句 2 必定命中；其餘三問照常判（被刪的檔案也可能是本專案改過的，會同時命中問句 1） |
 
-**改走本地 git 的條件**：tag 不存在、無法連上 GitHub，或檔案清單剛好 300 筆（compare API 的上限，清單會被截斷且不報錯）。做法：
-
-```bash
-# 最近一次把 VERSION 寫成指定版號的 commit（逐一比對內容，不用 -S 子字串比對，避免 2.8.0 命中 12.8.0）
-version_commit() { for h in $(git log --format=%h -- .claude/VERSION); do [ "$(git show "$h:.claude/VERSION")" = "$1" ] && { echo "$h"; return; }; done; }
-A=$(version_commit '<起點>'); B=$(version_commit '<新版>')
-git diff --name-status "$A" "$B" -- .claude/
-git log --format='%h %s' "$A..$B" -- .claude/ | grep -v '^[0-9a-f]* chore(sync)'   # 期間本專案自己的 commit
-```
-
-A 或 B 為空時，代表本地沒有寫入該版號的紀錄，改向用戶確認起點。最後一條列出的 commit 是本專案自己的變更，它們碰到的檔案要從清單剔除（`git show --name-only <hash>` 查）。這條過濾依賴 sync-pull 的 commit 規範：pull 的 commit 訊息以 `chore(sync)` 開頭。本專案若沒照這個規範寫，先用 `git log --format='%h %s' "$A..$B" -- .claude/VERSION` 找出 pull 的 commit，再人工剔除。本專案就是框架主控方時，期間的 commit 全是自己的，本地 git 分不出上游 delta，只能用 canonical 的兩個來源。
+本專案就是框架主控方時，這份差異就是自己發版的內容，照常逐項分類。
 
 ### Step 3：逐項分類
 
@@ -91,7 +100,7 @@ A 或 B 為空時，代表本地沒有寫入該版號的紀錄，改向用戶確
 
 | 順序 | 分類 | 範圍 | 判別問句 | 動作 |
 |------|------|------|---------|------|
-| 1 | 本地特化被覆寫 | 只限本專案曾提交的內容，被這次 pull 改掉或刪掉（本地特化的定義見 `.claude/references/sync-mechanism-guide.md`〈本地特化的定義〉） | 這個檔案在本次 pull 之前，有沒有本專案自己的 commit（不是 `chore(sync)`）？那些修改在 pull 之後還在嗎？ | 建復原票，或建改走容納機制（`project-integration/`、`settings.local.json`）的票 |
+| 1 | 本地特化被覆寫 | 只限本專案在這次 pull 之前改過的內容（框架檔在版控裡時，指曾提交的），被這次 pull 改掉或刪掉（本地特化的定義見 `.claude/references/sync-mechanism-guide.md`〈本地特化的定義〉） | 這個檔案在本次 pull 之前，本專案有沒有自己改過？框架檔在版控裡時看不是 `chore(sync)` 的 commit，不進版控時看拉取前的備份。那些修改在 pull 之後還在嗎？ | 建復原票，或建改走容納機制（`project-integration/`、`settings.local.json`）的票 |
 | 2 | 上游廢除或改名 | 上游刪除或改名的檔案、hook、skill、命令；改註冊歸這一類 | 被刪除或改名的舊名稱，本專案還有沒有引用、註冊或依賴（`settings.local.json`、本專案文件、票、程式碼）？上游的版本紀錄有沒有寫明職責由誰接手？ | 建去留或改註冊的票；版本紀錄沒寫接手者時，回報上游 |
 | 3 | 新增守衛或啟用設定需要配合 | 上游新增或改動的內容，需要本專案做出回應 | 新的 hook、守衛或檢查，會不會擋住本專案既有的內容？新功能需要的啟用設定，是不是放在 sync 排除檔（上游不會帶來）？本專案的 sync 排除檔（如 `settings.local.json`）裡，有沒有同一個設定的舊值，優先序較高而遮住上游的新設定？ | 建配合票；啟用設定放在 sync 排除檔時，回報上游 |
 | 4 | consumer 產物要重驗 | skill 判準、方法論、範本或 schema 有變更；流程、命令或路徑被刪除、改名或改變語意 | 本專案有沒有依舊版產出、至今仍在用的規格、守衛定義、基準或生成檔？有沒有 pending 或 in_progress 的票，其 how.strategy 或 where.files 依賴這次被刪除、改名或改變語意的流程、命令或路徑？ | 建重驗票，列出受影響的產物；待辦票命中時，在重驗票裡列出票號，改寫其策略 |
@@ -101,12 +110,30 @@ A 或 B 為空時，代表本地沒有寫入該版號的紀錄，改向用戶確
 
 | 問句 | 指令 |
 |------|------|
-| 1：本專案改過這個檔案嗎 | `git log --format='%h %s' -- <檔案> \| grep -v '^[0-9a-f]* chore(sync)' \| head`（依 Step 2 所述的 commit 規範過濾 pull 的 commit） |
+| 1：本專案改過這個檔案嗎（框架檔在版控裡：`git ls-files --error-unmatch .claude/VERSION` 結束碼 0） | `git log --format='%h %s' -- .claude/<檔案> \| grep -v '^[0-9a-f]* chore(sync)' \| head`。這條過濾依賴拉取的 commit 訊息以 `chore(sync)` 開頭；本專案沒照這個規範時，先用 `git log --format='%h %s' -- .claude/VERSION` 找出拉取的 commit，再人工剔除 |
+| 1：本專案改過這個檔案嗎（框架檔不進版控：同一命令結束碼 1；其他結束碼是查詢失敗，先排除） | 用下方〈以備份比對本地修改〉。git log 對這些檔沒有輸出，不代表沒改過 |
 | 2：舊名稱還有人用嗎 | `grep -rn '<舊名稱>' .claude/settings.local.json docs/ CLAUDE.md`，再加上本專案的程式碼目錄 |
 | 3：新守衛會擋住既有內容嗎 | 讀新守衛的判定條件，用 grep 或它提供的 CLI 檢查模式掃一次本專案既有檔案；守衛只有 hook 形態、沒有掃描入口時，在分類表記下判讀依據（依哪條條件、查了哪些檔案） |
 | 3：某個檔案在不在 sync 排除範圍 | `python3 -c "import sys; sys.path.insert(0,'.claude'); from pathlib import Path; from lib.sync_exclude_manifest import should_exclude; print(should_exclude(Path(sys.argv[1])))" <相對 .claude 的路徑>`，印出 `True` 即被排除 |
 | 4：本專案有依舊版產出的東西嗎 | `grep -rln '<變更的 skill 名、範本名或 schema 檔名>' docs/ CLAUDE.md`，再加上本專案的程式碼、測試與資源目錄；找到副本時，以同一個新增鍵名在兩邊 `grep -c` 比對計數（範例第 2 列即此法） |
 | 4：待辦票依賴舊流程嗎 | `grep -rlE '<被刪除、改名或改變語意的命令、流程關鍵字或路徑>' docs/work-logs/ --include='*.md' \| xargs grep -lE '^status: (pending\|in_progress)'`；命中的票逐張讀 how.strategy 與 where.files 確認（範例的「流程變更」一列即此法） |
+
+#### 以備份比對本地修改（框架檔不進版控時）
+
+拉取輸出的「備份位置」是拉取前的 `.claude/`，保留 7 天。把每個有變更的檔和舊版內容比對，列出的就是拉取前本專案改過的檔（換行差異不算）。舊版取備份自己的 `VERSION`，不用起點：起點之後拉取過多次時，兩者不同。
+
+```bash
+B=<備份位置>/.claude
+BASE=$(git -C "$C" rev-list -n1 "refs/tags/v$(tr -d '[:space:]' < "$B/VERSION")")
+git -C "$C" -c core.quotepath=false diff --no-renames --name-only "$OLD" "$NEW" | while IFS= read -r f; do
+  [ -f "$B/$f" ] || continue
+  [ "$(tr -d '\r' < "$B/$f" | git -C "$C" hash-object --stdin)" = "$(git -C "$C" rev-parse "$BASE:$f" 2>/dev/null)" ] || echo "$f"
+done
+```
+
+舊版沒有而備份有的檔也會列出，那是本專案自建、剛好與上游新檔同路徑的檔。列出的檔再以 `diff "$B/<檔案>" .claude/<檔案>` 看修改在拉取後是否還在。
+
+起點到新版之間拉取過多次時，每一次的備份各比對一遍。備份已經不在（包括其中一次的備份），或 `BASE` 為空（備份的版本沒有 tag）時，問句 1 一律寫「無法判定（沒有備份）」或「無法判定（舊版沒有 tag）」，並請用戶憑記憶確認；不得寫成沒有修改。
 
 ### Step 4：各類建票
 
@@ -137,7 +164,7 @@ A 或 B 為空時，代表本地沒有寫入該版號的紀錄，改向用戶確
 |------|---------|------|------|
 | feat：狀態列改為框架預設啟用（`settings.json` 新增 `statusLine`） | 問句 1：本專案沒改過上游這次改的設定行。問句 3：啟用設定這次放在 sync 範圍內，pull 後自動生效；查 `grep -c statusLine .claude/settings.local.json` 得 0，沒有舊值遮住新設定 | 不需動作 | 理由：啟用設定隨 pull 進來，本地沒有遮住它的舊值。若計數不是 0，就歸第 3 類並建配合票 |
 | feat：GRAPH_EDGE_TYPES 新增 proposed 層 `closed_by` 邊 | 問句 4：本專案 App 消費這份型別表，另有一份 build 內嵌的副本；兩份的 `closed_by` 計數一致（皆為 2，等於上游） | consumer 產物要重驗 | 已完成：內嵌副本與上游一致，不建票 |
-| `statusline_lane.py`（status 為 modified，變更行數 0） | 只改了權限位 | 不需動作 | 理由：僅權限位，內容不變 |
+| `statusline_lane.py`（`diff --summary` 列為 mode change，`diff --stat` 沒有增刪行） | 只改了權限位 | 不需動作 | 理由：僅權限位，內容不變 |
 | docs：新增 error-pattern IMP-GPD-025 | 四問都沒有：純知識庫新增，不觸及本專案的產物、設定或註冊 | 不需動作 | 理由：純知識庫新增 |
 
 下表取自另一次適應：上游改為 consumer 不再 sync-push、框架修改改開 issue。當時只看產物，此項被歸為不需動作，事後才發現有待辦票仍依舊流程。

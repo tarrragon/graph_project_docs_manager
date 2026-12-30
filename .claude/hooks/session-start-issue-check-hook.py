@@ -59,6 +59,7 @@ EXIT_SUCCESS = 0
 
 FRAMEWORK_REPO = "tarrragon/claude"
 SECTION_COMMENT_SCRIPT = ".claude/skills/framework-issue/scripts/section_comment.py"
+CHECK_COMMAND_HINT = f"uv run --no-project {SECTION_COMMENT_SCRIPT} check <編號>"
 # owned_issues_registry 模組所在目錄：section_comment.py 家族現行不依賴
 # .claude/lib，本 hook 改以 sys.path 插入方式引用其共用 schema/讀寫模組
 # （見 _read_owned_issue_numbers），與呼叫 section_comment.py 走 subprocess
@@ -214,26 +215,38 @@ def _read_owned_issue_numbers(project_root: Path, logger) -> Optional[List[int]]
 
 
 def _build_context(label: str, hits: List[Tuple[int, str]]) -> str:
-    """組裝 additionalContext 內容：逐張命中 issue 附上 check 完整輸出。
+    """組裝 additionalContext 內容：每個落後區段一行，末行附查詢命令。
 
+    觀測網址不逐則列出（只給則數），明細以末行命令查詢。
     label 描述本次命中清單的判定依據（登記檔快速路徑 vs owner 前綴
     heuristic fallback），供 additionalContext 說明來源，不影響命中邏輯。
     """
-    lines = [
-        "## Framework Issue 待整合觀測（session-start-issue-check）",
-        "",
-        f"以下 {len(hits)} 張本專案（{label}）擁有區段的 "
-        "framework issue，「當前結論」已落後最新觀測，內容待整合：",
-        "",
-    ]
+    lines = [f"[待整合觀測] {len(hits)} 張 issue 的「當前結論」落後觀測（{label}）："]
     for number, output in hits:
-        lines.append(f"### tarrragon/claude#{number}")
-        lines.append("")
-        lines.append("```")
-        lines.append(output.rstrip())
-        lines.append("```")
-        lines.append("")
+        if output.startswith(CHECK_FAILED_PREFIX):
+            lines.append(" ".join(output.split("\n")).strip())
+            continue
+        lines.extend(_format_warning_lines(number, output))
+    lines.append(f"查看：{CHECK_COMMAND_HINT}")
     return "\n".join(lines)
+
+
+def _format_warning_lines(number: int, output: str) -> List[str]:
+    """把一張 issue 的 check 輸出轉成每個命中區段一行（含新觀測則數）。"""
+    output_lines = output.splitlines()
+    formatted = []
+    for index, line in enumerate(output_lines):
+        if not _WARNING_B_HIT_RE.match(line):
+            continue
+        # 命中行之後是一行說明，再之後才是逐則觀測網址
+        count = 0
+        for url_line in output_lines[index + 2:]:
+            if not url_line.startswith("  - https://"):
+                break
+            count += 1
+        reason = line.split("觸發：", 1)[1]
+        formatted.append(f"- {FRAMEWORK_REPO}#{number}：{reason}；新觀測 {count} 則")
+    return formatted
 
 
 def main() -> int:

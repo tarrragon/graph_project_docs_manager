@@ -37,6 +37,7 @@ def _run_reminder(monkeypatch, capsys, reservations):
         lambda wts, logger: ([("/wt/a", _BRANCH, ["abc1234 c"])], [], []),
     )
     monkeypatch.setattr(reminder, "find_reservation", lambda b, root, logger: reservations.get(b))
+    monkeypatch.setattr(reminder, "is_related_to_tickets", lambda *_args: True)
     assert reminder.main() == 0
     out = capsys.readouterr().out
     return json.loads(out)["hookSpecificOutput"]["additionalContext"]

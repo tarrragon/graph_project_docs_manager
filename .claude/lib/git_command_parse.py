@@ -610,14 +610,14 @@ def _consume_global_options(
             idx += 1
             continue
         if tok.startswith("-C") and len(tok) > 2:
-            dash_c_paths.append(tok[2:])  # `-C<path>` 黏寫
+            dash_c_paths.append(normalize_msys_path(tok[2:]))  # `-C<path>` 黏寫
             global_options.append(tok)
             idx += 1
             continue
         if tok == "-C":
             if idx + 1 >= len(statement):
                 return None  # -C 後無值，語句不完整，非可辨識的 git 呼叫
-            dash_c_paths.append(statement[idx + 1])
+            dash_c_paths.append(normalize_msys_path(statement[idx + 1]))
             global_options.append(tok)
             idx += 2
             continue
@@ -662,6 +662,28 @@ def _is_dynamic_path(path: str) -> bool:
     return "$" in path or "`" in path
 
 
+_MSYS_DRIVE_RE = re.compile(r"^/([a-zA-Z])(/|$)")
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def normalize_msys_path(path: str) -> str:
+    """Windows 上把 Git Bash 的 MSYS 磁碟機形式 `/d/x` 轉為 `D:/x`（與 Git Bash 轉換規則一致）。
+
+    hook 讀到的是命令字串原文，Windows 原生 Python 以 `/d/x` 作 subprocess cwd 會拋
+    WinError 267。多字元首段（`/tmp`）與非 Windows 平台原樣回傳。公開供其他路徑
+    （如 `--pathspec-from-file` 清單檔）沿用。
+    """
+    if not _is_windows():
+        return path
+    match = _MSYS_DRIVE_RE.match(path)
+    if not match:
+        return path
+    return f"{match.group(1).upper()}:/" + path[match.end():]
+
+
 def resolve_dir_path(base: Optional[str], target: str) -> str:
     """依 cd／-C 語意解析單一路徑：展開 `~`，絕對路徑取代 base，相對路徑接續，
     結果一律 normpath（消除 `..` 與重複分隔符）。base 為 None 時相對路徑以相對字串回傳。
@@ -670,6 +692,7 @@ def resolve_dir_path(base: Optional[str], target: str) -> str:
     使三支 hook 對同一 `-C` 字面解析出同一目錄。
     """
     target = os.path.expanduser(target) if target.startswith("~") else target
+    target = normalize_msys_path(target)
     if os.path.isabs(target) or base is None:
         return os.path.normpath(target)
     return os.path.normpath(os.path.join(base, target))
@@ -1184,6 +1207,75 @@ def find_git_invocations(
         return None
 
 
+def find_commit_push_break(command: str, logger: Optional[logging.Logger] = None) -> Optional[str]:
+    """commit 與其後第一個 push 之間有分號或換行時回傳 `;`，否則回 None。
+
+    換行已由切分器正規化為 `;`，兩者不區分。提交失敗後，`;` 之後的 push 仍會
+    執行。`||`、管線與 `&` 不在判定範圍。命令無法切分時回 None 並寫日誌，由
+    呼叫端既有的無法解析處置接手。守衛須傳入自己的 logger：本模組的 logger
+    沒有檔案 handler，不傳時日誌不落檔。
+    """
+    if not command or not contains_git_word(command):
+        return None
+    ctx = _Ctx(frozenset({"commit", "push"}), None)
+    try:
+        return ";" if _script_breaks_commit_push(command, 0, ctx) else None
+    except _Unparseable as exc:
+        (logger or _logger).info("commit_push_break check skipped, cannot parse: %s", exc)  # i18n-exempt
+        return None
+
+
+def _script_breaks_commit_push(script: str, depth: int, ctx: "_Ctx") -> bool:
+    """判定一段腳本（含其反引號本體與巢狀 shell 腳本）是否有上述串接。"""
+    if depth >= _MAX_NESTING:
+        raise _Unparseable("nesting too deep")
+    # 不用 _tokenize_command：它把反引號本體接在命令尾端，會改變陳述的先後順序
+    stripped = strip_line_comments(strip_heredoc_bodies(script))
+    tokens = _tokenize(space_shell_parens(normalize_newlines_to_separators(stripped)))
+    if tokens is None:
+        raise _Unparseable("script cannot be tokenized")
+    if any(
+        _script_breaks_commit_push(body, depth + 1, ctx)
+        for body in extract_backtick_bodies(stripped)
+    ):
+        return True
+
+    committed = broken = False
+    statement: List[str] = []
+    for pos, token in enumerate(tokens + ["&"]):  # 尾端哨兵：送出最後一個陳述
+        if token not in _STATEMENT_SEPARATORS:
+            statement.append(token)
+            continue
+        idx = _skip_wrappers(statement)
+        if idx is not None and idx < len(statement):
+            nested = _nested_script(statement, idx)
+            if nested and _script_breaks_commit_push(nested, depth + 1, ctx):
+                return True
+        for invocation in _invocations_in_statement(statement, _DirState(), depth, ctx):
+            if invocation.subcommand == "commit":
+                committed = True
+                continue
+            if committed and broken:
+                return True
+            committed = broken = False
+        statement = []
+        if committed and token == ";" and _is_statement_break(tokens, pos):
+            broken = True
+    return False
+
+
+def _is_statement_break(tokens: List[str], pos: int) -> bool:
+    """tokens[pos] 的 `;` 是否真的隔開兩個陳述。
+
+    `&&`、`(` 之後的換行是續行；`)`、`}` 之前的 `;` 只是收束子殼或群組。
+    """
+    previous = tokens[pos - 1] if pos else "("
+    if previous != ")" and previous in _STATEMENT_SEPARATORS:
+        return False
+    following = next((t for t in tokens[pos + 1:] if t != ";"), ")")
+    return following not in (")", "}")
+
+
 def match_git_commit(
     command: str, exclude_amend: bool = True, base_dir: Optional[str] = None,
     scan: bool = False,
@@ -1268,3 +1360,4 @@ nested_script = _nested_script
 is_stdin_shell = _is_stdin_shell
 raise_if_pipes_into_shell = _raise_if_pipes_into_shell
 tokenize_command = _tokenize_command
+expand_subcommand_aliases = _expand_subcommand_aliases

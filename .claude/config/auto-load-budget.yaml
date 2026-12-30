@@ -1,0 +1,13 @@
+# 常駐規則集合的 token 上限，由 file-size-guardian-hook.py 與發版檢查讀取
+#
+# 估算法：1.3 字元折 1 token。常駐 = CLAUDE.md、它的 @ 引用、rules/core/ 中沒有 paths 檔頭的檔。
+# 只降不升：在 ceiling_history 最後加一列，不改也不刪既有列；最後一列是現行上限。
+ceiling_history:
+  - {date: "2026-12-29", tokens: 45500}
+  - {date: "2026-12-30", tokens: 39452}
+  - {date: "2026-12-30", tokens: 36475}
+  - {date: "2026-12-30", tokens: 33874}
+  - {date: "2026-12-30", tokens: 32599}
+  - {date: "2026-12-30", tokens: 31640}
+# 餘裕（上限減常駐量）低於此值時提示檢討
+review_headroom_tokens: 1500

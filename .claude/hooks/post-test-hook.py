@@ -11,8 +11,15 @@
 1. test-timeout-post.py — 測試超時監控
 2. pre-fix-evaluation-hook.py — 測試失敗評估
 
+為何需要: 測試失敗後容易直接改碼而不先分類失敗原因，逾時的測試也沒有人提醒。
+來源: 不明，由行為反推
+對應規則: .claude/pm-rules/skip-gate.md〈規則 1：錯誤發生時強制派發 incident-responder〉
+
 觸發時機: PostToolUse (Bash: flutter test / dart test / npm test / pytest，含 timeout、
           fvm、uv run、run-with-timeout.py 前綴，或 mcp__dart__run_tests)
+
+子代理人環境不輸出提醒，只在測試失敗時把紅燈的結構化欄位寫入該票的 Test Results
+（lib/red_run_recorder.py，只寫第一次）。
 """
 
 import json
@@ -33,6 +40,7 @@ from lib.ticket_command_parse import has_complete_command
 from lib.hook_base import get_shared_state_root
 from lib.test_monitor_path import monitor_key, keyed_monitor_file, legacy_monitor_file
 from lib.bash_tool_response import is_failure_event, parse_failure_error
+from lib.red_run_recorder import record_red_run
 from lib import (
     get_hook_log_dir,
     setup_hook_logging,
@@ -290,6 +298,7 @@ def check_test_timeout(input_data: dict, tool_input: dict, logger):
             with open(monitor_file, "w") as f:
                 json.dump(monitor_data, f, indent=2, ensure_ascii=False)
         history_file = get_hook_log_dir("") / "test-duration-history.jsonl"
+        history_file.parent.mkdir(parents=True, exist_ok=True)
         with open(history_file, "a") as f:
             f.write(json.dumps(monitor_data, ensure_ascii=False) + "\n")
     except OSError as e:
@@ -558,6 +567,46 @@ def evaluate_test_failure(input_data: dict, tool_input: dict, logger):
 
 
 # ============================================================================
+# 子邏輯 3: 代理人的紅燈輸出寫入票面（只在子代理人環境）
+# ============================================================================
+
+def _bash_result(input_data: dict) -> Optional[Tuple[int, str]]:
+    """Bash 命令的 (結束碼, 輸出)；取不到時回傳 None。"""
+    if is_failure_event(input_data):
+        return parse_failure_error(input_data.get("error"))
+    response = input_data.get("tool_response")
+    if not isinstance(response, dict):
+        return None
+    return 0, "\n".join(str(response[k]) for k in ("stdout", "stderr") if response.get(k))
+
+
+def record_subagent_red_run(input_data: dict, logger) -> bool:
+    """代理人的測試失敗時寫入票面，有寫入回傳 True。
+
+    綠燈不寫：代理人多半先跑一次改前的綠燈，寫進去會讓分析先行檢查點在沒有紅燈時放行。
+    """
+    tool_input = input_data.get("tool_input") or {}
+    if (
+        input_data.get("tool_name") != "Bash"
+        or tool_input.get("run_in_background") is True
+        or not _is_test_command(input_data)
+        or _is_ticket_body_write(input_data, tool_input)
+    ):
+        return False
+    result = _bash_result(input_data)
+    if result is None:
+        logger.info("red-run: 不寫入，取不到命令輸出")
+        return False
+    exit_code, output = result
+    output = _resolve_truncated_output(output, logger)
+    root = get_shared_state_root(get_project_root())
+    return record_red_run(
+        root, input_data.get("agent_id") or "", tool_input.get("command", ""),
+        exit_code, output, logger,
+    )
+
+
+# ============================================================================
 # 主程式
 # ============================================================================
 
@@ -576,6 +625,11 @@ def main() -> int:
             "偵測到 subagent 環境（agent_id=%s），跳過測試後置提醒",
             input_data.get("agent_id"),
         )
+        try:
+            record_subagent_red_run(input_data, logger)
+        except Exception as e:  # 寫入屬附加動作，失敗不影響代理人；檢查點仍會提示自行補寫
+            logger.error("red-run 子邏輯失敗: %s", e, exc_info=True)
+            sys.stderr.write(f"[post-test-hook] 紅燈輸出寫入失敗: {e}\n")
         return EXIT_SUCCESS
 
     if not _is_test_command(input_data):

@@ -41,10 +41,11 @@ class TestGetProjectRootHookBase:
                 result = get_project_root()
                 assert result == worktree_root
 
-    def test_linked_worktree_root_detects_worktree(self, tmp_path):
+    def test_linked_worktree_root_detects_worktree(self, tmp_path, monkeypatch):
         """_linked_worktree_root() 於 git-dir != git-common-dir 時回傳 toplevel"""
         from lib.hook_base import _linked_worktree_root
 
+        monkeypatch.chdir(tmp_path)  # cwd 向上沒有 .git，走 git 判定
         worktree_toplevel = tmp_path / "worktree_toplevel"
         with patch("subprocess.run") as mock_run:
             mock_run.side_effect = [
@@ -60,10 +61,11 @@ class TestGetProjectRootHookBase:
             result = _linked_worktree_root()
             assert result == worktree_toplevel
 
-    def test_linked_worktree_root_returns_none_for_main_repo(self, tmp_path):
+    def test_linked_worktree_root_returns_none_for_main_repo(self, tmp_path, monkeypatch):
         """_linked_worktree_root() 於主 repo（git-dir == git-common-dir）回傳 None"""
         from lib.hook_base import _linked_worktree_root
 
+        monkeypatch.chdir(tmp_path)  # cwd 向上沒有 .git，走 git 判定
         same_dir = tmp_path / ".git"
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(
@@ -73,10 +75,11 @@ class TestGetProjectRootHookBase:
             result = _linked_worktree_root()
             assert result is None
 
-    def test_linked_worktree_root_returns_none_when_git_unavailable(self):
+    def test_linked_worktree_root_returns_none_when_git_unavailable(self, tmp_path, monkeypatch):
         """_linked_worktree_root() 於 git 不可用時回傳 None（fallback CLAUDE_PROJECT_DIR）"""
         from lib.hook_base import _linked_worktree_root
 
+        monkeypatch.chdir(tmp_path)  # cwd 向上沒有 .git，走 git 判定
         with patch("subprocess.run") as mock_run:
             mock_run.side_effect = FileNotFoundError("git not found")
             result = _linked_worktree_root()
@@ -245,6 +248,33 @@ class TestGetProjectRootHookBase:
         with patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": "/test"}):
             result = get_project_root()
             assert isinstance(result, Path)
+
+
+@pytest.mark.parametrize("env_set,expected_calls", [(True, 0), (False, 1)])
+def test_main_checkout_spawns_no_git(tmp_path, monkeypatch, env_set, expected_calls):
+    """主 checkout 內解析專案根與共用狀態根：有環境變數時不起 git，沒有時只起一次。"""
+    from lib import hook_base
+
+    repo = (tmp_path / "main").resolve()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    monkeypatch.delenv("HOOK_TEST_ISOLATION", raising=False)
+    if env_set:
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo))
+    else:
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    monkeypatch.chdir(repo)
+    hook_base.clear_project_root_cache()
+    real_run, calls = subprocess.run, []
+
+    def counting_run(cmd, *args, **kwargs):
+        calls.append(cmd)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(hook_base.subprocess, "run", counting_run)
+
+    assert get_project_root() == repo
+    assert hook_base.get_shared_state_root() == repo
+    assert len(calls) == expected_calls
 
 
 class TestProjectRootCache:

@@ -1210,6 +1210,18 @@ class TestUnitFunctions:
         hits = hook_mod.find_ticket_id_hits("裸引用（0.2.1-W3-100 教訓），無跳轉詞。")
         assert "0.2.1-W3-100" in hits
 
+    @pytest.mark.parametrize("template", ["feat-{}", "{}_x", "line/L92-{}", "{}.1_x"])
+    def test_new_format_id_in_branch_or_dir_name_detected(self, hook_mod, template):
+        """目錄名、分支名形式的新格式票號也要命中（票號由片段組裝）。"""
+        new_id = "K7" + "M-0042"
+        assert hook_mod.find_ticket_id_hits(template.format(new_id)) == [new_id]
+
+    @pytest.mark.parametrize(
+        "text", ["RTX-4090", "x-GPT-4000", "ISO-8859-1", "UTF-0008", "SHA-2560", "PC-GPD-081"]
+    )
+    def test_model_numbers_not_detected(self, hook_mod, text):
+        assert hook_mod.find_ticket_id_hits(text) == []
+
     def test_is_class4_whitelisted_exact_path_only(self, hook_mod):
         assert hook_mod.is_class4_whitelisted(
             ".claude/references/ticket-id-conventions.md"

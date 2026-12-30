@@ -81,14 +81,15 @@
 | .gitignore | 不加入（與 A/B/C 不同） |
 | 範例 | `skills/*/references/project-integration/`（per-project 落地層）；根層 `project-integration/` 同樣受排除，作為專案宣告的放置處（如合併閘門的 `merge-gate.yaml`）與 skill 的每專案狀態（如 `framework-update-adaptation/last-adapted.md`，記錄本專案上次適應到的框架版本） |
 
-類型 E 在 `sync_exclude_manifest.py` 有兩個集合，比對方式不同：
+類型 E 在 `sync_exclude_manifest.py` 有下列集合，比對方式不同：
 
 | 集合 | 比對方式 | 成員 |
 |------|------|------|
 | `PER_PROJECT_PATTERNS` | 路徑任一段同名即排除 | `project-integration`、`.version-release.yaml`（各專案的發版設定）、`sync-preserve.yaml`、`sync-skills.yaml`（consumer 的同步宣告） |
 | `PER_PROJECT_ROOT_DIRS` | 只在 `.claude/` 根層排除，`skills/*/plans/` 等巢狀同名目錄照常同步 | `plans`、`analyses`、`migration-backups`（專案的計畫、分析與 ticket 備份） |
+| `PER_PROJECT_ROOT_FILES` | 只比對 `.claude/` 根層的檔案，skill 內的同名檔照常同步 | `.gitignore`（`sync-claude-pull.py --write-framework-ignore` 依各專案狀態產生的框架忽略清單） |
 
-兩個集合都不在 `GITIGNORE_EXPECTED`，SessionStart 的 `.gitignore` 檢查不要求忽略它們。防止專案產物被推進框架 repo 靠的是同步排除（push 複製到遠端前以 `should_exclude` 過濾），與 `.gitignore` 無關；專案也可以自行選擇忽略它們。
+上列集合都不在 `GITIGNORE_EXPECTED`，SessionStart 的 `.gitignore` 檢查不要求忽略它們。防止專案產物被推進框架 repo 靠的是同步排除（push 複製到遠端前以 `should_exclude` 過濾），與 `.gitignore` 無關；專案也可以自行選擇忽略它們。
 
 同步宣告檔是例外，不應忽略：`sync-preserve.yaml`、`sync-skills.yaml` 是人寫的設定，被忽略時只存在建立它的 checkout，新 clone 或 linked worktree 讀不到，pull 的 preserve 保護與 push 的 private 排除都會失效。兩者前版歸類型 B 並要求忽略；`.gitignore` 仍有這兩條時，SessionStart 檢查與 project-init onboard 會列為可移除（判定在 `RETIRED_GITIGNORE_NAMES`、`retired_gitignore_lines()`），移除後把宣告檔 git add。
 
@@ -126,8 +127,7 @@ private:           # 任何 mode 下排除推送
 對 `git archive HEAD .claude` 的暫存樹跑一次，確認輸出樹缺該 skill 目錄（`--dry-run` 只列 `--clean`
 會刪除的遠端檔，不列複製到遠端的檔案清單，不能用來驗證）。
 
-**限制**：本檔 gitignored，只存在於執行 sync-push 的那份 checkout。新 clone、另一台機器、或在其他
-worktree 執行 sync-push 時沒有本檔，`private` 清單不生效，該 skill 會被推出且無警告。
+**生效範圍**：本檔進專案版控，新 clone、另一台機器與 worktree 都讀得到。它若仍被舊的 `.gitignore` 規則忽略，就只在建立它的那份 checkout 生效，其他地方執行 sync-push 會把 `private` 的 skill 推出去且沒有警告；SessionStart 檢查會列出這種規則。
 
 ---
 
@@ -235,7 +235,7 @@ Q5: 需要留在專案 git 但不跨專案同步嗎？
 | `sync-preserve.yaml` | 保留本地特化檔案，但接收遠端更新通知 | 類型 B 的子集，用於「可接收更新提示但不自動覆蓋」的檔案 |
 | `EXCLUDE_NAME_PREFIXES` (push) | 前綴匹配變體檔名 | 類型 D 的安全網，避免漏排變體 |
 | `EXCLUDE_SUFFIXES` (push) | 副檔名匹配 | 類型 D 的安全網（`.pem`、`.key` 等） |
-| `required_gitignore_entries()` | `.gitignore` 必要條目：`GITIGNORE_EXPECTED` 推導的條目，加上不屬同步範圍的 `GITIGNORE_EXTRA_ENTRIES`（`coverage/`、`.claude/tool-results/`） | SessionStart 的 gitignore 檢查與 `project-init onboard` 都讀這個函式，兩邊不各留清單；類型 A/B/C 新增名稱後兩邊同時要求 |
+| `required_gitignore_entries()` | `.gitignore` 必要條目：`GITIGNORE_EXPECTED` 推導的條目，加上不屬同步範圍的 `GITIGNORE_EXTRA_ENTRIES`（`coverage/`、`.claude/tool-results/`、`/scratch/`） | SessionStart 的 gitignore 檢查與 `project-init onboard` 都讀這個函式，兩邊不各留清單；類型 A/B/C 新增名稱後兩邊同時要求 |
 
 ---
 

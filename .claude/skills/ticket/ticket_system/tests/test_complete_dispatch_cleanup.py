@@ -18,9 +18,9 @@ _TICKET_ID = "0.2.1-W3-1371"
 
 
 class TestClearDispatchForCompletedTicket:
-    def test_calls_clear_dispatch_by_ticket_id_with_ticket_id(self):
+    def test_calls_conclude_ticket_dispatches_with_ticket_id(self):
         mock_tracker = MagicMock()
-        mock_tracker.clear_dispatch_by_ticket_id.return_value = 2
+        mock_tracker.conclude_ticket_dispatches.return_value = ([{}, {}], [])
         with patch.object(
             lifecycle, "_load_dispatch_tracker", return_value=mock_tracker
         ), patch.object(
@@ -28,13 +28,13 @@ class TestClearDispatchForCompletedTicket:
         ):
             lifecycle._clear_dispatch_for_completed_ticket(_TICKET_ID)
 
-        mock_tracker.clear_dispatch_by_ticket_id.assert_called_once_with(
+        mock_tracker.conclude_ticket_dispatches.assert_called_once_with(
             "/fake/root", _TICKET_ID
         )
 
     def test_prints_hint_when_entries_removed(self, capsys):
         mock_tracker = MagicMock()
-        mock_tracker.clear_dispatch_by_ticket_id.return_value = 3
+        mock_tracker.conclude_ticket_dispatches.return_value = ([{}, {}, {}], [])
         with patch.object(
             lifecycle, "_load_dispatch_tracker", return_value=mock_tracker
         ), patch.object(lifecycle, "get_ticket_state_root", return_value="/fake/root"):
@@ -46,7 +46,7 @@ class TestClearDispatchForCompletedTicket:
 
     def test_no_output_when_nothing_removed(self, capsys):
         mock_tracker = MagicMock()
-        mock_tracker.clear_dispatch_by_ticket_id.return_value = 0
+        mock_tracker.conclude_ticket_dispatches.return_value = ([], [])
         with patch.object(
             lifecycle, "_load_dispatch_tracker", return_value=mock_tracker
         ), patch.object(lifecycle, "get_ticket_state_root", return_value="/fake/root"):
@@ -55,6 +55,21 @@ class TestClearDispatchForCompletedTicket:
         captured = capsys.readouterr()
         assert captured.out == ""
         assert captured.err == ""
+
+    def test_prints_kept_entries_with_agent_description(self, capsys):
+        mock_tracker = MagicMock()
+        mock_tracker.conclude_ticket_dispatches.return_value = (
+            [], [{"agent_description": "busy-agent"}]
+        )
+        with patch.object(
+            lifecycle, "_load_dispatch_tracker", return_value=mock_tracker
+        ), patch.object(lifecycle, "get_ticket_state_root", return_value="/fake/root"):
+            lifecycle._clear_dispatch_for_completed_ticket(_TICKET_ID)
+
+        out = capsys.readouterr().out
+        assert "保留 1 筆回合未結束的派發紀錄" in out
+        assert "busy-agent" in out
+        assert "已清除" not in out
 
     def test_module_unavailable_fails_open_with_stderr(self, capsys):
         with patch.object(lifecycle, "_load_dispatch_tracker", return_value=None):
@@ -66,7 +81,7 @@ class TestClearDispatchForCompletedTicket:
 
     def test_exception_fails_open_does_not_propagate(self, capsys):
         mock_tracker = MagicMock()
-        mock_tracker.clear_dispatch_by_ticket_id.side_effect = RuntimeError("boom")
+        mock_tracker.conclude_ticket_dispatches.side_effect = RuntimeError("boom")
         with patch.object(
             lifecycle, "_load_dispatch_tracker", return_value=mock_tracker
         ), patch.object(lifecycle, "get_ticket_state_root", return_value="/fake/root"):
@@ -77,17 +92,17 @@ class TestClearDispatchForCompletedTicket:
         assert "boom" in captured.err
 
     def test_empty_ticket_id_still_delegates_to_tracker(self):
-        """本函式不重複做空字串守衛——`clear_dispatch_by_ticket_id` 自身
-        已對空 ticket_id 回傳 0（見 dispatch_tracker 測試），此處僅驗證
+        """本函式不重複做空字串守衛——`conclude_ticket_dispatches` 自身
+        已對空 ticket_id 回傳兩個空清單（見 dispatch_tracker 測試），此處僅驗證
         呼叫沒有被本層攔截。"""
         mock_tracker = MagicMock()
-        mock_tracker.clear_dispatch_by_ticket_id.return_value = 0
+        mock_tracker.conclude_ticket_dispatches.return_value = ([], [])
         with patch.object(
             lifecycle, "_load_dispatch_tracker", return_value=mock_tracker
         ), patch.object(lifecycle, "get_ticket_state_root", return_value="/fake/root"):
             lifecycle._clear_dispatch_for_completed_ticket("")
 
-        mock_tracker.clear_dispatch_by_ticket_id.assert_called_once_with(
+        mock_tracker.conclude_ticket_dispatches.assert_called_once_with(
             "/fake/root", ""
         )
 

@@ -247,15 +247,18 @@ class TestLocatePattern:
         assert "\nmulti_view_status: skipped\nreason: 修正為合法值並附上足夠長度的理由\n" in md
         assert md.count("multi_view_status:") == 1
 
-    def test_multiple_field_lines_rejects(self, patch_paths_to_repo, capsys):
+    def test_multiple_field_lines_rewrites_last(self, patch_paths_to_repo, capsys):
         repo = patch_paths_to_repo
         _write_custom_section(repo, _SOLUTION_SECTION_DUP_FIELD)
         before = _read_md(repo)
-        rc = _call("0.0.0-W0-MVS")
-        assert rc == 1
-        assert _read_md(repo) == before
-        out = capsys.readouterr().out
-        assert "定位不明確" in out
+        assert _call("0.0.0-W0-MVS") == 0
+        expected = before.replace(
+            "multi_view_status: another-bad-value",
+            "multi_view_status: skipped\nreason: 修正為合法值並附上足夠長度的理由",
+        )
+        assert _read_md(repo) == expected
+        assert "未改寫：multi_view_status: single-view-completed" in capsys.readouterr().out
+        assert _gate_check(repo) == (False, None)
 
     def test_section_not_found_rejects(self, patch_paths_to_repo):
         repo = patch_paths_to_repo
@@ -402,3 +405,80 @@ class TestReasonWrittenForGate:
         repo = patch_paths_to_repo
         assert _call("0.0.0-W0-MVS", value="reviewed", reason="改為已審查並附上足夠長度理由") == 0
         assert "reason:" not in _read_md(repo)
+
+
+# ============================================================
+# 清單項寫法與 fence / 註解內的範例行
+# ============================================================
+
+
+class TestListItemAndHiddenLines:
+    def test_list_marker_kept_on_field_and_reason(self, patch_paths_to_repo):
+        repo = patch_paths_to_repo
+        _write_custom_section(
+            repo, "## Solution\n- multi_view_status: bad\n- reason: 舊理由內容很長很長\n尾行。\n"
+        )
+        assert _call("0.0.0-W0-MVS", value="n_a", reason="新的理由內容夠長了確認") == 0
+        md = _read_md(repo)
+        assert "- multi_view_status: n_a\n- reason: 新的理由內容夠長了確認\n尾行。" in md
+        assert "舊理由" not in md
+        assert _gate_check(repo) == (False, None)
+
+    @pytest.mark.parametrize(
+        "hidden", ["```\nmulti_view_status: 範例\n```", "<!--\nmulti_view_status: 範例\n-->"]
+    )
+    def test_hidden_example_line_is_not_rewritten(self, patch_paths_to_repo, hidden):
+        repo = patch_paths_to_repo
+        _write_custom_section(repo, f"## Solution\nmulti_view_status: bad\n\n{hidden}\n")
+        assert _call("0.0.0-W0-MVS") == 0
+        md = _read_md(repo)
+        assert hidden in md
+        assert "multi_view_status: bad" not in md
+        assert _gate_check(repo) == (False, None)
+
+
+# ============================================================
+# 值不與欄位名同行：只動欄位行
+# ============================================================
+
+_REASON = "新的理由內容夠長了確認"
+_FLAT = f"multi_view_status: skipped\nreason: {_REASON}\n"
+
+
+class TestValueNotOnFieldLine:
+    @pytest.mark.parametrize("tail", [
+        "\n### 自檢結果\n自檢內文\n", "\n---\n後文\n", "\n  縮排內文\n", "\n未縮排內文\n", "- 發現一\n- 發現二\n",
+        "\n  - 發現一\n", "  ---\n後文\n",
+    ])
+    def test_following_content_is_kept(self, patch_paths_to_repo, tail):
+        repo = patch_paths_to_repo
+        _write_custom_section(repo, "## Solution\n前文\nmulti_view_status:\n" + tail)
+        assert _call("0.0.0-W0-MVS", reason=_REASON) == 0
+        assert f"前文\n{_FLAT}{tail}" in _read_md(repo)
+        assert _gate_check(repo) == (False, None)
+
+    def test_subfields_are_kept(self, patch_paths_to_repo):
+        repo = patch_paths_to_repo
+        subfields = "  reviewers: [linux]\n  conclusion: 無問題\n"
+        _write_custom_section(repo, "## Solution\nmulti_view_status:\n" + subfields)
+        assert _call("0.0.0-W0-MVS", value="reviewed", reason=_REASON) == 0
+        assert "multi_view_status: reviewed\n" + subfields in _read_md(repo)
+        assert _gate_check(repo) == (False, None)
+
+    @pytest.mark.parametrize("old", ["  status: skipped\n  reason: 舊理由\n", "skipped\nreason: 舊理由\n"])
+    def test_old_value_on_next_line_is_replaced(self, patch_paths_to_repo, old):
+        repo = patch_paths_to_repo
+        _write_custom_section(repo, f"## Solution\nmulti_view_status:\n{old}尾行。\n")
+        assert _call("0.0.0-W0-MVS", reason=_REASON) == 0
+        assert f"## Solution\n{_FLAT}尾行。\n" in _read_md(repo)
+
+    @pytest.mark.parametrize("line", [
+        "multi_view_status: <!-- 擇一\n填寫 -->\n", "<!-- 說明\n多行 --> multi_view_status:\n",
+    ])
+    def test_comment_markers_are_kept(self, patch_paths_to_repo, line):
+        repo = patch_paths_to_repo
+        _write_custom_section(repo, f"## Solution\n{line}\n### 自檢結果\n內文\n")
+        assert _call("0.0.0-W0-MVS", reason=_REASON) == 0
+        md = _read_md(repo)
+        assert line in md and "### 自檢結果\n內文\n" in md
+        assert _gate_check(repo) == (False, None)

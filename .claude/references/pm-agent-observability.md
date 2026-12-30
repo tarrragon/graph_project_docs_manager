@@ -28,7 +28,6 @@
 ### 1. `ticket track dispatch-check`（計數 Source of Truth）
 
 **適用場景**：
-- 派發後清點（確認派發數量正確）
 - Checkpoint 1.85 代理人清點（禁止繼續條件）
 - 完成確認 SOP 步驟 1
 - 失敗判斷前置步驟 Step 0

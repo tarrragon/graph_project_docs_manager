@@ -2,6 +2,7 @@
 // 不碰 $（無檔案、無行程），讓 *.test.ts 能直接驗證；讀檔與執行命令由 readers.ts 負責。
 
 import type { Lane, LaneLine, QueueToken, TicketStatus } from '../types'
+import { TICKET_TAG, isTagPrefix } from './shared'
 
 /** 現行佇列行掃描範圍的起點：協調票的 Solution 二級標題，讀到下一個二級標題前。 */
 const SOLUTION_HEADING = '## Solution'
@@ -41,11 +42,18 @@ const GOAL_LINE = /^\*\*L(\d+) 目標\*\*：(.*)$/
 /** 票序中的分隔符：`→` 依序、`∥` 並行；拆分時保留分隔符本身。 */
 const QUEUE_SEPARATOR = /\s*(→|∥)\s*/
 
-/** 一步的開頭短票號：三位數，可帶任意層 `.n` 子序號（如 `123.2.1`）；其後為註記。 */
-const STEP_SERIAL = /^(\d{3}(?:\.\d+)*)(.*)$/
+/**
+ * 一步的開頭短票號，可帶任意層 `.n` 子序號（如 `123.2.1`）；其後為註記。舊格式協調票下為三位以上序號，
+ * 新格式協調票下為四位以上流水號（同標籤）。其後不得接 ASCII 英數、底線、連字號或小數：日期、SHA 片段不是票號。
+ */
+const STEP_SERIAL = /^(\d{3,}(?:\.\d+)*)(?![0-9A-Za-z_-]|\.\d)(.*)$/
+const STEP_TAG_SERIAL = /^(\d{4,}(?:\.\d+)*)(?![0-9A-Za-z_-]|\.\d)(.*)$/
 
 /** 一步的開頭完整票號：`<major.minor.patch>-W<n>-<序號>`（ticket-id-conventions 的版本為三段數字）；其後為註記。 */
 const STEP_FULL_ID = /^(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)(.*)$/
+
+/** 一步的開頭新格式完整票號：`<標籤>-<流水號>`；其後為註記。 */
+const STEP_TAG_ID = new RegExp(`^(${TICKET_TAG}-\\d{4,}(?![0-9A-Za-z_])(?:\\.\\d+)*)(.*)$`)
 
 /** 一步的開頭同版本異 wave 寫法：`W<n>-<序號>`，補上前綴的版本即為完整票號；其後為註記。 */
 const STEP_WAVE_ID = /^(W\d+-\d+(?:\.\d+)*)(.*)$/
@@ -58,14 +66,14 @@ const PREFIX_VERSION = /^(.+)-W\d+-$/
  * 皆不符時為 null。顯示用寫法保留佇列行的原文。
  */
 function stepTicket(part: string, prefix: string): [string, string, string] | null {
-  const full = STEP_FULL_ID.exec(part)
+  const full = STEP_FULL_ID.exec(part) ?? STEP_TAG_ID.exec(part)
   if (full !== null) return [full[1] ?? '', full[1] ?? '', full[2] ?? '']
   const wave = STEP_WAVE_ID.exec(part)
   if (wave !== null) {
     const version = PREFIX_VERSION.exec(prefix)
     return version === null ? null : [wave[1] ?? '', `${version[1]}-${wave[1]}`, wave[2] ?? '']
   }
-  const short = STEP_SERIAL.exec(part)
+  const short = (isTagPrefix(prefix) ? STEP_TAG_SERIAL : STEP_SERIAL).exec(part)
   return short === null ? null : [short[1] ?? '', `${prefix}${short[1]}`, short[2] ?? '']
 }
 

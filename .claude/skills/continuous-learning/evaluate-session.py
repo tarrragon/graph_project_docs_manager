@@ -4,98 +4,152 @@
 # dependencies = []
 # ///
 """
-Continuous Learning - Session Evaluator
+Continuous Learning - Session Evaluator (Stop hook)
 
-Runs on Stop hook to extract reusable patterns from Claude Code sessions.
-
-Why Stop hook instead of UserPromptSubmit:
-- Stop runs once at session end (lightweight)
-- UserPromptSubmit runs every message (heavy, adds latency)
-
-Patterns to detect: error_resolution, debugging_techniques, workarounds, project_specific
-Patterns to ignore: simple_typos, one_time_fixes, external_api_issues
-Extracted skills saved to: .claude/skills/learned/
+只記訊號，不輸出：Stop 的 additionalContext 會使模型多跑一回合。
+每次讀上次位移之後新增的逐字稿內容，統計使用者訊息數與寫入類動作
+（Edit、Write、NotebookEdit，以及 Bash 的 git commit 與 ticket 寫入命令），
+寫入狀態檔。提示由下一次 UserPromptSubmit 併送
+（.claude/hooks/deferred-stop-reminder-inject-hook.py）。
 """
 
 import json
-import os
 import sys
+import time
 from pathlib import Path
 
-# .claude/ 加入搜尋路徑以使用 lib 的統一輸出入口
+# .claude/ 加入搜尋路徑以使用 lib
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-from lib import emit_model_reminder
+from lib import read_json_from_stdin, run_hook_safely, setup_hook_logging
+from lib.deferred_stop_reminder import record_signal
+from lib.git_command_parse import (
+    find_git_invocations,
+    parse_command_statements,
+    skip_prefix_wrapper_count,
+)
+from lib.ticket_command_parse import find_ticket_track_invocations
+
+HOOK_NAME = "evaluate-session"
+DEFAULT_MIN_SESSION_LENGTH = 10
+WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
+TICKET_WRITE_VERBS = (
+    "claim", "complete", "finish", "close", "release", "batch-claim", "batch-complete",
+    "append-log", "commit", "phase", "check-acceptance", "set-acceptance", "add-acceptance",
+    "add-spawn-request", "resolve-spawn-request", "set-who", "set-title", "set-what",
+    "set-when", "set-where", "set-why", "set-how", "set-priority",
+)
 
 
-def _read_payload() -> dict:
-    """讀 stdin payload；空輸入或解析失敗回傳空 dict。"""
+def _min_session_length(logger) -> int:
+    config_file = Path(__file__).parent / "config.json"
     try:
-        text = sys.stdin.read().strip()
-        payload = json.loads(text) if text else {}
-        return payload if isinstance(payload, dict) else {}
-    except Exception:
-        # 非標準輸入（無 stdin / 非 JSON）屬預期路徑，視為無 payload
-        return {}
+        config = json.loads(config_file.read_text(encoding="utf-8"))
+        return int(config.get("min_session_length", DEFAULT_MIN_SESSION_LENGTH))
+    except FileNotFoundError:
+        return DEFAULT_MIN_SESSION_LENGTH
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        logger.info("config.json 讀取失敗，用預設值: {}".format(e))
+        return DEFAULT_MIN_SESSION_LENGTH
 
 
-def main():
-    # Configuration
-    script_dir = Path(__file__).parent
-    config_file = script_dir / "config.json"
+def _is_write_command(command: str) -> bool:
+    """以 token 判定 Bash 命令是否為 git commit 或 ticket 寫入；無法解析視為否。"""
+    if find_git_invocations(command, {"commit"}):
+        return True
+    if find_ticket_track_invocations(command, TICKET_WRITE_VERBS):
+        return True
+    for statement in parse_command_statements(command) or []:
+        i = skip_prefix_wrapper_count(statement)
+        if statement[i:i + 2] == ["ticket", "create"]:
+            return True
+    return False
 
-    # Default values
-    min_session_length = 10
-    learned_skills_path = Path(".claude/skills/learned")
 
-    # Load config if exists
-    if config_file.exists():
+def _is_write_action(block: dict) -> bool:
+    if block.get("type") != "tool_use":
+        return False
+    if block.get("name") in WRITE_TOOLS:
+        return True
+    if block.get("name") != "Bash":
+        return False
+    command = (block.get("input") or {}).get("command")
+    return isinstance(command, str) and _is_write_command(command)
+
+
+def _count_entry(entry: dict) -> tuple:
+    """回傳 (使用者訊息數, 寫入類動作數)。"""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+    if entry.get("type") == "assistant":
+        return 0, sum(1 for b in blocks if _is_write_action(b))
+    if entry.get("type") != "user" or entry.get("isMeta"):
+        return 0, 0
+    only_tool_results = blocks and all(b.get("type") == "tool_result" for b in blocks)
+    return (0 if only_tool_results else 1), 0
+
+
+def _read_new_lines(transcript: Path, offset: int) -> tuple:
+    """回傳 (位移之後的完整行, 新位移, 是否從頭重讀)。檔案變短視為改寫，從頭讀。"""
+    with transcript.open("rb") as f:
+        size = f.seek(0, 2)
+        restarted = offset > size
+        offset = 0 if restarted else offset
+        f.seek(offset)
+        chunk = f.read()
+    complete = chunk[: chunk.rfind(b"\n") + 1]
+    return complete, offset + len(complete), restarted
+
+
+def scan_transcript(transcript: Path, previous: dict, min_length: int, logger):
+    """把新增內容併入舊狀態；session 太短回傳 None（不寫、下次從同位移再讀）。"""
+    chunk, offset, restarted = _read_new_lines(transcript, int(previous.get("offset", 0)))
+    total = chunk.count(b'"type":"user"')
+    total += 0 if restarted else int(previous.get("total_user_entries", 0))
+    if total < min_length:
+        logger.info("Session 太短（{} 則），不記錄".format(total))
+        return None
+    users = writes = 0
+    for line in chunk.splitlines():
         try:
-            with open(config_file, 'r', encoding='utf-8') as f:
-                config = json.load(f)
-                min_session_length = config.get('min_session_length', 10)
-                learned_skills_path = Path(config.get('learned_skills_path', '.claude/skills/learned'))
-        except (json.JSONDecodeError, IOError):
-            pass
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            new_users, new_writes = _count_entry(entry)
+            users += new_users
+            writes += new_writes
+    logger.info("新增使用者訊息 {}、寫入類動作 {}".format(users, writes))
+    return {
+        "offset": offset,
+        "total_user_entries": total,
+        "user_messages": int(previous.get("user_messages", 0)) + users,
+        "write_actions": int(previous.get("write_actions", 0)) + writes,
+        "last_write_at": time.time() if writes else previous.get("last_write_at"),
+    }
 
-    # Ensure learned skills directory exists
-    learned_skills_path.mkdir(parents=True, exist_ok=True)
 
-    # Stop payload 的 transcript_path 為平台提供的來源（實測 Stop payload 帶此鍵；
-    # 環境變數 CLAUDE_TRANSCRIPT_PATH 平台未設定）。讀不到時 fail-open 並記 stderr。
-    payload = _read_payload()
-    transcript_path = payload.get('transcript_path', '')
-
-    if not transcript_path or not Path(transcript_path).exists():
-        print("[ContinuousLearning] transcript_path missing or not found, skipping", file=sys.stderr)
-        sys.exit(0)
-
-    # Count messages in session
-    message_count = 0
-    try:
-        with open(transcript_path, 'r', encoding='utf-8') as f:
-            content = f.read()
-            message_count = content.count('"type":"user"')
-    except IOError:
-        message_count = 0
-
-    # Skip short sessions
-    if message_count < min_session_length:
-        print(f"[ContinuousLearning] Session too short ({message_count} messages), skipping", file=sys.stderr)
-        sys.exit(0)
-
-    # Stop 的 additionalContext 會讓模型續跑一次（意圖內：讓模型評估可萃取模式）；
-    # 續跑後的下一次 Stop 為 stop_hook_active，不得再輸出，避免無限迴圈。
+def main() -> int:
+    logger = setup_hook_logging(HOOK_NAME)
+    payload = read_json_from_stdin(logger) or {}
     if payload.get("stop_hook_active"):
-        sys.exit(0)
+        logger.info("stop_hook_active 為真，不記錄")
+        return 0
 
-    # Signal to Claude that session should be evaluated for extractable patterns
-    emit_model_reminder(
-        "Stop",
-        f"[ContinuousLearning] Session has {message_count} messages - evaluate for extractable patterns\n"
-        f"[ContinuousLearning] Save learned skills to: {learned_skills_path}",
-    )
+    transcript = Path(str(payload.get("transcript_path") or ""))
+    if not transcript.is_file():
+        logger.info("transcript_path 缺少或讀不到，不記錄")
+        return 0
+
+    min_length = _min_session_length(logger)
+    if record_signal(
+        payload, logger,
+        scan=lambda previous: scan_transcript(transcript, previous, min_length, logger),
+    ):
+        logger.info("已記錄評估訊號")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(run_hook_safely(main, HOOK_NAME))

@@ -42,6 +42,7 @@ def _output_text(module, conflicts, tmp_path) -> str:
 def test_long_conflict_list_is_truncated_with_total(tmp_path):
     module = _load_hook_module()
     limit = module.ERROR_PATTERN_CONFLICT_DISPLAY_LIMIT
+    assert limit == 3
     conflicts = [f".claude/error-patterns/x/PC-{i:03d}.md" for i in range(limit + 15)]
 
     text = _output_text(module, conflicts, tmp_path)

@@ -36,19 +36,19 @@
 
 間接形態的提醒（不阻擋）:
   命令文字含 runner 字樣（pytest、flutter／dart test、npm test），但辨識不出任何
-  測試呼叫時（shell 函式參數 `run uv run pytest`、變數展開 `$CMD`、`bash -c '...'`），
+  測試呼叫時（shell 函式參數 `run uv run pytest`、變數展開 `$CMD`），
   以 additionalContext 提醒模型改為直接下命令並經 run-with-timeout 包裝。
   不阻擋：`grep pytest <檔>` 這類唯讀命令同樣含 runner 字樣。不用 stderr：
   PreToolUse 的 exit 0 加 stderr 對模型不可見。日誌記一行 info。
 
 不涵蓋（已知破口，不在封堵範圍）:
-  - bash -c '...'／sh -c／python -c、shell 函式參數、變數展開：辨識不出測試呼叫，
+  - python -c、shell 函式參數、變數展開為命令：辨識不出測試呼叫，
     不封堵；命令文字含 runner 字樣時只提醒（見上段）
   - 經 shell 腳本間接執行（腳本檔內含 flutter test）：命令在腳本檔內，連提醒也無法觸發
   - yarn／pnpm／npx 的測試，以及 test_command_parse 未列入帶值集合的自訂選項
   - mcp__dart__run_tests 帶 paths 但 paths 指向整個目錄：視為明示範圍而放行
-  - 測試目標含未展開 shell 變數（`t=tests/x.py` 後 `pytest $t`）：無法由字面判定，
-    視為無法判定而 fail-open 放行（變數若實際指向目錄也不擋），stderr 與日誌各記一行
+  - 測試目標含無法展開的變數（環境、命令替換、條件賦值）且沒有字面測試檔：未包 wrapper
+    者 deny（清單為空時 runner 跑全套件）；同命令字面賦值與字面 for 清單依展開結果判定
 
 觸發時機: PreToolUse (Bash: flutter test, mcp__dart__run_tests)
 
@@ -57,6 +57,7 @@
   環境異常: allow + stderr 警告（不阻止，但提醒問題）
 """
 
+import logging
 import re
 import shlex
 import subprocess
@@ -66,6 +67,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from lib import setup_hook_logging, run_hook_safely, get_project_root, read_json_from_stdin, emit_hook_output
+from lib.hook_io import build_text_or_fallback, is_subagent_environment
 from lib.hook_messages import ValidationMessages
 from lib.test_command_parse import RUNNER_DART, RUNNER_FLUTTER, find_test_invocations
 
@@ -91,6 +93,20 @@ WRAPPER_TIMEOUT_SECONDS = 600
 _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
+# 帶萬用字元的路徑：加任何引號都不會展開，照抄會找不到檔
+_PATH_GLOB_RE = re.compile(r"(?=.*/)(?=.*\*)[\w@%+=:,./${}*-]+")
+
+
+def _quote_keeping_variables(token: str) -> str:
+    """帶 `*` 的路徑不加引號；含 `$` 的 token 改用雙引號（單引號會讓變數不展開）；其餘照 shlex.quote。"""
+    if _PATH_GLOB_RE.fullmatch(token):
+        return token
+    if "$" not in token:
+        return shlex.quote(token)
+    escaped = token.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`")
+    return '"{}"'.format(escaped)
+
+
 def _wrapped_form(statement: tuple, redirects: str = "") -> str:
     """產生可直接複製的包裝寫法；前導 KEY=VAL 需經 env，否則包裝腳本無法 exec。
 
@@ -99,7 +115,8 @@ def _wrapped_form(statement: tuple, redirects: str = "") -> str:
     tokens = list(statement)
     if tokens and _ENV_ASSIGNMENT_RE.match(tokens[0]):
         tokens = ["env"] + tokens
-    wrapped = "python3 {} {} -- {}".format(WRAPPER_PATH, WRAPPER_TIMEOUT_SECONDS, shlex.join(tokens))
+    wrapped = "python3 {} {} -- {}".format(
+        WRAPPER_PATH, WRAPPER_TIMEOUT_SECONDS, " ".join(_quote_keeping_variables(t) for t in tokens))
     return "{} {}".format(wrapped, redirects) if redirects else wrapped
 
 
@@ -133,7 +150,76 @@ def _flutter_test_rewrite(project_dir: str) -> str:
         return "flutter test"
 
 
-def build_block_reason(tool_name: str, tool_input: dict, project_dir: str = "."):
+_TEST_REASON_FALLBACK = (
+    "偵測到會繞過本機名額閘門的測試或編譯命令。請以 run-with-timeout.py 包裝後執行。")
+_MERGE_REASON_FALLBACK = (
+    "偵測到以 run-with-timeout 包裝的 worktree merge。請去掉包裝直接執行。")
+
+
+def _reason_or_fallback(builder, fallback: str) -> str:
+    """判定完成後組封堵理由；組裝失敗仍回傳固定文字，維持 deny。"""
+    return build_text_or_fallback(
+        builder, fallback, "pre-test-hook", logging.getLogger("pre-test-hook"))
+
+
+def _mcp_reason(project_dir: str) -> str:
+    flutter_test = _flutter_test_rewrite(project_dir)
+    return (
+        "mcp__dart__run_tests 未帶 paths，或有 root 未帶 paths，會跑全套件，繞過本機名額閘門。"
+        "請改用 Bash 經包裝執行：python3 {} {} -- {}"
+        "（{} 為逾時秒數，可依套件大小調整）；"
+        "或在每個 root 的 paths 指定具體測試檔（指定具體測試檔的執行不需排隊）。".format(
+            WRAPPER_PATH, WRAPPER_TIMEOUT_SECONDS, flutter_test, WRAPPER_TIMEOUT_SECONDS)
+    )
+
+
+def _wrapped_merge_reason(wrapped_self_slotted) -> str:
+    suggestions = "\n".join(
+        "  " + ("{} {}".format(shlex.join(st), rd) if rd else shlex.join(st))
+        for st, rd in wrapped_self_slotted)
+    return (
+        "偵測到以 run-with-timeout 包裝的 worktree merge。merge 會自行排隊取得名額，"
+        "外層計時器從啟動就開始計，閘門內的排隊時間會被算進逾時，排得久就會被外層中止；"
+        "merge 內部每個套件的逾時從取得名額後才起算，另有排隊上限，外層包裝沒有防護價值。"
+        "請去掉包裝直接執行（長時間等待改用背景執行並把輸出寫檔）：\n{}".format(suggestions)
+    )
+
+
+_SUBAGENT_TEST_HINT = (
+    "代理人只跑相關測試檔，全套件由合併閘門執行。先執行 "
+    "uv run --no-project .claude/skills/worktree/scripts/test_subset.py --root . <改動檔路徑> "
+    "列出相關測試檔，接在 runner 之後執行即可，不必包裝"
+    "（補漏做法見 .claude/references/agent-dispatch-testing.md〈相關測試檔怎麼找〉）。"
+    "票面明確要求全套件時才用以下包裝寫法。\n"
+)
+
+
+def _variable_note(unwrapped) -> str:
+    names = list(dict.fromkeys(name for item in unwrapped for name in item.variables))
+    if not names:
+        return ""
+    return (
+        "測試目標含守衛無法展開的變數（{}），看不出是單一測試檔還是全套件。改用字面路徑指定測試檔"
+        "（在同一命令內先以 `名稱=字面值` 賦值也可以），就不必包裝。\n".format("、".join(names)))
+
+
+def _unwrapped_reason(unwrapped, is_subagent: bool = False) -> str:
+    suggestions = "\n".join("  " + _wrapped_form(item.statement, item.redirects) for item in unwrapped)
+    subagent_hint = _SUBAGENT_TEST_HINT if is_subagent and any(item.is_test for item in unwrapped) else ""
+    return (
+        "偵測到未經 run-with-timeout 包裝的 heavy 命令（全套件測試或編譯），"
+        "會繞過本機名額閘門。{note}{hint}請把該命令原樣包進 "
+        "python3 {w} <秒> -- <原命令>，可直接複製（{s} 秒為預設逾時，可依需要調整）：\n{sg}\n"
+        "只替換該敘述本身，cd、管線與其他敘述保持在包裝之外。"
+        "指定具體測試檔的執行不需排隊、不需包裝。".format(
+            note=_variable_note(unwrapped), hint=subagent_hint,
+            w=WRAPPER_PATH, s=WRAPPER_TIMEOUT_SECONDS, sg=suggestions)
+    )
+
+
+def build_block_reason(
+    tool_name: str, tool_input: dict, project_dir: str = ".", is_subagent: bool = False
+):
     """回傳封堵理由；放行回 None。判定失敗由呼叫端 fail-open。
 
     project_dir 決定改寫中的 flutter 命令是否帶 fvm 前綴（專案使用 FVM 時才帶）。
@@ -141,42 +227,20 @@ def build_block_reason(tool_name: str, tool_input: dict, project_dir: str = ".")
     if tool_name == "mcp__dart__run_tests":
         if _mcp_has_paths(tool_input):
             return None
-        flutter_test = _flutter_test_rewrite(project_dir)
-        return (
-            "mcp__dart__run_tests 未帶 paths，或有 root 未帶 paths，會跑全套件，繞過本機名額閘門。"
-            "請改用 Bash 經包裝執行：python3 {} {} -- {}"
-            "（{} 為逾時秒數，可依套件大小調整）；"
-            "或在每個 root 的 paths 指定具體測試檔（指定具體測試檔的執行不需排隊）。".format(
-                WRAPPER_PATH, WRAPPER_TIMEOUT_SECONDS, flutter_test, WRAPPER_TIMEOUT_SECONDS)
-        )
+        return _reason_or_fallback(lambda: _mcp_reason(project_dir), _TEST_REASON_FALLBACK)
     if tool_name != "Bash":
         return None
     # 延遲匯入：匯入失敗也走呼叫端的 fail-open，不讓封堵端故障擋掉環境檢查
-    from lib.test_command_parse import find_unwrapped_heavy_with_redirects, find_wrapped_self_slotted
+    from lib.test_command_parse import find_unwrapped_heavy_statements, find_wrapped_self_slotted
     command = tool_input.get("command", "")
     wrapped_self_slotted = find_wrapped_self_slotted(command)
     if wrapped_self_slotted:  # None（無法解析）與 []（無命中）皆往下走既有判定
-        suggestions = "\n".join(
-            "  " + ("{} {}".format(shlex.join(st), rd) if rd else shlex.join(st))
-            for st, rd in wrapped_self_slotted)
-        return (
-            "偵測到以 run-with-timeout 包裝的 worktree merge。merge 會自行排隊取得名額，"
-            "外層計時器從啟動就開始計，閘門內的排隊時間會被算進逾時，排得久就會被外層中止；"
-            "merge 內部每個套件的逾時從取得名額後才起算，另有排隊上限，外層包裝沒有防護價值。"
-            "請去掉包裝直接執行（長時間等待改用背景執行並把輸出寫檔）：\n{}".format(suggestions)
-        )
-    unwrapped = find_unwrapped_heavy_with_redirects(command)
+        return _reason_or_fallback(
+            lambda: _wrapped_merge_reason(wrapped_self_slotted), _MERGE_REASON_FALLBACK)
+    unwrapped = find_unwrapped_heavy_statements(command)
     if not unwrapped:  # None（無法解析）與 []（無 heavy）皆放行
         return None
-    suggestions = "\n".join("  " + _wrapped_form(st, rd) for st, rd in unwrapped)
-    return (
-        "偵測到未經 run-with-timeout 包裝的 heavy 命令（全套件測試或編譯），"
-        "會繞過本機名額閘門。請把該命令原樣包進 "
-        "python3 {w} <秒> -- <原命令>，可直接複製（{s} 秒為預設逾時，可依需要調整）：\n{sg}\n"
-        "只替換該敘述本身，cd、管線與其他敘述保持在包裝之外。"
-        "指定具體測試檔的執行不需排隊、不需包裝。".format(
-            w=WRAPPER_PATH, s=WRAPPER_TIMEOUT_SECONDS, sg=suggestions)
-    )
+    return _reason_or_fallback(lambda: _unwrapped_reason(unwrapped, is_subagent), _TEST_REASON_FALLBACK)
 
 
 def build_indirect_runner_hint(tool_input: dict, logger):
@@ -200,21 +264,6 @@ def build_indirect_runner_hint(tool_input: dict, logger):
         "python3 {w} <秒> -- <原命令>，否則會繞過名額閘門；指定具體測試檔、"
         "或只是唯讀命令（如 grep {m} 檔案）則可忽略本提醒。".format(m=mention, w=WRAPPER_PATH)
     )
-
-
-def _note_variable_target_passthrough(tool_input: dict, logger) -> None:
-    """測試目標含未展開 shell 變數而被 fail-open 放行時，stderr 與日誌各記一行。"""
-    try:
-        from lib.test_command_parse import find_variable_target_statements
-        found = find_variable_target_statements(tool_input.get("command", ""))
-    except Exception as exc:  # 記錄用途失敗不影響放行
-        logger.error("變數目標偵測失敗: %s", exc)
-        return
-    if found:
-        msg = "測試目標含未展開 shell 變數，無法判定是否為單一測試檔，fail-open 放行: {}".format(
-            " ".join(found[0]))
-        sys.stderr.write("pre-test-hook {}\n".format(msg))
-        logger.info(msg)
 
 
 def check_flutter_sdk() -> tuple[bool, str]:
@@ -331,20 +380,22 @@ def main():
 
     try:
         block_reason = build_block_reason(
-            tool_name, tool_input, input_data.get("cwd") or str(get_project_root()))
+            tool_name, tool_input, input_data.get("cwd") or str(get_project_root()),
+            is_subagent=is_subagent_environment(input_data))
     except Exception as exc:  # 判定失敗 fail-open：封堵端誤判代價高於漏擋
         sys.stderr.write("pre-test-hook 封堵判定失敗，fail-open 放行: {}\n".format(exc))
         logger.error("封堵判定失敗，fail-open: %s", exc)
         block_reason = None
     if block_reason is None and tool_name == "Bash":
-        _note_variable_target_passthrough(tool_input, logger)
         hint = build_indirect_runner_hint(tool_input, logger)
         if hint:
             emit_hook_output("PreToolUse", additional_context=hint, input_data=input_data)
             return 0
     if block_reason:
         try:
-            logger.warning("deny: %s", block_reason.splitlines()[0])
+            logger.warning(
+                "deny: %s | 被擋命令: %s", block_reason.splitlines()[0],
+                (tool_input.get("command") or tool_name)[:200])
             emit_hook_output(
                 "PreToolUse",
                 permission_decision="deny",

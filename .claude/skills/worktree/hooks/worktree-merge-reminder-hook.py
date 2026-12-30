@@ -11,6 +11,13 @@ Worktree Merge Reminder Hook - PostToolUse (Bash)
 2. 已合併（ahead=0，含 user worktree）→ 推送 cleanup reminder（PC-149 新增）
    - dirty worktree 額外提示先處理變更
 
+為何需要: 票完成後 worktree 未合併，交付物停在分支上；合併後不清理則累積殘留目錄。
+來源: PC-039（未合併提醒）、PC-149（合併後清理提醒）
+對應規則: .claude/pm-rules/worktree-operations.md〈Worktree 狀態檢查觸發點（強制，來源 PC-039）〉；.claude/pm-rules/ticket-lifecycle.md〈Complete 後 cleanup checklist（PC-149）〉
+
+只逐一列出與本次結案的票有關者（分支名或提交標題含該票號或其子票號），
+其餘只印件數與查詢命令。
+
 Hook 類型：PostToolUse
 匹配工具：Bash
 退出碼：0 = 通過（stdout 警告顯示給用戶），2 = 阻擋（stderr 回饋給 Claude）
@@ -35,7 +42,8 @@ from lib import (
     FileStatus,
 )
 from lib.git_utils import GitStatusError, get_uncommitted_files_strict
-from lib.ticket_command_parse import has_complete_command
+from lib.ticket_command_parse import find_complete_invocations, has_complete_command
+from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE
 from lib.reserved_branch import find_reservation, format_reserved_lines
 from lib.bash_tool_response import (
     FAILURE_EVENT_NAME, is_failure_event, auto_commit_failure_as_success,
@@ -159,17 +167,53 @@ def has_no_own_commits(branch: str, logger) -> Optional[bool]:
     return tip_sha in history.stdout.split()
 
 
+def worktree_still_present(path: str, logger) -> bool:
+    """重查 worktree 是否仍存在：目錄在且仍列於 `git worktree list`。
+
+    另一個 session 正在 `worktree remove` 時，目錄或登記項會在掃描途中消失。
+    讀取 worktree list 失敗時 fail-open 回 True（維持原有提醒，不因查詢失敗少報）。
+    """
+    if not Path(path).is_dir():
+        logger.info("worktree 目錄已不存在（疑似移除中）: %s", path)
+        return False
+    try:
+        listed = {wt["path"] for wt in get_worktree_list()}
+    except Exception as exc:  # 重查失敗不得使 hook 失效；已記日誌後 fail-open
+        logger.warning("重查 worktree list 失敗，視為仍存在: %s", exc)
+        return True
+    if path not in listed:
+        logger.info("worktree 已不在 git worktree list（疑似移除中）: %s", path)
+        return False
+    return True
+
+
+# 全為刪除型變更且達此數量，視為 `worktree remove` 途中的瞬時狀態
+# （實例 3616 檔；正常開發中的少量刪除遠低於此值）
+REMOVAL_DELETE_THRESHOLD = 50
+
+
+def is_removal_in_progress(dirty_files: List[Tuple[str, str]]) -> bool:
+    """變更全為刪除（status 含 D）且數量達門檻 → 疑似 worktree remove 途中。"""
+    if len(dirty_files) < REMOVAL_DELETE_THRESHOLD:
+        return False
+    return all("D" in code for code, _ in dirty_files)
+
+
 def classify_worktrees(worktrees: List[Tuple[str, str]], logger):
     """分類 worktree：(unmerged, merged, in_progress)。
 
     ahead=0 的 worktree 中，locked、零提交、或判定失敗者歸 in_progress
-    （不建議清理）；其餘才歸 merged。
+    （不建議清理）；其餘才歸 merged。目錄或登記項已消失者（移除中）亦歸
+    in_progress。
     """
     locked = get_locked_paths(logger)
     unmerged = []
     merged = []  # (path, branch, dirty_files)
     in_progress = []  # (path, branch, reason)
     for wt_path, branch in worktrees:
+        if not worktree_still_present(wt_path, logger):
+            in_progress.append((wt_path, branch, "worktree 疑似移除中（目錄或登記項已消失）"))
+            continue
         commits = get_unmerged_commits(branch, logger)
         if commits:
             unmerged.append((wt_path, branch, commits))
@@ -246,6 +290,53 @@ def is_ticket_complete_command(input_data: dict) -> bool:
     return has_complete_command(command) is True
 
 
+def completed_ticket_ids(command: str) -> List[str]:
+    """命令中結案的票號（保序去重）；--wave、變數等看不出票號時回空清單。"""
+    ids: List[str] = []
+    for _verb, args in find_complete_invocations(command) or []:
+        for token in args:
+            ids += [part for part in token.split(",") if SEARCH_WITH_SUFFIX_RE.fullmatch(part)]
+    return list(dict.fromkeys(ids))
+
+
+def is_related_to_tickets(branch: str, subjects: List[str], ticket_ids: List[str]) -> bool:
+    """分支名或提交標題是否含本次結案的票號或其子票號。"""
+    found = {
+        match.group(0)
+        for text in [branch, *subjects]
+        for match in SEARCH_WITH_SUFFIX_RE.finditer(text)
+    }
+    return any(f == t or f.startswith(t + ".") for f in found for t in ticket_ids)
+
+
+def get_tip_subject(branch: str, logger) -> str:
+    """分支最新一筆提交的標題；讀取失敗回空字串（該分支改計入件數）。"""
+    try:
+        result = subprocess.run(
+            ["git", "log", "-1", "--format=%s", branch],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        logger.warning("讀取 %s 最新提交標題失敗: %s", branch, exc)
+        return ""
+    if result.returncode != 0:
+        logger.warning("讀取 %s 最新提交標題非零退出碼: %d", branch, result.returncode)
+        return ""
+    return result.stdout.strip()
+
+
+def split_related(items: list, is_related) -> Tuple[list, int]:
+    """切出有關的項目，回傳 (有關的項目, 其餘件數)。"""
+    related = [item for item in items if is_related(item)]
+    return related, len(items) - len(related)
+
+
+def format_others_line(counts: dict) -> str:
+    """其餘 worktree 的件數行；全部為 0 時回空字串。"""
+    shown = "、".join(f"{label} {count}" for label, count in counts.items() if count)
+    return f"另有與本次結案無關的 worktree：{shown}。查詢：/worktree status" if shown else ""
+
+
 def main() -> int:
     """Hook 主邏輯。"""
     logger = setup_hook_logging("worktree-merge-reminder")
@@ -301,6 +392,21 @@ def main() -> int:
         logger.info("所有 worktree 已合併且無需清理")
         return 0
 
+    ticket_ids = completed_ticket_ids(input_data.get("tool_input", {}).get("command", ""))
+    others = {}
+    unmerged, others["未合併"] = split_related(
+        unmerged, lambda item: is_related_to_tickets(item[1], item[2], ticket_ids))
+    merged, others["可清理"] = split_related(
+        merged, lambda item: is_related_to_tickets(
+            item[1], [get_tip_subject(item[1], logger)], ticket_ids))
+    # 進行中者可能沒有自己的提交，最新提交屬於 main，只看分支名
+    in_progress, others["進行中"] = split_related(
+        in_progress, lambda item: is_related_to_tickets(item[1], [], ticket_ids))
+    related_reserved, others["保留"] = split_related(
+        list(reserved.items()), lambda item: is_related_to_tickets(item[0], [], ticket_ids))
+    reserved = dict(related_reserved)
+    logger.info("結案票 %s，無關的 worktree 件數 %s", ticket_ids, others)
+
     lines: List[str] = []
 
     if reserved:
@@ -340,7 +446,18 @@ def main() -> int:
         for wt_path, branch, dirty_files in merged:
             lines.append(f"  分支: {branch}")
             lines.append(f"  路徑: {wt_path}")
-            if dirty_files:
+            if dirty_files and is_removal_in_progress(dirty_files):
+                # 全為刪除且數量異常：另一 session 的 worktree remove 途中瞬時狀態。
+                # 不給 restore／clean 等破壞性處置，改提示重查。
+                logger.info("疑似移除中（%d 筆全為刪除）: %s", len(dirty_files), wt_path)
+                lines.append(
+                    f"  狀態: 疑似移除中（{len(dirty_files)} 筆變更全為刪除，"
+                    "可能是另一個 session 正在 worktree remove）"
+                )
+                lines.append("  建議: 先停手，稍後重查；以下命令確認 worktree 是否仍存在：")
+                lines.append("    git worktree list")
+                lines.append("  不要對此 worktree 執行任何還原或清除。")
+            elif dirty_files:
                 untracked = [f for code, f in dirty_files if code == "??"]
                 tracked_modified = [f for code, f in dirty_files if code != "??"]
                 lines.append("  狀態: 未提交變更（dirty）— 請先處理未提交/未追蹤檔案再移除")
@@ -370,9 +487,8 @@ def main() -> int:
                 # 先前建議直接 `remove --force`，但 dirty worktree
                 # 必然被 worktree-remove-deliverable-check-hook 的 Guard C 阻擋
                 # （--force 不繞過該檢查），與本行建議互斥。改為導向「commit
-                # 後 merge 再 remove」；--force 僅在確認可捨棄變更並清除後才
-                # 有意義（因為那之後 working tree 已 clean，remove 本不需要
-                # --force，故不建議捨棄路徑再加 --force）。
+                # 後 merge 再 remove」；不列捨棄命令：本提醒掃描全部
+                # worktree、不分持有者，照做會遺失他線未提交的工作。
                 lines.append("  建議（擇一）：")
                 lines.append("    1. 保留變更並落地 main：")
                 # 規則七：精確 add → 核對 index → 裸 commit（禁 pathspec 提交）；
@@ -381,9 +497,7 @@ def main() -> int:
                 lines.append(f"         git -C {wt_path} diff --cached --name-only   # 確認只含目標檔")
                 lines.append(f'         git -C {wt_path} commit -m "<message>"')
                 lines.append(f"         {merge_command(branch, logger)}")
-                lines.append("    2. 確認變更確為可捨棄後清除：")
-                lines.append(f"         git -C {wt_path} restore .   # 還原已追蹤檔案的未提交修改")
-                lines.append(f"         git -C {wt_path} clean -fd .   # 清除未追蹤檔案與目錄")
+                lines.append("    2. 不是你建立或派發的 worktree：停手，回報主控或該票的執行者。這些內容可能屬於其他 session，不要還原或刪除。")
                 lines.append("  驗證（處理後執行，確認已 clean 才可 remove）：")
                 lines.append(f"    git -C {wt_path} status --porcelain   # 無輸出即代表 clean")
                 lines.append(
@@ -395,6 +509,10 @@ def main() -> int:
                 lines.append(f"  建議: {cleanup_command(branch, logger)}")
             lines.append("")
         lines.append("PC-149: ticket 完成後 worktree 殘留會累積 disk 與視圖污染。")
+
+    others_line = format_others_line(others)
+    if others_line:
+        lines.append(others_line)
 
     message = "\n".join(lines)
     output = {

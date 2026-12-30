@@ -1,6 +1,6 @@
 # Atomic Ticket 方法論
 
-**版本**: v3.1.0
+**版本**: v3.1.1
 **核心原則**: 單一職責原則 (Single Responsibility Principle)
 
 > **核心摘要**：Atomic Ticket = 一個 Action（動詞）+ 一個 Target（單一目標）。是否需要拆分只用「單一職責四大檢查」判斷，禁用時間/行數/檔案數/測試數等量化指標。Ticket 是任務鏈（Task Chain）的節點，責任由子 Ticket 完成履行，非父本身文件完成。
@@ -114,19 +114,11 @@
 
 ## Ticket ID 命名規範
 
-```text
-根任務:   {Version}-W{Wave}-{Seq}
-子任務:   {根ID}.{n}[.{n}...]
-```
+票號由 `ticket create` 配發，不自行命名。格式、標籤規則與短寫見 `.claude/references/ticket-id-conventions.md` 第 1 節。子任務為 `{父票號}.{n}`，可無限巢狀。
 
-| 部分 | 說明 | 範例 |
-|------|------|------|
-| Version | 所屬版本號 | `0.15.16` |
-| Wave | 執行波次（依賴層級） | `W1`, `W2`, `W3` |
-| Seq | 波次內序號（三位數） | `001`, `002`, `015` |
-| `.{n}` | 子任務序號（可無限巢狀） | `.1`, `.2`, `.1.1` |
+所屬版本與執行波次讀票的 `version`、`wave` 欄位，不從票號判斷。
 
-### Wave 依賴定義
+### Wave 依賴定義（`wave` 欄位）
 
 - **W1**：無依賴，可並行執行
 - **W2**：依賴 W1 的部分 Ticket
@@ -313,5 +305,6 @@ Q1: 子任務彼此真的獨立（可同時執行）？
 
 **版本歷史**：
 
+- v3.1.1：Ticket ID 命名章節改為指向 ticket-id-conventions.md 第 1 節；版本與波次改讀票的 `version`、`wave` 欄位。
 - v3.1.0：核心化瘦身。「where.files 撰寫指引」的操作細節（10+ 組拆分對表、PM 偵測 bash script、Agent 延伸行為規範、反例）外移至 `.claude/references/where-files-split-pairing-rules.md`，主檔保留判準摘要 + 路由（符合 methodology-writing 原則二「只放判準，不混流程」）。acceptance-auditor-details.md 三處「完整清單」引用同步改指 references 新檔。
 - v3.0.0：整併瘦身。保留 30 秒核心（單一職責四大檢查 + 任務鏈哲學 + 子任務建立指引 + where.files 拆分配對 + ID/Wave 命名，皆為外部引用的 load-bearing 章節）；移除 emoji 與冗長 code 範例（符合/違反對照壓為表格），「Ticket 服務精神」「行為分離原則」「拆分範例」「版本驅動任務管理」去重至 ticket-design-dispatch 與 ticket-lifecycle 權威處。歷史 v1.0.0~v2.2.0 完整版見 git log。

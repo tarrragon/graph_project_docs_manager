@@ -165,6 +165,7 @@ def test_process_worktree_dead_clean_triggers_remove(tmp_path, hook_module):
     logger = MagicMock()
     with patch.object(hook_module, "check_pid_alive", return_value=(False, "")), \
          patch.object(hook_module, "is_worktree_dirty", return_value=False), \
+         patch.object(hook_module, "check_losses", return_value=(None, [])), \
          patch.object(hook_module, "get_worktree_branch", return_value="worktree-agent-d1"), \
          patch.object(hook_module, "delete_branch_if_merged", return_value=True), \
          patch.object(hook_module, "remove_worktree", return_value=True) as mock_rm, \
@@ -486,6 +487,7 @@ def _simulate_all_hung(hook_module, monkeypatch, tmp_path, deduct):
     monkeypatch.setattr(hook_module, "is_worktree_dirty", lambda p: False)
     monkeypatch.setattr(hook_module, "check_pid_alive", lambda pid: (False, ""))
     monkeypatch.setattr(hook_module, "get_worktree_branch", lambda r, w: None)
+    monkeypatch.setattr(hook_module, "check_losses", lambda r, w: (None, []))
     monkeypatch.setattr(hook_module, "is_recent", lambda d, n, t=0: False)
     monkeypatch.setattr(hook_module, "read_locked_pid", lambda r, n: 1)
     if not deduct:
@@ -529,6 +531,16 @@ def test_budgeted_timeout_none_when_remaining_not_above_grace(hook_module, monke
         assert hook_module.budgeted_timeout(10) is None
     finally:
         hook_module._deadline = None
+
+
+def test_check_losses_keeps_worktree_when_budget_exhausted(hook_module, monkeypatch, tmp_path):
+    """期限不足：回保留理由，不啟動 git。"""
+    monkeypatch.setattr(hook_module, "budgeted_timeout", lambda base: None)
+    with patch.object(subprocess, "run") as mock_git:
+        reason, disposable = hook_module.check_losses(tmp_path, tmp_path / "agent-x")
+    assert reason and "期限不足" in reason
+    assert disposable == []
+    mock_git.assert_not_called()
 
 
 def test_budgeted_timeout_passthrough_without_deadline(hook_module):

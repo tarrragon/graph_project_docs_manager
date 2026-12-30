@@ -59,6 +59,11 @@ def _write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _preserve_settings(claude_dir: Path) -> None:
+    """settings.json 列入 sync-preserve：只有這種專案會由清冊補登。"""
+    _write_text(claude_dir / "sync-preserve.yaml", "preserve:\n  - settings.json\n")
+
+
 def _registered_commands(settings_data: dict, event: str) -> list[str]:
     cmds: list[str] = []
     for entry in settings_data.get("hooks", {}).get(event, []):
@@ -240,6 +245,7 @@ def test_skill_hooks_same_filename_different_path_not_falsely_deduped(tmp_path):
         }
     ]
     _write_json(claude_dir / "settings.json", settings)
+    _preserve_settings(claude_dir)
 
     added = pull.auto_register_hooks(tmp_path)
 
@@ -264,6 +270,7 @@ def test_auto_registered_command_uses_uv_run_not_bare_path(tmp_path):
         "hooks:\n  new-hook.py:\n    event: SessionStart\n",
     )
     _write_json(claude_dir / "settings.json", _base_settings())
+    _preserve_settings(claude_dir)
 
     added = pull.auto_register_hooks(tmp_path)
 
@@ -348,6 +355,7 @@ def test_dispatch_registry_member_not_registered_while_unlisted_hook_is(tmp_path
         },
     )
     _write_json(claude_dir / "settings.json", _base_settings())
+    _preserve_settings(claude_dir)
 
     added = pull.auto_register_hooks(tmp_path)
 

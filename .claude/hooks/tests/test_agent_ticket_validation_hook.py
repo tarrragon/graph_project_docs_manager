@@ -10,6 +10,9 @@ Agent Ticket Validation Hook - 白名單豁免與驗證測試（W17-046.1）
 """
 
 import importlib.util
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -26,6 +29,10 @@ _HOOKS_DIR = Path(__file__).parent.parent
 ticket_skill_hooks_path = _HOOKS_DIR.parent / "skills" / "ticket" / "hooks"
 if str(_HOOKS_DIR) not in sys.path:
     sys.path.insert(0, str(_HOOKS_DIR))
+if str(_HOOKS_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(_HOOKS_DIR.parent))
+
+from lib.denial_hint import DENIAL_HINT  # noqa: E402
 
 
 @pytest.fixture
@@ -80,12 +87,12 @@ NON_EXEMPT_AGENT_TYPES = [
 class TestWhitelistConstant:
     """驗證 TICKET_EXEMPT_AGENT_TYPES 常數包含預期的 agent type"""
 
-    def test_whitelist_contains_all_seven_exempt_types(self, hook_module):
-        """白名單應包含 7 個豁免 agent type（情報蒐集類 5 個 + 常駐審查委員 2 個）"""
+    def test_whitelist_contains_all_eight_exempt_types(self, hook_module):
+        """白名單應包含 8 個豁免 agent type（情報蒐集類 5 個 + 常駐審查委員 2 個 + 純諮詢型 1 個）"""
         whitelist = hook_module.TICKET_EXEMPT_AGENT_TYPES
-        assert len(whitelist) == 7, (
-            "白名單應恰好包含 7 個項目（Explore + 4 個情報蒐集類 + "
-            "basil-writing-critic + linux）；"
+        assert len(whitelist) == 8, (
+            "白名單應恰好包含 8 個項目（Explore + 4 個情報蒐集類 + "
+            "basil-writing-critic + linux + oregano-data-miner）；"
             "若超過 10 應考慮升級為動態分類（見 Hook 註解）"
         )
 
@@ -256,3 +263,46 @@ class TestHandoffRecoveryMode:
         assert error_msg is None
         # Handoff 優先，應透過 handoff 路徑返回（不進入白名單分支）
         mock_logger.info.assert_any_call("Handoff 恢復模式: 略過 Ticket 驗證")
+
+
+# ============================================================================
+# 擋下時的共用提醒
+# ============================================================================
+
+
+class TestDenialHintOutput:
+    @staticmethod
+    def _run_process(tmp_path, subagent_type):
+        (tmp_path / "CLAUDE.md").write_text("# tmp\n", encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(ticket_skill_hooks_path / "agent-ticket-validation-hook.py")],
+            input=json.dumps({
+                "hook_event_name": "PreToolUse",
+                "tool_use_id": "toolu_dispatch",
+                "tool_name": "Agent",
+                "cwd": str(tmp_path),
+                "tool_input": {"subagent_type": subagent_type, "prompt": "整理輸出"},
+            }),
+            capture_output=True, text=True, cwd=str(tmp_path),
+            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path)),
+        )
+
+    def test_deny_reason_and_stderr_each_carry_hint_once(self, tmp_path):
+        proc = self._run_process(tmp_path, "thyme-python-developer")
+        output = json.loads(proc.stdout)["hookSpecificOutput"]
+        reason = output["permissionDecisionReason"]
+        original = output["checkResult"]["errorMessage"]
+
+        assert proc.returncode == 2
+        assert output["permissionDecision"] == "deny"
+        assert DENIAL_HINT not in original
+        assert reason == original + "\n\n" + DENIAL_HINT
+        assert proc.stderr.count(DENIAL_HINT) == 1
+        assert proc.stderr.index(original) < proc.stderr.index(DENIAL_HINT)
+
+    def test_exempt_dispatch_has_no_decision_and_no_hint(self, tmp_path):
+        proc = self._run_process(tmp_path, "Explore")
+
+        assert proc.returncode == 0
+        assert "permissionDecision" not in proc.stdout
+        assert DENIAL_HINT not in proc.stdout + proc.stderr

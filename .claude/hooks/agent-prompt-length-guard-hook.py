@@ -1,7 +1,7 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.9"
-# dependencies = []
+# dependencies = ["pyyaml"]
 # ///
 """
 Agent Prompt Length Guard Hook - PreToolUse Hook
@@ -47,7 +47,7 @@ BLOCK_MESSAGE_TEMPLATE = """錯誤：Agent prompt 超過 {limit} 行限制（實
 
 修復方式：
   1. 將分析結果寫入 Ticket Context Bundle
-     → ticket track append-log <id> --section "Problem Analysis" "### Context Bundle\\n..."
+     → ticket track append-log <id> --section "Context Bundle" "..."
   2. 改用 CLI 產生骨架 prompt（單一權威來源，避免手動複製漂移）
      → ticket track dispatch <id> --as <agent_name>
      需落票約束時加 --note "..."；審查派發改 --kind review
@@ -70,6 +70,28 @@ def has_template_keywords(prompt: str) -> bool:
     不再輸出軟提示。
     """
     return any(keyword in prompt for keyword in TEMPLATE_KEYWORDS)
+
+
+def takeover(tool_input: dict):
+    """派發改寫 hook 是否接手（延後匯入：匯入失敗不可讓長度檢查跟著失效）。"""
+    from lib.dispatch_rewrite import takeover as rewrite_takeover
+
+    return rewrite_takeover(tool_input)
+
+
+def yields_to_rewrite(tool_name: str, tool_input: dict, logger) -> bool:
+    """改寫 hook（matcher 只含 Agent）接手時回傳 True。
+
+    判定失敗回傳 False，照常做長度檢查。
+    """
+    if tool_name != "Agent":
+        return False
+    try:
+        return takeover(tool_input) is not None
+    except Exception as exc:  # noqa: BLE001 — 讓位判定失敗不得放行超長 prompt
+        sys.stderr.write(f"[agent-prompt-length-guard] 讓位判定失敗，照常檢查行數：{exc}\n")
+        logger.warning("讓位判定失敗：%s", exc)
+        return False
 
 
 def main() -> int:
@@ -102,6 +124,10 @@ def main() -> int:
 
     prompt = tool_input.get("prompt", "")
     if not prompt:
+        return 0
+
+    if yields_to_rewrite(tool_name, tool_input, logger):
+        logger.info("讓位：由派發改寫 hook 接手")
         return 0
 
     line_count = len(prompt.strip().splitlines())

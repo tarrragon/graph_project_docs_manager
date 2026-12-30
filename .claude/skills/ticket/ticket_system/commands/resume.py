@@ -56,7 +56,7 @@ from ticket_system.lib.ui_constants import SEPARATOR_PRIMARY
 # 跨 sibling-module 存取 track_runqueue 的私有 helper，與 track_dashboard 共用 priority
 # 排序語意。當第 3 consumer 出現時，依既有結論抽出至 lib/runqueue_helpers.py。
 from ticket_system.commands.track_runqueue import _priority_rank
-from ticket_system.lib.ticket_ops import load_and_validate_ticket
+from ticket_system.lib.ticket_ops import explicit_version_rejected, load_and_validate_ticket
 
 
 # 定義 handoff 列表結果型別（從函式屬性改為明確的返回值）
@@ -720,6 +720,9 @@ def execute(args: argparse.Namespace) -> int:
     # 執行恢復邏輯
     ticket_id = getattr(args, "ticket_id", None)
     version = getattr(args, "version", None)
+    # 明示的版本與票的 version 欄位不符：不執行，handoff 檔不標記也不歸檔
+    if explicit_version_rejected(version, [ticket_id]):
+        return 1
     return _execute_resume(ticket_id, version)
 
 

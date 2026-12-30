@@ -9,7 +9,7 @@ validate_version_registered 會 hard-fail（VERSION_NOT_REGISTERED），導致�
 
 Mock 策略（Sociable Unit Tests，比照 test_create_source_ticket.py）：
 - Unit = Module：execute 與其使用的 validator/loader/builder 視為一個 module
-- Mock 外部邊界：檔案 I/O（load_ticket / list_tickets / get_next_seq /
+- Mock 外部邊界：檔案 I/O（load_ticket / list_tickets / get_next_tagged_seq /
   get_next_child_seq / _build_and_save_ticket / get_ticket_path /
   update_parent_children）
 - 不 mock extract_version_from_ticket_id（內層純函式，驗證真實解析行為）
@@ -93,13 +93,19 @@ def _install_common_mocks(monkeypatch, *, parent_ticket=None):
         "ticket_system.commands.create.get_ticket_path",
         lambda v, tid: f"/tmp/tickets/{tid}.md",
     )
+    # 隔離 auto-commit（git 屬外部依賴）：避免結果隨票檔目錄是否存在或
+    # 當前 git 狀態翻轉（未隔離時目錄缺席會使 create 回 exit 75）。
+    monkeypatch.setattr(
+        "ticket_system.lib.git_utils.auto_commit_ticket_md_with_retry",
+        lambda *a, **k: {"status": "committed", "error": None, "attempts": 1},
+    )
     monkeypatch.setattr(
         "ticket_system.commands.create.update_parent_children",
         lambda v, pid, tid: True,
     )
     monkeypatch.setattr(
-        "ticket_system.lib.ticket_id_allocator.get_next_seq",
-        lambda v, w: 1,
+        "ticket_system.lib.ticket_id_allocator.get_next_tagged_seq",
+        lambda tag: 1,
     )
     monkeypatch.setattr(
         "ticket_system.lib.ticket_id_allocator.get_next_child_seq",
@@ -186,7 +192,7 @@ class TestParentVersionInheritance:
         )
         monkeypatch.setattr(
             "ticket_system.commands.create.suggest_version_for_ticket",
-            lambda ticket_type, action: ("9.9.9", "測試引導"),
+            lambda ticket_type, action, source_version=None: ("9.9.9", "測試引導"),
         )
         monkeypatch.setattr(
             "ticket_system.lib.version.validate_version_registered",
@@ -209,7 +215,7 @@ class TestParentVersionInheritance:
         )
         monkeypatch.setattr(
             "ticket_system.commands.create.suggest_version_for_ticket",
-            lambda ticket_type, action: None,
+            lambda ticket_type, action, source_version=None: None,
         )
         monkeypatch.setattr(
             "ticket_system.lib.version.validate_version_registered",

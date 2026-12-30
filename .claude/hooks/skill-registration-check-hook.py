@@ -9,6 +9,10 @@ Skill Registration Completeness Check Hook
 Verifies that all Skill directories in .claude/skills/ are properly registered
 by checking for required SKILL.md files and valid YAML frontmatter.
 
+為何需要: 缺 SKILL.md 或 frontmatter 壞掉的 skill 不會被載入，且沒有任何訊號。
+來源: 不明，由行為反推
+對應規則: .claude/skills/skill-design-guide/references/creating-and-adopting-skills.md〈檔案結構〉
+
 Runs on SessionStart to catch missing or malformed Skill configurations.
 
 Usage:

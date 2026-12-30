@@ -14,8 +14,8 @@ def extract_core_ticket_id(raw_id: Optional[str]) -> Optional[str]:
     """
     從可能帶描述後綴的 ID 字串中提取核心 Ticket ID。
 
-    核心 ID 定義：符合 {version}-W{wave}-{sequence} 格式的部分，
-    不含描述後綴。
+    核心 ID 定義：符合 {version}-W{wave}-{sequence}（舊格式）或
+    <標籤>-<流水號>（新格式）的部分，不含描述後綴。
 
     使用場景：
     - 從帶後綴的檔名提取可比較的 ID（用於鏈式計算、關聯查詢）
@@ -57,12 +57,9 @@ def extract_core_ticket_id(raw_id: Optional[str]) -> Optional[str]:
     if not match:
         return None
 
-    # 群組提取和重組（不取 group(4)，即後綴部分）
-    version = match.group(1)
-    wave = match.group(2)
-    sequence = match.group(3)
-    core_id = f"{version}-W{wave}-{sequence}"
-    return core_id
+    # 取到序號（group 3）結尾為止，去掉 group 4 的描述後綴；不由群組重組，
+    # 新格式的版本與波次群組是 None
+    return raw_id[:match.end(3)]
 
 
 def has_description_suffix(raw_id: Optional[str]) -> bool:
@@ -111,9 +108,11 @@ def extract_id_components(ticket_id: Optional[str]) -> Optional[Dict[str, Any]]:
     - 版本: 數字.數字.數字（如 0.31.0）
     - 波次: 整數（如 3, 9）
     - 序號: 整數序列，支援無限深度（如 001, 001.1, 001.1.2）
+    - 新格式 <標籤>-<流水號> 沒有版本與波次：version 為空字串、wave 為 None，
+      呼叫端以 extract_version_from_ticket_id／extract_wave_from_ticket_id 讀欄位
 
     Args:
-        ticket_id: Ticket ID（格式: {version}-W{wave}-{seq}），可為 None
+        ticket_id: Ticket ID（新舊格式皆可），可為 None
 
     Returns:
         Dict: {version, wave, sequence} 或 None 如果格式無效或輸入為 None
@@ -137,8 +136,8 @@ def extract_id_components(ticket_id: Optional[str]) -> Optional[Dict[str, Any]]:
         return None
 
     return {
-        "version": match.group(1),
-        "wave": int(match.group(2)),
+        "version": match.group(1) or "",
+        "wave": int(match.group(2)) if match.group(2) else None,
         "sequence": match.group(3),
     }
 
@@ -252,7 +251,8 @@ def calculate_chain_info(target_id: str) -> Dict[str, Any]:
     sequence_list = [int(x) for x in sequence_parts]
     depth = len(sequence_parts) - 1
 
-    base = f"{components['version']}-W{components['wave']}-"
+    # 序號之前的部分（舊格式為版本與波次，新格式為標籤）原樣保留
+    base = extract_core_ticket_id(target_id)[:-len(components["sequence"])]
 
     # 根 ID 使用原始字串首段，保留前導 0
     root_id = base + sequence_parts[0]

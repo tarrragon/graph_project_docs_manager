@@ -12,7 +12,7 @@ Acceptance Gate Hook - 驗收流程完整引導（Orchestrator）
 功能：
 - 監控 Bash 工具中的 ticket track complete 命令
 - 協調 8 個獨立 checker 模組執行驗收檢查
-- 生成 Hook 輸出（含 AskUserQuestion 場景提醒）
+- 生成 Hook 輸出（含場景 #9、#17 提醒；結案後提示由 post-ticket-lifecycle-hook 輸出）
 
 檢查項目（由 acceptance_checkers/ 模組執行）：
 - 子任務完成度（阻塞）
@@ -44,7 +44,7 @@ import json
 import re
 from pathlib import Path
 from datetime import datetime
-from typing import Dict, Any, Optional, Tuple, List, NamedTuple, TypedDict
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple, TypedDict
 
 # 加入 hook_utils 路徑（相同目錄）
 _claude_dir = Path(__file__).resolve().parents[3]
@@ -69,8 +69,11 @@ from lib import (
     is_subagent_environment,
 )
 from lib.hook_base import get_shared_state_root
+from lib.hook_io import BLOCK_REASON_FALLBACK, build_text_or_fallback, create_pretooluse_output
 from lib.hook_messages import GateMessages, CoreMessages, AskUserQuestionMessages, format_message
 from lib.git_command_parse import parse_command_statements
+from lib.work_selection_order import DISPLAY_LIMIT
+from lib.ticket_id_pattern import _TAG, SEARCH_WITH_SUFFIX_RE
 from lib.ticket_command_parse import (
     COMPLETE_VERBS,
     SCOPE_MIXED,
@@ -82,39 +85,47 @@ from lib.ticket_command_parse import (
     is_complete_statement,
 )
 
-from acceptance_checkers import (
-    collect_incomplete_descendants_from_frontmatter,
-    extract_children_from_frontmatter,
-    is_doc_type,
-    is_ana_type,
-    check_children_completed_from_frontmatter,
-    verify_acceptance_record,
-    check_error_pattern_conflicts,
-    check_5w1h_completeness,
-    check_execution_log_filled,
-    check_ana_has_spawned_tickets,
-    find_pending_sibling_tickets,
-    check_multi_view_status,
-    filter_error_patterns_by_ticket_scope,
-    check_custom_h2_sections,
-    check_self_check_visibility,
-    check_ana_spawn_consistency,
-    collect_reverse_lineage_ids,
-    check_spawn_requests,
-    check_phase4_review_evidence,
-    check_god_ticket_scale,
-    check_file_scope_diversity,
-    check_hook_protection_acceptance,
-    check_experiment_artifact_residual,
-)
-# / PC-091: ana_spawned_checker 退場
-# ANA complete 阻擋判斷統一收斂到 children_checker（PC-091 路線：
-# 本版範圍落地用 --parent <ANA-ID>；排入後續版本者用 --version <目標版本>
-# --source-ticket <ANA-ID>；spawned_tickets 由步驟 2.5.2 計入）。
-# 既有 ana_spawned_checker.py 已 deprecated，僅保留 check_ana_has_spawned_tickets
-# 作為「無後續 ticket」的 missing 警告（不阻擋）。
-from acceptance_checkers.ticket_parser import get_ticket_start_time
-from acceptance_checkers.coordination_todo_checker import check_unpaired_user_todos
+# 判定所需模組匯入失敗時不在此中止：先記下，由 main 只擋本守衛管的命令
+_CHECKERS_IMPORT_ERROR: Optional[Exception] = None
+try:
+    from acceptance_checkers import (
+        collect_incomplete_descendants_from_frontmatter,
+        extract_children_from_frontmatter,
+        is_doc_type,
+        is_ana_type,
+        check_children_completed_from_frontmatter,
+        verify_acceptance_record,
+        check_error_pattern_conflicts,
+        check_5w1h_completeness,
+        check_execution_log_filled,
+        check_ana_has_spawned_tickets,
+        find_pending_sibling_tickets,
+        rank_sibling_tickets,
+        check_multi_view_status,
+        filter_error_patterns_by_ticket_scope,
+        check_custom_h2_sections,
+        check_self_check_visibility,
+        check_spawn_requests,
+        check_phase4_review_evidence,
+        check_god_ticket_scale,
+        check_file_scope_diversity,
+    )
+    # / PC-091: ana_spawned_checker 退場
+    # ANA complete 阻擋判斷統一收斂到 children_checker（PC-091 路線：
+    # 本版範圍落地用 --parent <ANA-ID>；排入後續版本者用 --version <目標版本>
+    # --source-ticket <ANA-ID>；spawned_tickets 由步驟 2.5.2 計入）。
+    # 既有 ana_spawned_checker.py 已 deprecated，僅保留 check_ana_has_spawned_tickets
+    # 作為「無後續 ticket」的 missing 警告（不阻擋）。
+    from acceptance_checkers.ticket_parser import get_ticket_start_time
+    from acceptance_checkers.coordination_todo_checker import check_unpaired_user_todos
+    from acceptance_checkers.phase4_review_checker import check_reviewer_identity
+    from acceptance_checkers.completion_blockers import (
+        CLI_HANDOVER_NOTE,
+        cli_enforces_blockers,
+        collect_completion_blockers,
+    )
+except Exception as _exc:  # 含語法錯誤；main 寫 stderr 與日誌
+    _CHECKERS_IMPORT_ERROR = _exc
 
 
 # ============================================================================
@@ -149,13 +160,14 @@ class AcceptanceCheckResult(NamedTuple):
     has_empty_execution_log: bool = False
     multi_view_warning: Optional[str] = None
     # Phase 1：ANA spawned 非 terminal 警告專用欄位
-    # 獨立於 `message` 避免抑制 scene #9/#1 gate（`not check_result.message`）
+    # 獨立於 `message` 避免抑制場景 #9（`not check_result.message`）
     spawned_non_terminal_warning: Optional[str] = None
     # 非 Schema H2 章節清單（偵測 agent 自定義 H2 違規，warning 不阻擋）
     custom_h2_sections: List[str] = []
     # Layer 1 自檢可觀測性 warning（缺 `### 自檢結果` 時非 None，warning 不阻擋）
     self_check_warning: Optional[str] = None
-    # Phase 4 審查證據 warning（IMP 缺 Phase 4 證據時非 None，warning 不阻擋）
+    # Phase 4 審查證據訊息（IMP 缺 Phase 4 證據且無有效豁免行時非 None；
+    # 非 None 時最終結果 should_block=True、block_source="phase4_review"）
     phase4_review_warning: Optional[str] = None
     # 規模判準（C1 移植）違規清單，warning 不阻擋
     god_ticket_scale_violations: List[str] = []
@@ -176,6 +188,12 @@ class AcceptanceCheckResult(NamedTuple):
     # 預設值而非判定結果；清單據此把未執行的項目標為未評估，不以預設值
     # 渲染成 [x] 或「不適用」。
     evaluated: bool = True
+    # True 代表缺 Phase 4 證據但本次交給 CLI 判定，清單不得標為已記錄
+    phase4_deferred_to_cli: bool = False
+    # 同鏈結案交給 CLI 時的說明行；獨立於 `message`，避免抑制場景 #9 提醒
+    cli_handover_note: Optional[str] = None
+    # 審查者身份警告，只併列在清單第 9 項，不影響放行或阻擋
+    phase4_reviewer_warning: Optional[str] = None
 
 
 # 阻擋來源 -> WARNING 行原因文字（鍵即 AcceptanceCheckResult.block_source）
@@ -185,6 +203,7 @@ BLOCK_REASONS = {
     "unpaired_user_todos": "協調票帶未配對用戶待辦",
     "ana_spawn": "ANA Solution spawn 規劃未落地",
     "experiment_artifact": "實驗器材殘留未處置",
+    "phase4_review": "IMP 缺 Phase 4 審查證據且無有效豁免行",
 }
 
 
@@ -201,7 +220,7 @@ EXIT_SUCCESS = 0
 EXIT_ERROR = 1
 EXIT_BLOCK = 2
 
-TICKET_ID_PATTERN = r'\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*'
+TICKET_ID_PATTERN = SEARCH_WITH_SUFFIX_RE
 
 # Error-pattern 衝突提醒訊息模板
 ERROR_PATTERN_CONFLICT_WARNING = (
@@ -214,16 +233,16 @@ ERROR_PATTERN_CONFLICT_WARNING = (
 
 # 衝突清單顯示上限：完整清單已依相關度排序，超過上限只列前段並附總數，
 # 避免數百筆清單淹沒 additionalContext 中的其他警告
-ERROR_PATTERN_CONFLICT_DISPLAY_LIMIT = 10
+ERROR_PATTERN_CONFLICT_DISPLAY_LIMIT = 3
 
 # 自定義 H2 警告訊息模板
-# 對應 `.claude/rules/core/agent-definition-standard.md` v1.2.0「禁止自定義 H2」條款
+# 對應 `.claude/pm-rules/agent-definition-standard.md` v1.2.0「禁止自定義 H2」條款
 # 與 PC-110 根因 B 防護。
 CUSTOM_H2_WARNING = (
     "[WARNING] 偵測到非 Schema H2 章節\n"
     "本 Ticket body 含以下非 Schema H2 章節：\n"
     "{h2_list}\n"
-    "依 `.claude/rules/core/agent-definition-standard.md` v1.2.0「禁止自定義 H2」條款，\n"
+    "依 `.claude/pm-rules/agent-definition-standard.md` v1.2.0「禁止自定義 H2」條款，\n"
     "實作內容應寫入 Schema 章節（Problem Analysis / Solution / Test Results 等），\n"
     "如需子結構請使用 H3（`### 子標題`）組織。\n"
     "建議：complete 前搬移自定義 H2 內容到對應 Schema 章節並降為 H3。"
@@ -262,6 +281,8 @@ CHAINED_WRITE_INFO_NOTE = (
     "本次 Hook 讀檔時機早於同鏈操作實際執行，acceptance、execution log、"
     "Layer 1 自檢、Phase 4 審查證據（ANA 另含 multi_view_status）判定"
     "已略過以避免滯後誤報（清單項目標記為 [--]）；\n"
+    "其中 Phase 4 審查證據與 ANA multi_view_status 未標註，改由 `ticket track "
+    "complete` 執行期重讀票面後輸出警告（只警告，不阻擋）；\n"
     "請以 `ticket track complete` 實際執行後的結果為準，不需額外二次查證。"
 )
 
@@ -634,6 +655,35 @@ def _early_block_result(
     )
 
 
+# 步驟 1.5 向收集器要求的來源（依此順序併列訊息）
+_GATE_BLOCKER_SOURCES = (
+    "hook_protection",
+    "unpaired_user_todos",
+    "ana_spawn",
+    "phase4_review",
+    "experiment_artifact",
+)
+
+
+def _is_handed_to_cli(command: str, session_dir: Optional[str], logger) -> bool:
+    """同鏈先寫票面再 complete，且 CLI 所在 checkout 會自行檢查。
+
+    任一為假或判定失敗回 False（維持本閘門的判定）。
+    """
+    try:
+        return _has_write_before_complete(command or "") and cli_enforces_blockers(
+            command, session_dir
+        )
+    except Exception as exc:  # noqa: BLE001 — 判不出來照舊阻擋
+        logger.warning(f"同鏈交接判定失敗，照舊判定: {exc}", exc_info=True)
+        sys.stderr.write(f"[acceptance-gate] 同鏈交接判定失敗，照舊判定: {exc}\n")
+        return False
+
+
+# payload 的 cwd（main 設定）；None 時 cli_enforces_blockers 用 os.getcwd()
+_session_dir: Optional[str] = None
+
+
 def check_acceptance_status(
     ticket_id: str, project_dir: Path, logger, command: str = ""
 ) -> AcceptanceCheckResult:
@@ -683,22 +733,6 @@ def check_acceptance_status(
                 return _early_block_result(error_msg, "children", frontmatter)
             force_bypassed_children = bypassed
 
-        # 步驟 1.5：防護類 hook ticket 的必含項目（前三項命中 acceptance，
-        # 第四項「產生路徑盤點結果」命中 how.strategy 缺則 Solution 的盤點表
-        # 正本，需傳入 content 供 Solution fallback 讀取）
-        hook_protection_should_block, hook_protection_msg = check_hook_protection_acceptance(
-            frontmatter, logger, content
-        )
-        if hook_protection_should_block:
-            return _early_block_result(hook_protection_msg, "hook_protection", frontmatter)
-
-        # 步驟 1.6：協調票帶未配對用戶待辦（U1）不得 complete
-        todo_should_block, todo_msg = check_unpaired_user_todos(
-            content, frontmatter, ticket_id, logger
-        )
-        if todo_should_block:
-            return _early_block_result(todo_msg, "unpaired_user_todos", frontmatter)
-
         # 偵測 complete 是否與同鏈寫入操作串接
         # 偵測本身拋例外時視為未命中（fail-toward-warn：照常輸出警告，不讓整個
         # 檢查因偵測失敗而中止、連同其他警告一起消失）
@@ -713,6 +747,35 @@ def check_acceptance_status(
             logger.info(
                 f"Ticket {ticket_id}：偵測到 complete 與同鏈寫入操作串接，"
                 "略過 acceptance / execution log / Layer 1 自檢 滯後誤報判定"
+            )
+
+        # 步驟 1.5：結案阻擋檢查（防護類 hook 票必含項、協調票用戶待辦、spawn 一致性、
+        # Phase 4 證據、實驗器材），與 ticket CLI 同一收集器，一次列出全部未滿足項。
+        # phase4_decision 由它自己的 hook 阻擋，不重複列出。
+        spawn_warnings: List[str] = []
+        blockers = collect_completion_blockers(
+            ticket_id,
+            content,
+            frontmatter,
+            project_dir,
+            logger,
+            sources=_GATE_BLOCKER_SOURCES,
+            warnings=spawn_warnings,
+        )
+        cli_handover = _is_handed_to_cli(command, _session_dir, logger)
+        if cli_handover:
+            logger.info(
+                f"Ticket {ticket_id}：{CLI_HANDOVER_NOTE}，本次不阻擋的來源: "
+                f"{[source for source, _ in blockers]}"
+            )
+        elif any(source != "phase4_review" for source, _ in blockers):
+            # 同鏈寫入時 Phase 4 證據讀到的是寫入前內容，不併列
+            listed = [
+                (source, message) for source, message in blockers
+                if not (chained_write_detected and source == "phase4_review")
+            ]
+            return _early_block_result(
+                "\n\n".join(message for _, message in listed), listed[0][0], frontmatter
             )
 
         # 步驟 2：驗證驗收記錄
@@ -745,34 +808,19 @@ def check_acceptance_status(
         # spawned_tickets 本步驟不阻擋父 complete（一致性由步驟 2.5.2 判定）。
         spawned_non_terminal_warning: Optional[str] = None  # 保留欄位向後相容
 
-        # 步驟 2.5.2：ANA／DOC Solution spawn 規劃 vs 落地證據一致性檢查
-        # 解析 Solution spawn 規劃表格（落地確認區段不計入規劃數），與 spawned_tickets
-        # + children + 已判定 SR + 回指本票的票比對。N>0 且落地 < N → 阻擋；
-        # 豁免宣告逐項扣抵。反向血緣查詢失敗時不加嚴（見 checker 檔頭）。
-        if is_ana_type(frontmatter.get("type")) or (
-            str(frontmatter.get("type") or "").strip().upper() == "DOC"
-        ):
-            spawn_should_block, spawn_msg = check_ana_spawn_consistency(
-                content,
-                frontmatter,
-                logger,
-                reverse_lineage_lookup=lambda tid: collect_reverse_lineage_ids(
-                    project_dir, tid
-                ),
-            )
-            if spawn_should_block:
-                return _early_block_result(spawn_msg, "ana_spawn", frontmatter)
-            if spawn_msg:
-                if warning_msg:
-                    warning_msg = warning_msg + "\n\n" + spawn_msg
-                else:
-                    warning_msg = spawn_msg
+        # 步驟 2.5.2：ANA／DOC spawn 一致性。阻擋判定在步驟 1.5，此處只附反向血緣
+        # 查詢失敗時的降級警告。
+        for spawn_msg in spawn_warnings:
+            if warning_msg:
+                warning_msg = warning_msg + "\n\n" + spawn_msg
+            else:
+                warning_msg = spawn_msg
 
         # 步驟 2.6：ANA Ticket Solution 必須含 multi_view_status 標註
         # 非法值（值不在 reviewed/skipped/n_a 之列）與「未標註」（缺欄位／缺子欄位）
         # 同為警告，不阻擋：多視角審查的結論不影響收退（verification-framework
-        # 〈驗收三項固定檢查〉），標註格式也不構成退件；非法值的警告附
-        # `ticket track fix-multi-view-status` 修正途徑。
+        # 〈驗收三項固定檢查〉），標註格式也不構成退件；非法值的修正命令由
+        # multi_view_checker 的訊息列出，此處不重複附加。
         multi_view_warning: Optional[str] = None
         if is_ana_type(frontmatter.get("type")):
             mv_should_warn, mv_msg = check_multi_view_status(
@@ -780,11 +828,6 @@ def check_acceptance_status(
             )
             if mv_should_warn and mv_msg and "值非法" in mv_msg:
                 # 非法值不套同鏈略過：同鏈滯後只會讓「未標註」誤報，非法值是已寫入的內容
-                mv_msg = mv_msg + (
-                    "\n\n修正途徑：ticket track fix-multi-view-status "
-                    f"{ticket_id} --value <reviewed|skipped|n_a> "
-                    "--reason \"<修正理由，至少 10 字元>\""
-                )
                 logger.warning(f"Ticket {ticket_id}：multi_view_status 值非法，輸出警告（不阻擋）")
             elif mv_should_warn and mv_msg:
                 try:
@@ -889,6 +932,18 @@ def check_acceptance_status(
         # 比照步驟 6／8 抑制，checklist 改標 [--]（2026-11 同鏈誤報修正）
         if chained_write_detected:
             phase4_warning = None
+        phase4_deferred_to_cli = cli_handover and phase4_warning is not None
+        if cli_handover:
+            phase4_warning = None
+
+        # 步驟 9.5：審查者身份（只警告）。同鏈寫入時讀到的是寫入前內容，略過
+        reviewer_warning = None
+        if not (chained_write_detected or cli_handover):
+            try:
+                reviewer_warning = check_reviewer_identity(content, frontmatter, logger)
+            except Exception as exc:  # noqa: BLE001 — 警告類判定失敗不改放行或阻擋
+                logger.warning(f"審查者身份判定失敗，略過: {exc}", exc_info=True)
+                sys.stderr.write(f"[acceptance-gate] 審查者身份判定失敗，略過: {exc}\n")
 
         # 步驟 10：檢查規模判準
         god_ticket_scale_violations = check_god_ticket_scale(frontmatter, logger)
@@ -896,21 +951,17 @@ def check_acceptance_status(
         # 步驟 11：檢查職責邊界判準
         responsibility_scope_violations = check_file_scope_diversity(frontmatter, logger)
 
-        # 步驟 12：檢查實驗器材殘留（阻擋）
-        # 掃描工作區找出屬於本 ticket、依規範命名但尚未妥善處置的實驗器材，
-        # 不依賴票面登記本身是否完整（見 experiment_artifact_checker 模組
-        # docstring 的三情境判定與阻擋層級理由）。
-        exp_should_block, exp_msg = check_experiment_artifact_residual(
-            ticket_id, project_dir, logger
-        )
-        if exp_should_block:
-            return _early_block_result(exp_msg, "experiment_artifact", frontmatter)
-
         task_type = frontmatter.get("type", "")
         priority = frontmatter.get("priority", "")
 
+        # Phase 4 缺證據且無豁免行：阻擋（--force 只旁路 children，不旁路本項）。
+        # 不走 _early_block_result：其餘檢查已執行，沿用完整結果讓 checklist 與
+        # 各警告一併呈現，使用者一次看到全部待修項。
+        phase4_block = phase4_warning is not None
+
         return AcceptanceCheckResult(
-            should_block=False,
+            should_block=phase4_block,
+            block_source="phase4_review" if phase4_block else "",
             has_acceptance=has_acceptance,
             message=warning_msg,
             has_new_error_patterns=has_new_error_patterns,
@@ -931,6 +982,9 @@ def check_acceptance_status(
             responsibility_scope_violations=responsibility_scope_violations,
             force_bypassed_children=force_bypassed_children,
             force_bypass_command=command if force_bypassed_children else "",
+            phase4_deferred_to_cli=phase4_deferred_to_cli,
+            phase4_reviewer_warning=reviewer_warning,
+            cli_handover_note=CLI_HANDOVER_NOTE if cli_handover else None,
         )
 
     except Exception as e:
@@ -977,6 +1031,52 @@ def build_unevaluated_checklist(task_type: str, should_block: bool) -> List[str]
     return items
 
 
+def _build_handoff_reminder(
+    ticket_id: str,
+    siblings: List[str],
+    project_dir: Path,
+    logger,
+) -> Optional[str]:
+    """場景 #9 提醒文字；讀票或排序失敗時回 None（fail-open，不影響放行結果）。"""
+    try:
+        ranked = rank_sibling_tickets(ticket_id, siblings, project_dir, logger)
+    except Exception as exc:
+        logger.warning(f"選票排序失敗，略過場景 #9 提醒: {exc}", exc_info=True)
+        sys.stderr.write(f"[acceptance-gate] 選票排序失敗，略過場景 #9 提醒: {exc}\n")
+        return None
+
+    if not ranked:
+        return AskUserQuestionMessages.HANDOFF_ALL_BLOCKED_REMINDER.format(
+            sibling_count=len(siblings)
+        )
+    return AskUserQuestionMessages.HANDOFF_DIRECTION_REMINDER.format(
+        sibling_count=len(siblings),
+        sibling_list="\n".join(f"  - {sid}" for sid in ranked[:DISPLAY_LIMIT]),
+        next_ticket_id=ranked[0],
+    )
+
+
+def _deny_output(
+    build_reason: Callable[[], str], logger, additional_context: Optional[str] = None
+) -> Dict[str, Any]:
+    """擋下時的輸出：理由寫進 permissionDecisionReason（模型讀得到的管道）並附共用提醒。
+
+    理由組裝失敗時改用固定文字，判定不變。
+    """
+    reason = build_text_or_fallback(build_reason, BLOCK_REASON_FALLBACK, "acceptance-gate", logger)
+    output = create_pretooluse_output("deny", reason)
+    if additional_context:
+        output["hookSpecificOutput"]["additionalContext"] = additional_context
+    return output
+
+
+def _block_reason_text(ticket_id: str, check_result: AcceptanceCheckResult) -> str:
+    """結案被擋的理由：首行寫票號與來源，之後列出要補的項目。"""
+    parts = [f"[acceptance-gate] {ticket_id} 不能結案：{describe_block_reason(check_result)}"]
+    parts += [text for text in (check_result.message, check_result.phase4_review_warning) if text]
+    return "\n\n".join(parts)
+
+
 def generate_hook_output(
     ticket_id: str,
     check_result: AcceptanceCheckResult,
@@ -988,16 +1088,10 @@ def generate_hook_output(
 
     Args:
         is_subagent: 是否為 subagent 環境（is_subagent_environment 判定）。
-            為 True 時僅略過「PM 必須使用 AskUserQuestion」互動提醒（場景
-            #1/#2/#9/#17），should_block 語意與其他 warning（checklist、
+            為 True 時僅略過給 PM 的場景提醒（#9/#17），should_block 語意與其他 warning（checklist、
             error-pattern 衝突、H2、自檢、Phase 4、規模/職責判準等）不受
             影響，維持對 subagent 生效。
     """
-    output = {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
-    # 放行不帶 permissionDecision：allow 會略過平台的權限提示，等於代用戶核可
-    if check_result.should_block:
-        output["hookSpecificOutput"]["permissionDecision"] = "deny"
-
     context_parts = []
 
     # 統一清單輸出（PROP-009 面向 C）
@@ -1087,14 +1181,18 @@ def generate_hook_output(
     if ticket_type_upper_for_checklist == "IMP":
         if check_result.chained_write_detected:
             checklist_items.append("[--] 9. Phase 4 審查證據（同命令鏈偵測，略過本次判定）")
+        elif check_result.phase4_deferred_to_cli:
+            checklist_items.append("[--] 9. Phase 4 審查證據（由 CLI 判定）")
         elif check_result.phase4_review_warning:
             checklist_items.append(
-                "[WARNING] 9. Solution 缺 Phase 4 審查證據"
+                "[WARNING] 9. Solution 缺 Phase 4 審查證據（阻擋 complete；補審查或加豁免行）"
             )
         else:
             checklist_items.append("[x] 9. Phase 4 審查證據已記錄")
     else:
         checklist_items.append("[--] 9. Phase 4 審查(非 IMP，不適用)")
+    if check_result.phase4_reviewer_warning:
+        checklist_items[-1] += f"；[WARNING] {check_result.phase4_reviewer_warning}"
 
     # 項目 10: 規模判準（C1 移植，僅對 IMP/ADJ 顯示，ANA/DOC 豁免）
     if ticket_type_upper_for_checklist in ("ANA", "DOC"):
@@ -1125,6 +1223,8 @@ def generate_hook_output(
     if check_result.chained_write_detected:
         context_parts.append(CHAINED_WRITE_INFO_NOTE)
         logger.info("新增同命令鏈滯後讀檔提示")
+    if check_result.cli_handover_note:
+        context_parts.append(check_result.cli_handover_note)
 
     # complete --force 旁路 children：列出被旁路的未完成 children（已寫稽核日誌）
     if check_result.force_bypassed_children:
@@ -1137,8 +1237,8 @@ def generate_hook_output(
         )
         logger.info("新增 --force 旁路 children 提示")
 
-    # 優先級 1：錯誤或警告訊息
-    if check_result.message:
+    # 優先級 1：警告訊息（擋下時寫進 permissionDecisionReason，不重複列）
+    if check_result.message and not check_result.should_block:
         context_parts.append(check_result.message)
 
     # 優先級 1.5：[已退場 / PC-091] 原 ANA spawned 非 terminal 警告已移除
@@ -1148,8 +1248,7 @@ def generate_hook_output(
         context_parts.append(check_result.spawned_non_terminal_warning)
 
     # 優先級 2：error-pattern 場景 #17 提醒（與 warning_msg 並存觸發）
-    # subagent 環境略過：本提醒要求「PM 必須使用 AskUserQuestion」，對
-    # subagent 不適用（is_subagent_environment docstring 原始範圍）。
+    # subagent 環境略過：建票與否由 PM 判定。
     if check_result.has_new_error_patterns and not is_subagent:
         file_list_formatted = "\n".join(f"  - {f}" for f in (check_result.new_error_pattern_files or []))
         reminder_msg = AskUserQuestionMessages.ERROR_PATTERN_REMINDER.format(
@@ -1158,7 +1257,7 @@ def generate_hook_output(
         context_parts.append(reminder_msg)
         logger.info(f"新增場景 #17 (error-pattern) 提醒")
     elif check_result.has_new_error_patterns:
-        logger.info("subagent 環境略過場景 #17 (error-pattern) AskUserQuestion 提醒")
+        logger.info("subagent 環境略過場景 #17 (error-pattern) 提醒")
 
     # 優先級 2.5：error-pattern 衝突提醒（Step 2.7，WARNING 不阻擋）
     if check_result.error_pattern_conflicts:
@@ -1189,10 +1288,10 @@ def generate_hook_output(
         context_parts.append(check_result.self_check_warning)
         logger.info("新增 Layer 1 自檢可觀測性 warning")
 
-    # 優先級 2.8：Phase 4 審查證據 warning
-    if check_result.phase4_review_warning:
+    # 優先級 2.8：Phase 4 審查證據（擋下時寫進 permissionDecisionReason，不重複列）
+    if check_result.phase4_review_warning and not check_result.should_block:
         context_parts.append(check_result.phase4_review_warning)
-        logger.info("新增 Phase 4 審查證據 warning")
+        logger.info("新增 Phase 4 審查證據訊息")
 
     # 優先級 2.9：規模判準 warning
     if check_result.god_ticket_scale_violations:
@@ -1219,57 +1318,27 @@ def generate_hook_output(
         )
 
     # 優先級 3：Handoff 方向選擇 場景 #9（無訊息時，sibling >= 2）
-    # subagent 環境略過：本提醒要求「PM 必須使用 AskUserQuestion」，對
-    # subagent 不適用（is_subagent_environment docstring 原始範圍）。
+    # subagent 環境略過：選下一張票由 PM 判定。
     if (
         not check_result.message
         and len(check_result.pending_sibling_tickets) >= 2
         and not is_subagent
     ):
-        sibling_list_formatted = "\n".join(
-            f"  - {sibling_id}"
-            for sibling_id in check_result.pending_sibling_tickets
+        reminder_msg = _build_handoff_reminder(
+            ticket_id, check_result.pending_sibling_tickets, project_dir, logger
         )
-        reminder_msg = AskUserQuestionMessages.HANDOFF_DIRECTION_REMINDER.format(
-            sibling_count=len(check_result.pending_sibling_tickets),
-            sibling_list=sibling_list_formatted,
-            # 模板範例指令需要一個具體建議票號；本分支已保證
-            # len(pending_sibling_tickets) >= 2，取第一個作為建議的下一張票
-            next_ticket_id=check_result.pending_sibling_tickets[0],
+        if reminder_msg:
+            context_parts.append(reminder_msg)
+            logger.info(f"新增場景 #9 (Handoff 方向) 提醒，sibling 數量: {len(check_result.pending_sibling_tickets)}")
+
+    context = "\n\n".join(context_parts)
+    if check_result.should_block:
+        output = _deny_output(
+            lambda: _block_reason_text(ticket_id, check_result), logger, context
         )
-        context_parts.append(reminder_msg)
-        logger.info(f"新增場景 #9 (Handoff 方向) 提醒，sibling 數量: {len(check_result.pending_sibling_tickets)}")
-
-    # 優先級 4：complete 流程提醒（驗收方式，場景 #1）
-    # subagent 環境略過理由同上。
-    if (
-        not check_result.message
-        and len(check_result.pending_sibling_tickets) < 2
-        and not is_subagent
-    ):
-        ticket_type_upper = (check_result.task_type or "").upper()
-        priority_upper = (check_result.priority or "").upper()
-        is_auto_accept_type = ticket_type_upper in ("DOC", "ANA")
-        needs_manual_confirmation = priority_upper == "P0" and not is_auto_accept_type
-
-        if needs_manual_confirmation:
-            context_parts.append(AskUserQuestionMessages.COMPLETE_REMINDER)
-            logger.info(f"新增場景 #1 (complete 流程) 提醒（P0 Ticket，type={ticket_type_upper}）")
-        else:
-            logger.info(
-                f"跳過場景 #1（自動簡化驗收，priority={priority_upper}, type={ticket_type_upper}）"
-            )
-
-    # 優先級 5：complete 後下一步提醒（路由選擇，場景 #2）
-    # subagent 環境略過理由同上。
-    if not check_result.message and not is_subagent:
-        context_parts.append(AskUserQuestionMessages.COMPLETE_NEXT_STEP_REMINDER)
-        logger.info("新增場景 #2 (complete 後下一步) 提醒")
-    elif not check_result.message:
-        logger.info("subagent 環境略過場景 #1/#2/#9 AskUserQuestion 提醒")
-
-    if context_parts:
-        output["hookSpecificOutput"]["additionalContext"] = "\n\n".join(context_parts)
+    else:
+        # 放行不帶 permissionDecision：allow 會略過平台的權限提示，等於代用戶核可
+        output = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
 
     output["check_result"] = {
         "should_block": check_result.should_block,
@@ -1316,13 +1385,9 @@ def _route_by_command_scope(input_data: Optional[Dict[str, Any]], logger) -> Opt
         return EXIT_SUCCESS
     if scope == SCOPE_UNKNOWN:
         logger.warning("ticket 命令的目錄無法靜態解析，阻擋：%s", command[:200])
-        print(json.dumps({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": _UNKNOWN_DIR_MESSAGE,
-            }
-        }, ensure_ascii=False, indent=2))
+        print(json.dumps(
+            _deny_output(lambda: _UNKNOWN_DIR_MESSAGE, logger), ensure_ascii=False, indent=2
+        ))
         return EXIT_BLOCK
     if scope == SCOPE_MIXED:
         logger.info("ticket 命令同時作用在 session repo 與其他 repo，沿用修改前的判定：%s", command[:200])
@@ -1505,13 +1570,7 @@ def _handle_close_command(command: str, logger) -> int:
         return EXIT_SUCCESS
     ticket_id, message = blocked
     logger.warning(f"協調票 {ticket_id} close 被阻擋：未配對用戶待辦")
-    print(json.dumps({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "additionalContext": message,
-        }
-    }, ensure_ascii=False, indent=2))
+    print(json.dumps(_deny_output(lambda: message, logger), ensure_ascii=False, indent=2))
     return EXIT_BLOCK
 
 
@@ -1531,13 +1590,7 @@ def _check_wave_coordination(selectors, logger) -> List[str]:
         return []
     ticket_id, message = blocked
     logger.warning(f"協調票 {ticket_id} 經 batch-complete --wave 被阻擋：未配對用戶待辦")
-    print(json.dumps({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "additionalContext": message,
-        }
-    }, ensure_ascii=False, indent=2))
+    print(json.dumps(_deny_output(lambda: message, logger), ensure_ascii=False, indent=2))
     raise SystemExit(EXIT_BLOCK)
 
 
@@ -1565,7 +1618,11 @@ def expand_parent_coordination_ids(parent_ids: List[str], project_dir: Path, log
     parent 判定同 CLI：parent_id 或 parent 等於 P。讀檔失敗略過該票並寫日誌（fail-open）。
     """
     ids: List[str] = []
-    for ticket_file in sorted((project_dir / "docs" / "work-logs").glob("v*/tickets/*.md")):
+    # backlog 目錄的票也要展開（規則同 ticket skill 的 iter_ticket_dirs；hook 內複製，
+    # 待統一為單一實作，另案追蹤）
+    work_logs = project_dir / "docs" / "work-logs"
+    for ticket_file in sorted((*work_logs.glob("v*/tickets/*.md"),
+                               *work_logs.glob("backlog/tickets/*.md"))):
         try:
             fm = parse_ticket_frontmatter(ticket_file.read_text(encoding="utf-8"))
         except OSError as exc:
@@ -1595,13 +1652,50 @@ def _check_parent_coordination(command: str, logger) -> None:
         return
     ticket_id, message = blocked
     logger.warning(f"協調票 {ticket_id} 經 batch-complete --parent 被阻擋：未配對用戶待辦")
-    print(json.dumps({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "additionalContext": message,
-        }
-    }, ensure_ascii=False, indent=2))
+    print(json.dumps(_deny_output(lambda: message, logger), ensure_ascii=False, indent=2))
+    raise SystemExit(EXIT_BLOCK)
+
+
+# 新格式流水號不足 4 位：後面的位數由展開補上時，TICKET_ID_PATTERN 不命中。
+# 前邊界與 ticket_id_pattern 的 _TAG_CORE 相同。
+_TRUNCATED_TAG_ID = rf"(?:(?<![0-9A-Za-z_-])|(?<=#Ticket-)){_TAG}-\d{{0,3}}"
+
+# 票號 token 緊接展開符號（$、${、$(、反引號）：票號在命令字面不完整
+_EXPANDED_TICKET_ID_RE = re.compile(
+    rf"(?:{TICKET_ID_PATTERN.pattern}[.\-]?|{_TRUNCATED_TAG_ID})(?:\$|`)"
+)
+
+EXPANDED_TICKET_ID_BLOCK_MESSAGE = (
+    "[acceptance-gate] 阻擋：complete 命令的票號含 shell 展開（%s），"
+    "hook 只能掃描命令字面，無法得知實際 complete 哪張票。\n"
+    "若截成父票 ID 比對，會以父票專屬的 children 檢查誤判子票。\n"
+    "下一步：把命令改寫為字面票號（逐張一條，例如 "
+    "`ticket track complete <完整子票 ID>`），不在票號後接 $i、${i}、$(...) 或反引號。"
+)
+
+
+def _find_expanded_ticket_id(command: str) -> Optional[str]:
+    """complete 動詞之後，票號緊接展開符號的 token；沒有回傳 None。
+
+    單引號內不展開，先剝除；只掃動詞之後的片段，避免 create 的 --why 長文誤判。
+    """
+    raw = _RAW_COMPLETE_VERB_RE.search(re.sub(r"'[^']*'", "", command))
+    if not raw:
+        return None
+    match = _EXPANDED_TICKET_ID_RE.search(raw.group(1))
+    return match.group(0) if match else None
+
+
+def _block_on_expanded_ticket_id(command: str, logger) -> None:
+    """票號含展開符號時輸出 deny 並 SystemExit(EXIT_BLOCK)；否則不輸出。"""
+    token = _find_expanded_ticket_id(command)
+    if token is None:
+        return
+    logger.warning(f"complete 命令票號含 shell 展開 {token}，阻擋並要求改寫為字面票號")
+    print(json.dumps(
+        _deny_output(lambda: EXPANDED_TICKET_ID_BLOCK_MESSAGE % token, logger),
+        ensure_ascii=False, indent=2,
+    ))
     raise SystemExit(EXIT_BLOCK)
 
 
@@ -1620,6 +1714,7 @@ def _extract_ticket_ids_or_skip(tool_name: str, command: str, logger) -> List[st
     logger.info(f"識別到 ticket track complete 命令: {command}")
 
     _check_parent_coordination(command, logger)
+    _block_on_expanded_ticket_id(command, logger)
 
     ticket_ids = extract_ticket_ids_from_command(command, logger)
     if not ticket_ids:
@@ -1638,6 +1733,39 @@ def _extract_ticket_or_skip(tool_name: str, command: str, logger) -> Optional[st
     """單一 ID 相容介面：回傳第一個 Ticket ID。"""
     ticket_ids = _extract_ticket_ids_or_skip(tool_name, command, logger)
     return ticket_ids[0] if ticket_ids else None
+
+
+_IMPORT_FAILURE_MESSAGE = (
+    "[acceptance-gate] 判定模組無法匯入（{detail}），{result}\n"
+    "還原 .claude/hooks/acceptance_checkers/ 後重試：git checkout HEAD -- .claude/hooks/acceptance_checkers，或 /sync-pull。\n"
+)
+_IMPORT_FAILURE_BLOCKED = "無法檢查這次結案的驗收條件，先擋下。"
+_IMPORT_FAILURE_UNCHECKED = "這次命令沒有經過檢查，未擋下。"
+_RAW_CLOSE_VERB_RE = re.compile(r"\bticket\s+track\s+close\b")
+
+
+def _is_close_command(command: str) -> bool:
+    """是否含 ticket track close；無法解析時退回字面比對。"""
+    invocations = find_ticket_track_invocations(command, ("close",))
+    if invocations is None:
+        return bool(_RAW_CLOSE_VERB_RE.search(command))
+    return bool(invocations)
+
+
+def _on_import_failure(input_data: Optional[Dict[str, Any]], logger) -> int:
+    """判定模組無法匯入：complete 類與 close 回 2，其他命令回 1。"""
+    detail = "{}: {}".format(type(_CHECKERS_IMPORT_ERROR).__name__, _CHECKERS_IMPORT_ERROR)
+    logger.critical("判定模組無法匯入: %s", detail, exc_info=_CHECKERS_IMPORT_ERROR)
+    tool_input = (input_data or {}).get("tool_input") or {}
+    command = (tool_input.get("command", "") if isinstance(tool_input, dict) else "") or ""
+    is_conclude = is_complete_command(command) or _is_close_command(command)
+    if not is_conclude:
+        sys.stderr.write(_IMPORT_FAILURE_MESSAGE.format(detail=detail, result=_IMPORT_FAILURE_UNCHECKED))
+        return EXIT_ERROR
+    print(json.dumps(_deny_output(
+        lambda: _IMPORT_FAILURE_MESSAGE.format(detail=detail, result=_IMPORT_FAILURE_BLOCKED), logger,
+    ), ensure_ascii=False, indent=2))
+    return EXIT_BLOCK
 
 
 # ============================================================================
@@ -1659,6 +1787,9 @@ def main() -> int:
         scope_exit = _route_by_command_scope(input_data, logger)
         if scope_exit is not None:
             return scope_exit
+
+        if _CHECKERS_IMPORT_ERROR is not None:
+            return _on_import_failure(input_data, logger)
 
         # 降級 fast-path：
         # ANA 觀察 3d 觸發 1667 次僅 36 Action（2.2%）。
@@ -1689,7 +1820,7 @@ def main() -> int:
         effort = get_effort_level(input_data)
         logger.info("effort=%s，命令為 complete，執行完整 acceptance 驗證", effort)
 
-        # subagent 環境僅跳過「PM 必須使用 AskUserQuestion」互動提醒文字
+        # subagent 環境僅跳過給 PM 的場景提醒文字
         # （is_subagent_environment docstring 原始範圍），blocking checker
         # （children_completed / hook_protection_acceptance 等）不受影響、
         # 仍對 subagent 生效。修復前此處直接 return EXIT_SUCCESS，使整條
@@ -1708,6 +1839,8 @@ def main() -> int:
         if parsed is None:
             return EXIT_SUCCESS
         tool_name, command = parsed
+        global _session_dir
+        _session_dir = input_data.get("cwd") or None
 
         # 步驟 2: 識別命令並提取 Ticket ID
         ticket_ids = _extract_ticket_ids_or_skip(tool_name, command, logger)
@@ -1719,13 +1852,24 @@ def main() -> int:
         project_dir = get_shared_state_root(get_project_root())
         ticket_id = ticket_ids[0]
         result = None
+        bypass_by_ticket: List[Tuple[str, List[str]]] = []
         for candidate in ticket_ids:
             candidate_result = check_acceptance_status(candidate, project_dir, logger, command)
+            if candidate_result.force_bypassed_children:
+                bypass_by_ticket.append((candidate, candidate_result.force_bypassed_children))
             if result is None:
                 ticket_id, result = candidate, candidate_result
             if candidate_result.should_block:
                 ticket_id, result = candidate, candidate_result
                 break
+        # 皆放行且多張時，任一張的 --force 旁路清單併入輸出（不被首張遮蔽）
+        if not result.should_block and len(ticket_ids) > 1 and bypass_by_ticket:
+            result = result._replace(
+                force_bypassed_children=[
+                    f"[{tid}] {line}" for tid, lines in bypass_by_ticket for line in lines
+                ],
+                force_bypass_command=command,
+            )
         result = with_chained_block_note(result, command)
         logger.info(
             f"驗收結果: should_block={result.should_block}, "
@@ -1735,7 +1879,17 @@ def main() -> int:
         )
 
         # 步驟 4: 生成輸出並儲存日誌
-        output = generate_hook_output(ticket_id, result, project_dir, logger, is_subagent=is_subagent)
+        try:
+            output = generate_hook_output(
+                ticket_id, result, project_dir, logger, is_subagent=is_subagent
+            )
+        except Exception as exc:
+            if not result.should_block:
+                raise
+            # 判定已是擋下：清單等附加文字組裝失敗時只送理由，不落入外層的放行
+            logger.error(f"擋下輸出組裝失敗，只送理由: {exc}", exc_info=True)
+            sys.stderr.write(f"[acceptance-gate] 擋下輸出組裝失敗，只送理由: {exc}\n")
+            output = _deny_output(lambda: _block_reason_text(ticket_id, result), logger)
         try:
             print(json.dumps(output, ensure_ascii=False, indent=2))
         except Exception as exc:

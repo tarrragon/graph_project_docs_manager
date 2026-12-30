@@ -5,8 +5,11 @@ import { describe, expect, test } from 'claude-code/testing'
 import { ticketFile } from './fixtures'
 import {
   formatAge,
+  isTagPrefix,
+  isTagTicketId,
   parseFrontmatterStatus,
   parseFrontmatterTitle,
+  parseLocatedPaths,
   parseProjectConfig,
   parseWorktreePaths,
   resolveTicketFile,
@@ -33,6 +36,33 @@ describe('ticketFileCandidates', () => {
   test('不是票號時沒有候選', () => {
     expect(ticketFileCandidates('待定')).toEqual([])
     expect(ticketFileCandidates('W1-001')).toEqual([])
+  })
+
+  const own = ['docs/work-logs/v0/v0.4/v0.4.0/tickets/0.4.0-W1-900.md', 'docs/work-logs/v0.4.0/tickets/0.4.0-W1-900.md']
+
+  test('版號與協調票不同：票號版號的兩個候選在前，其後接協調票版本目錄的同名檔', () => {
+    expect(ticketFileCandidates('0.4.0-W1-900', '0.5.0-W1-349')).toEqual([
+      ...own,
+      'docs/work-logs/v0/v0.5/v0.5.0/tickets/0.4.0-W1-900.md',
+      'docs/work-logs/v0.5.0/tickets/0.4.0-W1-900.md',
+    ])
+  })
+
+  test('版號與協調票相同：只有原本兩個', () => {
+    expect(ticketFileCandidates('0.4.0-W1-900', '0.4.0-W1-001')).toEqual(own)
+  })
+
+  test('未給協調票：只有原本兩個', () => {
+    expect(ticketFileCandidates('0.4.0-W1-900')).toEqual(own)
+  })
+
+  test('協調票不是票號：只有原本兩個', () => {
+    expect(ticketFileCandidates('0.4.0-W1-900', '待定')).toEqual(own)
+  })
+
+  test('新格式票號不含版本：沒有候選，給協調票亦同', () => {
+    expect(ticketFileCandidates('K7M-0042')).toEqual([])
+    expect(ticketFileCandidates('K7M-0042', '0.5.0-W1-349')).toEqual([])
   })
 })
 
@@ -69,6 +99,36 @@ describe('ticketPrefixOf', () => {
     expect(ticketPrefixOf('349')).toBeNull()
     expect(ticketPrefixOf('0.5.0-W1-')).toBeNull()
   })
+
+  test('新格式票號得 `<標籤>-`，含子序號亦同', () => {
+    expect(ticketPrefixOf('K7M-0042')).toBe('K7M-')
+    expect(ticketPrefixOf('K7M-0042.1.2')).toBe('K7M-')
+  })
+
+  test('流水號不足四位、標籤不合規則或帶說明後綴時為 null', () => {
+    for (const id of ['K7M-042', 'RFC-2119', 'W10-0001', 'KW3-0042', 'I7M-0042', 'K7M-0042-note']) {
+      expect([id, ticketPrefixOf(id), isTagTicketId(id)]).toEqual([id, null, false])
+    }
+  })
+})
+
+describe('isTagPrefix', () => {
+  test('新格式前綴為 true；空字串與舊格式前綴為 false', () => {
+    expect(isTagPrefix('K7M-')).toBe(true)
+    expect(isTagPrefix('')).toBe(false)
+    expect(isTagPrefix('0.5.0-W1-')).toBe(false)
+  })
+})
+
+describe('parseLocatedPaths', () => {
+  test('只留有路徑的票號，null 略去', () => {
+    const located = parseLocatedPaths('{"paths": {"K7M-0042": "docs/a.md", "K7M-0043": null}}')
+    expect([...located]).toEqual([['K7M-0042', 'docs/a.md']])
+  })
+
+  test('JSON 無效時拋出', () => {
+    expect(() => parseLocatedPaths('not json')).toThrow()
+  })
 })
 
 describe('parseProjectConfig', () => {
@@ -77,11 +137,22 @@ describe('parseProjectConfig', () => {
       kind: 'ok',
       coordinationTicket: '0.6.0-W2-010',
       warnings: ['w1'],
+      isInPlannedVersion: false,
     })
     expect(parseProjectConfig('{ "kind": "ok", "ticket": "0.6.0-W2-010" }')).toEqual({
       kind: 'ok',
       coordinationTicket: '0.6.0-W2-010',
       warnings: [],
+      isInPlannedVersion: false,
+    })
+  })
+
+  test('CLI 回 ok 且 version_status 為 planned 時標記登記在 planned 版本', () => {
+    expect(parseProjectConfig('{ "kind": "ok", "ticket": "0.6.0-W2-010", "version_status": "planned" }')).toEqual({
+      kind: 'ok',
+      coordinationTicket: '0.6.0-W2-010',
+      warnings: [],
+      isInPlannedVersion: true,
     })
   })
 

@@ -2,7 +2,7 @@
 name: continuous-learning
 description: "Extracts reusable patterns from Claude Code sessions and captures knowledge with capture-time triage: framework-relevant learnings (still true after swapping project names/paths) go straight to the canonical framework layer (error-patterns/rules/methodologies/references), project-relevant learnings go to docs/CLAUDE.md, and session-only findings are not recorded. Claude Code's native memory is excluded as a destination — this framework's error-patterns layer replaces it for cross-project reuse. Use when session ends (Stop hook), when recording technical decisions, implementation insights, or lessons learned. Handles automatic pattern detection and structured knowledge capture with interconnected links, preventing cross-project principles from being trapped in single-project storage."
 metadata:
-  version: 4.2.1
+  version: 4.4.2
 ---
 
 # Continuous Learning
@@ -15,18 +15,21 @@ metadata:
 
 ### 1. Session Pattern Extraction（自動）
 
-透過 Stop hook 在 session 結束時自動執行：
+Stop hook 只記訊號、不輸出（Stop 的 `additionalContext` 會使模型多跑一回合），提示併在下一則 prompt 送出：
 
-1. **Session 評估**：檢查 session 訊息量是否足夠（預設 10+）
-2. **模式偵測**：識別可提取的可復用模式
-3. **Skill 產出**：將有用模式儲存到 `.claude/skills/learned/`
+1. **記錄**（Stop，`evaluate-session.py`）：session 訊息量足夠（預設 10+）時，讀上次之後新增的逐字稿，統計使用者訊息數與寫入類動作（Edit、Write、NotebookEdit、`git commit`、ticket 寫入命令），寫入 `.claude/hook-state/`
+2. **提示**（UserPromptSubmit，`.claude/hooks/deferred-stop-reminder-inject-hook.py`）：本 session 第一次只需有寫入類動作；之後需距上次提示 30 分鐘以上且其間有寫入類動作。同時併送未持久化的票號
+3. **落地**：有可萃取的經驗時依下節的三分流寫入；沒有就不必回覆
+
+最後一回合之後沒有下一則 prompt 時，該次提示不會送出。
 
 ### 2. Knowledge Capture（按需）
 
 將重要技術決策、實作方案和經驗教訓正規化為文件：
 
-1. **提取核心結論**：從工作過程中識別值得記錄的結論
+1. **提取核心結論**：從工作過程中識別值得記錄的結論；結論來自用戶糾正流程或判斷時，先依 `.claude/pm-rules/pm-quality-baseline.md` 規則 7〈糾正條款〉判定是否回報框架，「已有規則涵蓋」不是不回報的理由
 2. **捕獲時三分流**（記錄前必答；判別問句「另一個專案的 session 讀到這段，能用嗎」）：框架相關（能用）+ 錯誤學習類 + 根因已過 Two-Phase Reflection → **直接 `/error-pattern add`**（canonical 層，隨 sync 跨專案傳播），流程結束；框架相關 + 錯誤學習類 + 根因未熟 → 暫不記錄，續觀察同主題是否再現；框架相關 + 非錯誤學習類 → 依升級路徑表選 `rules/` `methodologies/` `references/` `pm-rules/` `agents/` `skills/` 之一；專案相關（不能用但本專案未來會用）→ `docs/` 或 `CLAUDE.md`；兩者皆非（僅本次 session 成立）→ 不記錄
+   - **讀者問句**：teaching-sync skill（若已安裝）的使用者另問「讀者照文章重做，學得到嗎」，正本與答是的處理見 `.claude/skills/teaching-sync/SKILL.md`〈`/teaching-sync submit`〉；走 `/error-pattern add` 者由其步驟 6c 問，不重複問。答案不改變上述分流
 3. **分類和結構化**：依目的地的既有格式規範撰寫（error-pattern 用 PC/IMP/ARCH 範本、規則用 rules/core 速查 stub 或 references 全文、方法論用 methodology 範本）
 4. **建立連結**：識別與既有知識的關聯，補上交叉引用
 

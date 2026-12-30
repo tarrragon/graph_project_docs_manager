@@ -1,7 +1,7 @@
 {
-  "version": "1.8.0",
+  "version": "1.10.0",
   "description": "Hook 排除清單 - 標記不需要在 settings.json 註冊的檔案",
-  "last_updated": "2026-11-09",
+  "last_updated": "2026-12-29",
   "exclude": [
     "eval_pyyaml.py",
     "dart-presence-detection-hook.py",
@@ -15,7 +15,24 @@
     "handoff_session_mgmt.py",
     "conftest.py",
     "testpaths_coverage_warning.py",
-    "ana-ticket-metadata-validation-hook.py"
+    "ana-ticket-metadata-validation-hook.py",
+    "file-type-permission-hook.py",
+    "framework-rule-edit-skill-trigger-hook.py",
+    "task-dispatch-readiness-check.py",
+    "5w1h-compliance-check-hook.py",
+    "canonical-schema-consistency-check-hook.py",
+    "sync-exclusion-channel-parity-check-hook.py",
+    "error-patterns-index-consistency-check-hook.py",
+    "skill-banned-term-scan-hook.py",
+    "agent-definition-standard-check-hook.py",
+    "file-size-guardian-hook.py",
+    "skill-body-size-check-hook.py",
+    "hook-health-monitor.py",
+    "session-start-sync-exclusion-check-hook.py",
+    "skill-residue-check-hook.py",
+    "named-agent-delivery-channel-hint-hook.py",
+    "dispatch-staging-phrase-guard-hook.py",
+    "tracking-schema-json-staleness-guard-hook.py"
   ],
   "exclude_patterns": [
     "*-backup.py"
@@ -34,6 +51,23 @@
     "dispatch-record-hook.py": "派發記錄職責已遷移至 active-dispatch-tracker-hook.py，檔案保留供回溯；不註冊為預期狀態，非缺漏",
     "git-ref-transaction-content-guard.py": "非 settings.json 直接註冊；由已註冊的 git-ref-transaction-guard-install-hook.py 安裝為原生 git reference-transaction hook shim（.git/hooks/reference-transaction）觸發，鏈路自洽非缺漏（2026-09-09 盤點）",
     "settings-json-syntax-precommit.py": "非 settings.json 直接註冊；由已註冊的 git-ref-transaction-guard-install-hook.py 安裝為原生 git pre-commit hook shim（.git/hooks/pre-commit）觸發，鏈路自洽非缺漏（2026-11-09）",
-    "handoff_session_mgmt.py": "非獨立 hook 進入點（無 __main__），為已註冊的 handoff-auto-resume-stop-hook.py 匯入的共用模組，因與該 hook 緊密耦合而置於 hooks/ 目錄（2026-09-09 盤點）"
+    "handoff_session_mgmt.py": "非獨立 hook 進入點（無 __main__），為已註冊的 handoff-auto-resume-stop-hook.py 匯入的共用模組，因與該 hook 緊密耦合而置於 hooks/ 目錄（2026-09-09 盤點）",
+    "file-type-permission-hook.py": "已撤註冊：只寫審計日誌、不做決定，編輯紀錄已在對話紀錄",
+    "framework-rule-edit-skill-trigger-hook.py": "已撤註冊：只寫 stderr，模型看不到；檔案由 commit-stage-guard-gate 載入，不可刪",
+    "task-dispatch-readiness-check.py": "已撤註冊：只擋缺 prompt，平台的必填欄位檢查與 agent-ticket-validation 已涵蓋",
+    "5w1h-compliance-check-hook.py": "已撤註冊：只掛 TodoWrite，該工具沒有呼叫",
+    "canonical-schema-consistency-check-hook.py": "已撤註冊：框架自檢改由 test_session_start_framework_self_checks.py 執行，可手動執行本檔",
+    "sync-exclusion-channel-parity-check-hook.py": "已撤註冊：框架自檢改由 test_sync_exclusion_channel_parity_check_hook.py 執行，可手動執行本檔",
+    "error-patterns-index-consistency-check-hook.py": "已撤註冊：框架自檢改由 test_session_start_framework_self_checks.py 執行，可手動執行本檔",
+    "skill-banned-term-scan-hook.py": "已撤註冊：框架自檢改由 test_session_start_framework_self_checks.py 執行，可手動執行本檔",
+    "agent-definition-standard-check-hook.py": "已撤註冊：框架自檢改由 test_session_start_framework_self_checks.py 執行，可手動執行本檔",
+    "file-size-guardian-hook.py": "已撤註冊：框架自檢改由 test_session_start_framework_self_checks.py 執行，可手動執行本檔",
+    "skill-body-size-check-hook.py": "已撤註冊：框架自檢改由 test_session_start_framework_self_checks.py 執行，可手動執行本檔",
+    "hook-health-monitor.py": "已撤註冊：由 hook-liveness-summary-hook.py 與 ticket track hook-health 取代",
+    "session-start-sync-exclusion-check-hook.py": "已撤註冊：框架自檢改由 test_session_start_framework_self_checks.py 執行，可手動執行本檔",
+    "skill-residue-check-hook.py": "已撤註冊：框架自檢改由 test_session_start_framework_self_checks.py 執行，可手動執行本檔",
+    "named-agent-delivery-channel-hint-hook.py": "已撤註冊：空殼，讀完輸入即以 0 結束；舊 settings.json 仍註冊時缺檔會擋下派發，不可刪",
+    "dispatch-staging-phrase-guard-hook.py": "已撤註冊：空殼，讀完輸入即以 0 結束；舊 settings.json 仍註冊時缺檔會擋下派發，不可刪",
+    "tracking-schema-json-staleness-guard-hook.py": "已撤註冊：空殼，讀完輸入即以 0 結束；舊 settings.json 仍註冊時缺檔會擋下 Bash 命令，不可刪；檢查改由 doc skill 的 test_schema_export.py 執行"
   }
 }

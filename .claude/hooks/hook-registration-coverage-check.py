@@ -19,6 +19,10 @@ are not reported here as missing (renamed 2026-09-09 from
 "hook-completeness-check.py" — the old name claimed a verdict the scan
 never measured).
 
+為何需要: 寫了但沒註冊的 hook 永遠不執行；註冊指向不存在的檔或重複註冊時，也沒有其他訊號。
+來源: 幽靈註冊與跨檔重複註冊的反向檢查來自 ARCH-TUNL-001、PC-148、tarrragon/claude#2；涵蓋率檢查不明，由行為反推
+對應規則: .claude/references/hook-system-operations.md〈Hook 註冊單一來源原則（settings.json 唯一，settings.local.json 禁註冊 hook）〉
+
 Runs on SessionStart to surface hook files that do not appear in
 settings.json and may need registration (or an exclude-list entry if the
 absence is intentional/covered elsewhere).
@@ -46,6 +50,7 @@ sys.path.insert(0, str(_CLAUDE_DIR))  # for `from lib import ...`
 sys.path.insert(0, str(_PROJECT_INIT_DIR))
 
 from lib import setup_hook_logging, run_hook_safely
+from lib.executable_bits import has_shebang
 from lib.hook_command_resolver import resolve_hook_script_path
 from lib.hook_registry import merge_dispatch_registry
 from lib.project_hook_registry import manifest_commands, script_identity
@@ -118,8 +123,7 @@ ADVICE_CONSTANTS = (
 
 
 # ---------------------------------------------------------------------------
-# rule8-exempt: relocation:自 hook-completeness-check.py 逐字位置搬移（2026-09-09 改名）
-# 反向檢查：已註冊但檔案不存在的幽靈註冊 + 跨檔重複註冊（W9-004 / framework issue #2）
+# 反向檢查：已註冊但檔案不存在的幽靈註冊 + 跨檔重複註冊（framework issue #2）
 # ---------------------------------------------------------------------------
 #
 # Why：正向檢查（檔存在但未註冊）抓不到「已註冊但 command 指向不存在的檔」。
@@ -270,8 +274,7 @@ def find_merge_declaration_violations(
     正向檢查（find_duplicate_registrations）只抓「同一檔案被註冊多次」，
     抓不到「合併版 hook 已涵蓋被合併版的功能，但被合併版仍各自獨立註冊」
     這種語意重複——兩者路徑不同，逐字比對不會命中，卻在同一事件下重複執行
-    # rule8-exempt: relocation:自 hook-completeness-check.py 逐字位置搬移（2026-09-09 改名）
-    相同業務邏輯（1.4.0-W2-029）。
+    相同業務邏輯。
 
     Returns:
         [(event_type, 合併版檔名, 被合併版檔名), ...]，僅含合併版與被合併版
@@ -461,6 +464,10 @@ def _detect_missing_exec_bit(hooks_dir, logger):
         if not py_file.is_file():
             continue
 
+        # 判準與 sync 共用：無 shebang 的模組檔不被直接執行，不要求 +x
+        if not has_shebang(py_file):
+            continue
+
         if os.access(py_file, os.X_OK):
             already_ok += 1
         else:
@@ -491,6 +498,21 @@ def _format_permission_report(ok_count: int, missing_files: List[str]) -> List[s
 MANIFEST_UNDETERMINED_NOTE = (
     "專案 hook 清冊無法判定，清冊內 hook 可能被列為未註冊"
 )
+
+
+def _is_entry_module(path: Path) -> bool:
+    """skill hooks 下的檔案是否為可執行入口（有 shebang 或含 `__main__`）。
+
+    套件內被匯入的輔助模組不需註冊，不列為未註冊。讀取失敗視為入口（照列），
+    避免讀不到的檔案從回報中消失。
+    """
+    if has_shebang(path):
+        return True
+    try:
+        return "__main__" in path.read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        sys.stderr.write(f"[HookCheck] 無法讀取 {path}，照列為未註冊: {error}\n")
+        return True
 
 
 def manifest_registered_hooks(
@@ -529,20 +551,23 @@ def main():
     # --- Permission check（偵測版，2026-08-22 降級：不再 chmod、不再 auto-commit）---
     missing_exec_bit_files, ok_count = _detect_missing_exec_bit(hooks_dir, logger)
 
+    # stdout 先收進 report，判定全部做完才決定印全文或只印一行
+    report: List[str] = []
+
     if missing_exec_bit_files:
         log_output = (
             f"[HookCheck] 偵測: {len(missing_exec_bit_files)} 個檔案缺可執行位"
             "（不自動修復，settings.json 皆以顯式解譯器呼叫，可執行位非執行前提）"
         )
-        print(log_output)
+        report.append(log_output)
         logger.info(log_output)
         for name in missing_exec_bit_files[:10]:
             detail = f"  缺可執行位: {name}"
-            print(detail)
+            report.append(detail)
             logger.info(detail)
         if len(missing_exec_bit_files) > 10:
             more = f"  ... 還有 {len(missing_exec_bit_files) - 10} 個"
-            print(more)
+            report.append(more)
             logger.info(more)
 
     # --- Registration check ---
@@ -551,8 +576,9 @@ def main():
     settings = load_json_file(settings_path, logger)
     if settings is None:
         log_output = "[HookCheck] Warning: settings.json not found, skipping check"
-        print(log_output)
+        report.append(log_output)
         logger.info(log_output)
+        print("\n".join(report))
         return 0
     merge_dispatch_registry(settings, project_root, logger)
 
@@ -563,8 +589,7 @@ def main():
     all_hooks = scan_hooks_directory(hooks_dir, exact_excludes, patterns)
     registered_hooks = extract_registered_hooks(settings)
 
-    # rule8-exempt: relocation:自 hook-completeness-check.py 逐字位置搬移（2026-09-09 改名）
-    # Scan skill hooks (.claude/skills/<skill>/hooks/，W10-091 雙層架構)
+    # Scan skill hooks (.claude/skills/<skill>/hooks/，頂層 + skill 私有雙層架構)
     skills_dir = project_root / '.claude' / 'skills'
     all_skill_hooks = scan_skill_hooks(skills_dir, exact_excludes, patterns)
     registered_skill_hooks = extract_registered_skill_hooks(settings)
@@ -578,9 +603,11 @@ def main():
 
     # Find unregistered hooks
     unregistered = all_hooks - registered_hooks - manifest_hooks
-    unregistered_skill_hooks = (
-        all_skill_hooks - registered_skill_hooks - manifest_skill_hooks
-    )
+    unregistered_skill_hooks = {
+        hook
+        for hook in all_skill_hooks - registered_skill_hooks - manifest_skill_hooks
+        if _is_entry_module(skills_dir / hook)
+    }
     count_excluded = sum(
         1 for f in hooks_dir.glob('*.py')
         if should_exclude_file(f.name, exact_excludes, patterns)
@@ -589,41 +616,41 @@ def main():
     # Report results
     log_output = "\n[HookCheck] Hook settings.json 註冊涵蓋率檢查結果"
 
-    print(log_output)
+    report.append(log_output)
 
     logger.info(log_output)
     log_output = "=" * 60
-    print(log_output)
+    report.append(log_output)
     logger.info(log_output)
     log_output = f"已出現在 settings.json: {len(registered_hooks)} 個"
-    print(log_output)
+    report.append(log_output)
     logger.info(log_output)
     log_output = (
         f"經專案 hook 清冊註冊: "
         f"{len((all_hooks & manifest_hooks) - registered_hooks)} 個"
         f"（Skill Hooks {len((all_skill_hooks & manifest_skill_hooks) - registered_skill_hooks)} 個）"
     )
-    print(log_output)
+    report.append(log_output)
     logger.info(log_output)
     if manifest_sets is None:
         log_output = f"[WARNING] {MANIFEST_UNDETERMINED_NOTE}"
-        print(log_output)
+        report.append(log_output)
         logger.warning(log_output)
     log_output = f"未出現在 settings.json 且不在清冊: {len(unregistered)} 個"
-    print(log_output)
+    report.append(log_output)
     logger.info(log_output)
     log_output = f"排除（見 hook-exclude-list.json，含經其他管道註冊者）: {count_excluded} 個"
-    print(log_output)
+    report.append(log_output)
     logger.info(log_output)
     log_output = (
         f"Skill Hooks (.claude/skills/*/hooks/): 共 {len(all_skill_hooks)} 個"
         f"，已出現在 settings.json {len(registered_skill_hooks)} 個"
         f"，未出現在 settings.json {len(unregistered_skill_hooks)} 個"
     )
-    print(log_output)
+    report.append(log_output)
     logger.info(log_output)
     for log_output in _format_permission_report(ok_count, missing_exec_bit_files):
-        print(log_output)
+        report.append(log_output)
         logger.info(log_output)
 
     if unregistered:
@@ -632,32 +659,32 @@ def main():
             "hook-exclude-list.json 已知替代註冊管道；最多顯示 15 個）:"
         )
 
-        print(log_output)
+        report.append(log_output)
 
         logger.info(log_output)
         for hook in sorted(unregistered)[:15]:
             log_output = f"  - {hook}"
 
-            print(log_output)
+            report.append(log_output)
 
             logger.info(log_output)
 
         if len(unregistered) > 15:
             log_output = f"  ... 還有 {len(unregistered) - 15} 個"
 
-            print(log_output)
+            report.append(log_output)
 
             logger.info(log_output)
 
         log_output = ADVICE_UNREGISTERED_HOOKS
 
-        print(log_output)
+        report.append(log_output)
 
         logger.info(log_output)
     else:
         log_output = "\n所有掃描到的 Hook 檔案都已出現在 settings.json 中"
 
-        print(log_output)
+        report.append(log_output)
 
         logger.info(log_output)
 
@@ -666,22 +693,21 @@ def main():
             "\n未出現在 settings.json 的 Skill Hook（不代表未被執行，"
             "同上；最多顯示 15 個）:"
         )
-        print(log_output)
+        report.append(log_output)
         logger.info(log_output)
         for hook in sorted(unregistered_skill_hooks)[:15]:
             log_output = f"  - [skill] {hook}"
-            print(log_output)
+            report.append(log_output)
             logger.info(log_output)
         if len(unregistered_skill_hooks) > 15:
             log_output = f"  ... 還有 {len(unregistered_skill_hooks) - 15} 個"
-            print(log_output)
+            report.append(log_output)
             logger.info(log_output)
         log_output = ADVICE_UNREGISTERED_SKILL_HOOKS
-        print(log_output)
+        report.append(log_output)
         logger.info(log_output)
 
-    # rule8-exempt: relocation:自 hook-completeness-check.py 逐字位置搬移（2026-09-09 改名）
-    # --- 反向檢查：幽靈註冊 + 跨檔重複（W9-004 / framework issue #2）---
+    # --- 反向檢查：幽靈註冊 + 跨檔重複（framework issue #2）---
     settings_local_path = project_root / '.claude' / 'settings.local.json'
     settings_local = load_json_file(settings_local_path, logger)
     settings_sources = [
@@ -693,28 +719,28 @@ def main():
 
     if phantoms:
         header = "\n[WARNING] 幽靈註冊（已註冊但 command 檔不存在，會致 runtime 崩潰）:"
-        print(header)
+        report.append(header)
         logger.warning(header)
         sys.stderr.write(header + "\n")
         for label, event_type, path in phantoms:
             line = f"  - [{label}] {event_type}: {path}"
-            print(line)
+            report.append(line)
             logger.warning(line)
             sys.stderr.write(line + "\n")
         advice = ADVICE_PHANTOM
-        print(advice)
+        report.append(advice)
         logger.warning(advice)
 
     if duplicates:
         header = "\n[WARNING] 重複註冊（同一 hook 同事件註冊多次，會重複執行）:"
-        print(header)
+        report.append(header)
         logger.warning(header)
         for event_type, path, labels in duplicates:
             line = f"  - {event_type}: {path}（來源: {', '.join(labels)}）"
-            print(line)
+            report.append(line)
             logger.warning(line)
         advice = ADVICE_DUPLICATE
-        print(advice)
+        report.append(advice)
         logger.warning(advice)
 
     merge_violations = find_merge_declaration_violations(
@@ -725,16 +751,16 @@ def main():
             "\n[WARNING] 合併版與被合併版並存（docstring 宣告已合併，"
             "但被合併版仍獨立註冊於同一事件，會重複執行）:"
         )
-        print(header)
+        report.append(header)
         logger.warning(header)
         sys.stderr.write(header + "\n")
         for event_type, merger_name, merged_name in merge_violations:
             line = f"  - {event_type}: {merger_name} 已宣告合併 {merged_name}，但兩者皆註冊"
-            print(line)
+            report.append(line)
             logger.warning(line)
             sys.stderr.write(line + "\n")
         advice = ADVICE_MERGE_VIOLATION
-        print(advice)
+        report.append(advice)
         logger.warning(advice)
 
     # latent ghost 預防：settings.local.json 不該註冊 hook（單一註冊來源原則）
@@ -744,18 +770,17 @@ def main():
             "\n[WARNING] settings.local.json 內含不在專案 hook 清冊的 hook 註冊"
             "（框架 hook 的第二份註冊在 relocate 後會變幽靈；專案 hook 不進清冊則換機器後不存在）:"
         )
-        print(header)
+        report.append(header)
         logger.warning(header)
         for event_type, command in local_hook_regs:
             line = f"  - {event_type}: {command}"
-            print(line)
+            report.append(line)
             logger.warning(line)
         advice = ADVICE_LOCAL_REGISTRATION
-        print(advice)
+        report.append(advice)
         logger.warning(advice)
 
-    # rule8-exempt: relocation:自 hook-completeness-check.py 逐字位置搬移（2026-09-09 改名）
-    # --- opt-in prune（1.4.0-W2-013.4）：--fix 移除 settings.local.json 幽靈 hook ---
+    # --- opt-in prune：--fix 移除 settings.local.json 幽靈 hook ---
     # 偵測層（上方 WARNING）一律執行；移除動作僅在明示 --fix 時觸發（opt-in，不誤動）。
     if "--fix" in sys.argv:
         pruned = prune_phantom_local_registrations(
@@ -766,22 +791,42 @@ def main():
                 f"\n[HookCheck --fix] 已從 settings.local.json 移除 "
                 f"{len(pruned)} 個幽靈 hook 註冊（command 指向不存在檔）:"
             )
-            print(header)
+            report.append(header)
             logger.info(header)
             for event_type, path in pruned:
                 line = f"  - [{event_type}] {path}"
-                print(line)
+                report.append(line)
                 logger.info(line)
         else:
             msg = "\n[HookCheck --fix] settings.local.json 無幽靈 hook 註冊，無需修正"
-            print(msg)
+            report.append(msg)
             logger.info(msg)
 
     log_output = "=" * 60
 
-    print(log_output)
+    report.append(log_output)
 
     logger.info(log_output)
+
+    has_findings = any((
+        missing_exec_bit_files,
+        manifest_sets is None,
+        unregistered,
+        unregistered_skill_hooks,
+        phantoms,
+        duplicates,
+        merge_violations,
+        local_hook_regs,
+    ))
+    if has_findings or "--fix" in sys.argv:
+        print("\n".join(report))
+    else:
+        summary = (
+            f"[HookCheck] 註冊檢查正常：{len(registered_hooks)} 個已註冊、"
+            f"{count_excluded} 個排除"
+        )
+        print(summary)
+        logger.info(summary)
 
     # Exit 0 to not block session start (warning only)
     return 0

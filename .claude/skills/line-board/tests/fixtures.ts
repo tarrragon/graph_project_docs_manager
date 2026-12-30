@@ -111,6 +111,57 @@ const QUEUE_LINE_CASES_RAW = String.raw`{
           "ended": null
         }
       ]
+    },
+    {
+      "name": "四位數短號：完整讀出，不截成三位加註記",
+      "category": "positive_control",
+      "prefix": "0.5.0-W1-",
+      "text": "## Solution\n**L5 現行佇列**（s-a）：1043（待合併）→ 1044.2 ∥ K7M-0042\n",
+      "expect": [
+        {
+          "lane": 5,
+          "session": "s-a",
+          "tickets": [
+            { "serial": "1043", "id": "0.5.0-W1-1043", "note": "（待合併）" },
+            { "serial": "1044.2", "id": "0.5.0-W1-1044.2", "note": "" },
+            { "serial": "K7M-0042", "id": "K7M-0042", "note": "" }
+          ],
+          "ended": null
+        }
+      ]
+    },
+    {
+      "name": "新格式協調票：四位短號補標籤，他標籤與舊格式寫完整票號",
+      "category": "normal",
+      "prefix": "K7M-",
+      "text": "## Solution\n**L5 現行佇列**（s-a）：0042 → 0043.1.2待命 ∥ P2X-0007 → 0.5.0-W1-1043\n",
+      "expect": [
+        {
+          "lane": 5,
+          "session": "s-a",
+          "tickets": [
+            { "serial": "0042", "id": "K7M-0042", "note": "" },
+            { "serial": "0043.1.2", "id": "K7M-0043.1.2", "note": "待命" },
+            { "serial": "P2X-0007", "id": "P2X-0007", "note": "" },
+            { "serial": "0.5.0-W1-1043", "id": "0.5.0-W1-1043", "note": "" }
+          ],
+          "ended": null
+        }
+      ]
+    },
+    {
+      "name": "正向對照：新格式協調票下的三位數與 W 寫法、日期、同形編號都不是票號",
+      "category": "positive_control",
+      "prefix": "K7M-",
+      "text": "## Solution\n**L5 現行佇列**（s-a）：100 → W1-100 → 2026-12-29 → RFC-2119 → W10-0001 → K7M-042\n",
+      "expect": [{ "lane": 5, "session": "s-a", "tickets": [], "ended": null }]
+    },
+    {
+      "name": "正向對照：舊格式協調票下的日期不是票號",
+      "category": "positive_control",
+      "prefix": "0.5.0-W1-",
+      "text": "## Solution\n**L5 現行佇列**（s-a）：2026-12-29 開工\n",
+      "expect": [{ "lane": 5, "session": "s-a", "tickets": [], "ended": null }]
     }
   ]
 }

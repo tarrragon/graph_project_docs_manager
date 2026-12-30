@@ -59,7 +59,7 @@
 | 禁止散落輸出 | 禁止直接使用 `debugPrint`、`print`、`console.log` 等原生方法 |
 | 分級輸出 | 依嚴重程度使用 error / warning / info / debug 級別 |
 
-> 本專案使用 `AppLogger`，詳見 CLAUDE.md 6.4 節。
+> 工具名稱與標籤寫法由各專案的 CLAUDE.md 指定；本檔範本中的 `AppLogger` 是示意名稱。
 
 ---
 
@@ -137,7 +137,7 @@ CC v2.1.157 起，OpenTelemetry 的 `tool_decision` 事件可包含 `tool_parame
 
 > **來源**：某次掃描頁功能三輪實機盲飛教訓——掃描頁接線後無日誌，權限修復後無日誌，第三輪才補日誌開始有診斷資訊。共同根因：mock 測試環境不走真實平台 API，日誌缺失在測試階段不會被發現。
 >
-> **速查版**：`.claude/rules/core/observability-rules.md` 規則 5。
+> **禁令與路由**：`.claude/rules/core/observability-rules.md` 規則 5；日誌點與級別以本節為準。
 
 ### 6.1 核心原則
 
@@ -249,7 +249,7 @@ catch (e) {
 ## 相關規則
 
 - .claude/rules/core/quality-baseline.md - 規則 4：Hook 失敗必須可見（異常雙通道）
-- .claude/references/quality-go.md - Go 後端可觀測性要求
+- `code-quality` skill 的 Go 語言包 - Go 後端可觀測性要求
 - .claude/references/quality-dart.md - Flutter 前端可觀測性要求
 - .claude/references/hook-system-reference.md「撰寫紀律：掃描 / 路徑 / 執行事實」紀律三 - 需要「是否執行過/執行了幾次」等執行事實時讀日誌內容或專用狀態檔，禁止以檔案數/存在性/mtime 等檔案系統狀態回推；與本文件規則 1（生命週期階段日誌）互補——規則 1 定義該寫什麼日誌，紀律三定義該讀日誌而非猜檔案系統狀態
 

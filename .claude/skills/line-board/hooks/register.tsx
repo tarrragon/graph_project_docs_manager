@@ -6,14 +6,15 @@
 // 畫面資料與群組的手動展開狀態放 $.state（hot reload 不遺失）；讀檔與命令一律經 $，解析經 parse.ts 匯出（實作分在各 domain 模組）。
 // 本檔負責 hook 註冊、定時刷新的協調與 snapshot 組裝；各項的讀取在 readers.ts，Pane 組裝在 boardPane.tsx，各區塊的繪製在 *View.tsx。
 // 另以 session.measure 把本 session 的 context 用量寫到主 checkout 的用量檔（usageWriter.ts，記錄內容見 contextUsage.ts），
-// 不論專案設定是否成立；恢復開工通知的流程在 resumeFlow.ts。
+// 不論專案設定是否成立；恢復開工通知的流程在 resumeFlow.ts，主控狀態提示的流程在 masterNoticeFlow.ts。
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { BoardSnapshot, UnsetProjectConfig } from '../types'
+import type { BoardSnapshot, ReadyBoard, UnsetProjectConfig } from '../types'
 import { renderBoardPane } from './boardPane'
-import { lineStatusText } from './lineStatus'
+import { lineStatusText, recordTodoSeen, reportFromReads } from './lineStatus'
+import { isMasterSession, logAttached, refreshMasterNotice, returnNotice, takeNotice } from './masterNoticeFlow'
 import { dispatchTicketIds, formatTime, isContextChanged, laneTicketIds, messageOf, ticketPrefixOf } from './parse'
 import {
   findCheckouts,
@@ -22,7 +23,8 @@ import {
   readMergeLog,
   readProjectConfig,
   readSessions,
-  readTicketStatus,
+  readSourceLog,
+  readTicketStatuses,
 } from './readers'
 import { applyResumeEvent, currentResumePhase, notifyResumed } from './resumeFlow'
 import { readContextUsages, sweepOrphanUsageFiles } from './usageReaders'
@@ -35,7 +37,7 @@ const LINE_STATUS_TOOL = 'line_status'
 const LINE_STATUS_TOOL_FULL = `mcp__line-board__${LINE_STATUS_TOOL}`
 /** 工具說明（模型讀的）：用途、何時呼叫、輸出內容。 */
 const LINE_STATUS_DESCRIPTION =
-  '多 session 協調：回報協調票上每條線的接續狀態（已收線、/clear 後繼續、/compact 後繼續、新 session 接手、無人持有、來源不明）與判讀依據，並列出過期項（收線寫法不合規、名稱不在存活 session 中但仍有佇列、佇列的票全部 completed 但還沒收線、佇列只有文字沒有任何票號且不是收線記號）。主控在 /clear 或 /compact 後自我接續、每輪佇列更新前呼叫。唯讀，不需參數。'
+  '多 session 協調：回報協調票上每條線的接續狀態（已收線、/clear 後繼續、/compact 後繼續、新 session 接手、無人持有、來源不明）與判讀依據，並列出過期項（收線寫法不合規、名稱不在存活 session 中但仍有佇列、佇列的票全部 completed 但還沒收線、佇列只有文字沒有任何票號且不是收線記號、閒置無進度、開線待辦缺命令、待 clear 或待 compact 的線停下而沒有用戶待辦、要求 compact 的待辦其實已完成）。主控在 /clear 或 /compact 後自我接續、每輪佇列更新前呼叫。唯讀，不需參數。'
 /** 更新間隔：30 秒。 */
 const REFRESH_MS = 30_000
 
@@ -96,7 +98,14 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     const resumed = applyResumeEvent({ kind: 'submit', command: e.command?.name, at: await $.clock.now() })
     if (resumed !== null) void notifyResumed($, resumed)
-    return next(e)
+    if (!isTimerStarted) void openIfMaster($)
+    // slash command 不附加：內建命令不送模型，附了等於遺失
+    const notice = e.command === undefined ? await takeNotice($) : null
+    if (notice === null) return next(e)
+    const result = await next({ ...e, context: [...(e.context ?? []), notice.text] })
+    if (result.drop !== undefined) await returnNotice($, notice, result.drop)
+    else await logAttached($, notice)
+    return result
   })
 
   // 讀取失敗時回傳說明文字（不 deny）：模型要讀得到「為何判不出」，否則與工具壞掉同形
@@ -128,6 +137,34 @@ function startTimer($: EngineInterface): void {
   if (isTimerStarted) return
   isTimerStarted = true
   $.clock.every(REFRESH_MS, () => refresh($))
+}
+
+/** 啟動時沒有協調票、之後才建立：主控收到訊息時重新判定，成立即啟動定時讀取。 */
+async function openIfMaster($: EngineInterface): Promise<void> {
+  try {
+    if (await isMasterSession($)) await openIfConfigured($)
+  } catch (error) {
+    $.ui.log(`line-board: 主控重新判定失敗：${messageOf(error)}`, { to: 'debug' })
+  }
+}
+
+/** 以本輪看板資料更新主控狀態提示；只有主控才另讀來源紀錄組判讀結果。 */
+async function refreshNotice($: EngineInterface, board: ReadyBoard, checkoutPaths: string[]): Promise<void> {
+  const { lanes, sessions, tickets, usages, mainPath, readAtMs } = board
+  const todoSeenAt = lanes.kind === 'ok' ? await recordTodoSeen($, lanes.todos, readAtMs) : {}
+  const ownId = await $.session.id()
+  const own = sessions.kind === 'ok' ? (sessions.sessions.find(session => session.sessionId === ownId) ?? null) : null
+  await refreshMasterNotice($, {
+    mainPath,
+    own,
+    nowMs: readAtMs,
+    report: async () => {
+      if (lanes.kind !== 'ok' || sessions.kind !== 'ok') return null
+      const log = (await readSourceLog($, checkoutPaths)).entries
+      const prefix = board.ticketPrefix
+      return reportFromReads({ lanes, sessions: sessions.sessions, log, tickets, prefix, usages, failures: {}, nowMs: readAtMs, todoSeenAt })
+    },
+  })
 }
 
 /**
@@ -192,7 +229,7 @@ async function refresh($: EngineInterface): Promise<void> {
     const laneIds = lanes.kind === 'ok' ? laneTicketIds(lanes.lanes) : []
     const dispatchIds = dispatches.kind === 'ok' ? dispatchTicketIds(dispatches.records) : []
     const ids = [...laneIds, ...dispatchIds.filter(id => !laneIds.includes(id))]
-    const tickets = await Promise.all(ids.map(id => readTicketStatus($, mainPath, id)))
+    const tickets = await readTicketStatuses($, mainPath, ids, config.coordinationTicket)
     const sessions = await readSessions($, checkoutPaths)
     const usages = await readContextUsages($, mainPath, sessions)
     if (sessions.kind === 'ok' && readAtMs - lastOrphanSweepAt >= ORPHAN_SWEEP_MS) {
@@ -201,7 +238,7 @@ async function refresh($: EngineInterface): Promise<void> {
       void sweepOrphanUsageFiles($, mainPath, liveIds, readAtMs)
     }
     const mergeLog = await readMergeLog($, mainPath)
-    const next: BoardSnapshot = {
+    const next: ReadyBoard = {
       kind: 'ready',
       updatedAt: formatTime(new Date(readAtMs)),
       readAtMs,
@@ -217,6 +254,7 @@ async function refresh($: EngineInterface): Promise<void> {
       dispatches,
     }
     await update($, snapshot, () => next)
+    await refreshNotice($, next, checkoutPaths)
   } catch (error) {
     $.ui.log(`line-board refresh 失敗：${messageOf(error)}`, { to: 'debug' })
   } finally {

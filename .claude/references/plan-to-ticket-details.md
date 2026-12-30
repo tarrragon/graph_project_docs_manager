@@ -21,7 +21,7 @@
 - [ ] 並行分組安全（檔案無重疊、依賴無循環）
 - [ ] TDD 階段映射正確
 - [ ] 驗收條件符合 4V 原則
-- [ ] Ticket ID 格式正確（版本-W{n}-{序號}）
+- [ ] Ticket ID 由 CLI 配發（格式見 ticket-id-conventions.md）
 - [ ] 所有必填欄位已填充
 ```
 
@@ -169,5 +169,5 @@ flowchart TD
 
 ---
 
-**Last Updated**: 2026-02-06
-**Version**: 1.0.0
+**Last Updated**: 2026-12-30
+**Version**: 1.0.1

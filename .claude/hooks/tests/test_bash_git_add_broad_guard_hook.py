@@ -20,11 +20,12 @@ Test: bash-git-add-broad-guard-hook（PC-092 執行期防線，add 側對稱補�
    - worktree 隔離豁免
    - 非 Bash 工具 / 非 git add 命令不受影響
    - heredoc 內文提及廣域 add 字面不誤判
-5. DENY 訊息：命令優先於理由、待篩選骨架命令不宣稱可直接複製、僅兩條路徑
+5. DENY 訊息：命令優先於理由、待篩選骨架命令不宣稱可直接複製、僅三條路徑
 """
 
 import io
 import json
+import shlex
 import sys
 import importlib.util
 from pathlib import Path
@@ -297,7 +298,7 @@ class TestDenyWhenUncommittedExists:
             uncommitted=[_fs("M ", "docs/work-logs/foo.md"), _fs("??", "src/bar.py")],
         )
         err = capsys.readouterr().err
-        assert "git add docs/work-logs/foo.md src/bar.py" in err
+        assert " add docs/work-logs/foo.md src/bar.py" in err
 
     def test_deny_message_does_not_claim_copyable(self, monkeypatch, capsys):
         """骨架命令不得宣稱「可直接複製」——讀者字面執行會 stage 到他人
@@ -330,12 +331,12 @@ class TestDenyWhenUncommittedExists:
             uncommitted=[_fs("R ", "old.py -> new.py")],
         )
         err = capsys.readouterr().err
-        assert "git add new.py" in err
+        assert " add new.py" in err
 
     def test_deny_message_only_two_exits_no_third(self, monkeypatch, capsys):
         _run_hook(monkeypatch, "git add .", uncommitted=[_fs("M ", "a.py")])
         err = capsys.readouterr().err
-        assert "沒有第三條" in err
+        assert "沒有第四條" in err
         assert "worktree" in err.lower() or "worktree 隔離" in err
 
     def test_deny_message_cites_four_incident_evidence(self, monkeypatch, capsys):
@@ -537,10 +538,13 @@ class TestTargetRepoResolution:
         assert self._run(monkeypatch, clean, f"git -C {dirty} add -A") == 2
         assert self._run(monkeypatch, dirty, f"git -C {clean} add -A") == 0
 
-    def test_unresolvable_dir_denied(self, monkeypatch, repos, capsys):
-        """目錄無法靜態解析時擋下並要求字面路徑。"""
+    def test_unresolvable_dir_reminds(self, monkeypatch, repos, capsys):
+        """目錄看不出來：放行並提醒；同一命令含 push 時擋下。"""
         clean, _ = repos
-        assert self._run(monkeypatch, clean, 'cd "$TARGET" && git add -A') == 2
+        assert self._run(monkeypatch, clean, 'cd "$TARGET" && git add -A') == 0
+        assert "看不出廣域 git add" in json.loads(
+            capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+        assert self._run(monkeypatch, clean, 'cd "$TARGET" && git add -A && git push') == 2
         assert "無法靜態解析" in capsys.readouterr().err
 
     def test_non_git_dir_falls_back_to_previous_target(self, monkeypatch, repos, tmp_path):
@@ -550,6 +554,146 @@ class TestTargetRepoResolution:
         plain.mkdir()
         assert self._run(monkeypatch, dirty, f"(cd {plain} && git add -A)") == 2
         assert self._run(monkeypatch, clean, f"(cd {plain} && git add -A)") == 0
+
+
+class TestAddDecisionTable:
+    """host 為 session 所在的主 checkout；host、linked、other、temp 都有未提交變更，plain 不是 repo。"""
+
+    @pytest.fixture
+    def places(self, tmp_path, monkeypatch):
+        (tmp_path / "area").mkdir()
+        host, other, temp = (_make_repo(tmp_path / name, True) for name in ("host", "other", "area/temp"))
+        linked = tmp_path / "linked"
+        _git(["worktree", "add", "-q", "-b", "linked", str(linked)], host)
+        (linked / "new.txt").write_text("x\n", encoding="utf-8")
+        for name in ("sub", "newdir", "new dir"):
+            (host / name).mkdir()
+            (host / name / "f.txt").write_text("x\n", encoding="utf-8")
+        for name, text in (("ok", "dirty0.txt\n"), ("empty", ""), ("dir", "sub\n")):
+            (host / f"{name}.lst").write_text(text, encoding="utf-8")
+        (tmp_path / "plain").mkdir()
+        monkeypatch.setattr(hook_module, "get_project_root", lambda: host)
+        monkeypatch.setenv("HOOK_TEST_TEMP_ROOT", str(tmp_path / "area"))
+        return {"host": host, "other": other, "temp": temp, "linked": linked, "plain": tmp_path / "plain"}
+
+    def _run(self, monkeypatch, capsys, places, command):
+        payload = {"tool_name": "Bash", "cwd": str(places["host"]),
+                   "tool_input": {"command": command.format(**places)}}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        monkeypatch.chdir(places["host"])
+        code = main()
+        captured = capsys.readouterr()
+        reminded = "看不出廣域 git add" in captured.out
+        return ("deny" if code == 2 else "remind" if reminded else "allow"), captured.err
+
+    @pytest.mark.parametrize("command,expected", [
+        ("git add -A", "deny"),
+        ("git -C $W add -A && git -C $W commit -m x && git push", "deny"),
+        ("git -C $W add -A; version-release finish", "deny"),
+        ("git -C $W add -A; git add -A", "deny"),
+        ("W={host}; git -C $W add -A", "deny"),
+        ("W={host}; git -C $W add sub", "deny"),
+        ("W={other}; git -C $W add -A", "deny"),
+        ("git -C {host}/sub add -A", "deny"),
+        ("cd {host}/sub && git add .", "deny"),
+        ("git -C {linked} add -A; git add -A", "deny"),
+        ("git add -N sub", "deny"),
+        ("git add -N '*.txt'", "deny"),
+        ("git add -N .", "deny"),
+        ("git add -N", "deny"),
+        ("git add -AN", "deny"),
+        # 整條證明不出，而同命令的字面賦值或 cd 看得出是本 repo：照已知目標判定
+        ("W={host}; (git -C $W add -A)", "deny"),
+        ("W={host}; (cd $W && git add -A && git commit -m x)", "deny"),
+        ("W={host}; {{ git -C $W add -A; git -C $W commit -m x; }}", "deny"),
+        ("W={host}; for i in 1; do git -C $W add -A; done", "deny"),
+        ("W={host}; if true; then git -C $W add -A; fi", "deny"),
+        ("W={host}; git -C $W add -A || true", "deny"),
+        ('W={host}; git -C $W add -A && git -C $W commit -m "$(date)"', "deny"),
+        ('W={host}; git -C $W add -A; git -C "$X" add -A', "deny"),
+        ("cd {host} || exit 1; git add -A", "deny"),
+        ("cd {host} || exit 1\ngit add -A\ngit commit -m x", "deny"),
+        ("(cd {host} || exit; git add -A && git commit -m x)", "deny"),
+        ("W={host}; cd $W || exit 1; git add -A", "deny"),
+        ("cd {plain} || exit 1; W={host}; (git -C $W add -A)", "deny"),
+        ("W={linked}; (git -C $W add -A)", "allow"),
+        ("W={linked}; (git -C $W add -A); git push", "deny"),
+        # 代入只認本 repo，不據以放行其他 repo；內層 shell 看不到未匯出的變數
+        ("W={temp}; (git -C $W add -A)", "remind"),
+        ("W={other}; (git -C $W add -A)", "remind"),
+        ("W={linked}; bash -c 'git -C $W add -A'", "remind"),
+        ("test -f nope && W={linked}; git -C \"$W\" add -A", "remind"),
+        ("true || cd {linked} || exit; git add -A", "remind"),
+        # 看不出值的引數沿用原字：具體檔案照舊放行
+        ("git add ~/x/a.md", "allow"),
+        ('git add "$F"', "allow"),
+        ('git add dirty0.txt "$F"', "allow"),
+        ('ls && git add "$F"', "allow"),
+        ('git -C {host} add "$F"', "allow"),
+        # 清單檔名含變數：看不出同一命令有沒有改寫它
+        ("L=ok.lst; git add --pathspec-from-file=$L", "deny"),
+        ("L=ok.lst; git diff --name-only --output=$L; git add --pathspec-from-file=$L", "deny"),
+        ("git -C $W add -A", "remind"),
+        ("cd $W && git add -A", "remind"),
+        ("W={host}; git -C $W add dirty0.txt", "allow"),
+        ("W={host}; git -C $W add --pathspec-from-file=ok.lst", "allow"),
+        ("W={linked}; git -C $W add -A", "allow"),
+        ("W={linked}; cd $W && git add -A", "allow"),
+        ("W={temp}; git -C $W add -A", "allow"),
+        ("git -C {temp} add .", "allow"),
+        ("git -C {plain} add -A", "allow"),
+        ("git add -N dirty0.txt", "allow"),
+        ("git add --intent-to-add dirty0.txt", "allow"),
+        ("git add --pathspec-from-file=ok.lst", "allow"),
+    ])
+    def test_decision(self, monkeypatch, capsys, places, command, expected):
+        assert self._run(monkeypatch, capsys, places, command)[0] == expected
+
+    @pytest.mark.parametrize("command,reason", [
+        ("git add --pathspec-from-file=none.lst", "讀取失敗"),
+        ("git add --pathspec-from-file=empty.lst", "是空的"),
+        ("git add --pathspec-from-file=dir.lst", "不是具體檔案"),
+        ("git add --pathspec-from-file=-", "來自 stdin"),
+        ("echo dirty0.txt > ok.lst; git add --pathspec-from-file=ok.lst", "出現超過一次"),
+        ("L=ok.lst; git add --pathspec-from-file=$L", "檔名含變數"),
+    ])
+    def test_untrusted_list_reason_is_shown(self, monkeypatch, capsys, places, command, reason):
+        decision, err = self._run(monkeypatch, capsys, places, command)
+        assert decision == "deny"
+        line = next(line for line in err.splitlines() if line.startswith("清單檔不被信任："))
+        assert reason in line
+        assert "改法：" in line
+
+    @pytest.mark.parametrize("command,expected", [
+        ("git add -A", "deny"),
+        ("git -C {host} add -A", "deny"),
+        ("git -C {plain} add -A", "allow"),
+    ])
+    def test_failed_repo_query_is_not_read_as_no_repo(self, monkeypatch, capsys, places, command, expected):
+        """rev-parse 失敗不等於不是 repo：往上找得到 .git 時照舊擋下。"""
+        monkeypatch.setattr(hook_module, "run_git_command", lambda *_a, **_k: (False, "timeout"))
+        assert self._run(monkeypatch, capsys, places, command)[0] == expected
+
+    def test_suggested_commands_run_from_a_subdirectory(self, monkeypatch, capsys, places):
+        """git status 的路徑相對於 repo 根；印出的命令在子目錄照貼也要找得到檔。"""
+        _, err = self._run(monkeypatch, capsys, places, "cd {host}/sub && git add .")
+        lines = [line.strip() for line in err.splitlines() if line.strip().startswith("git -C ")]
+        listing = next(line for line in lines if " ls-files -o " in line)
+        listed = subprocess.run(shlex.split(listing), cwd=places["host"] / "sub", capture_output=True, text=True)
+        assert "newdir/f.txt" in listed.stdout
+        added = next(line for line in lines if " add " in line)
+        dry_run = [*shlex.split(added), "--dry-run"]
+        assert subprocess.run(dry_run, cwd=places["host"] / "sub", capture_output=True).returncode == 0
+
+    def test_untracked_directories_are_listed_not_added(self, monkeypatch, capsys, places):
+        _, err = self._run(monkeypatch, capsys, places, "git add -A")
+        prefix = f"git -C {places['host'].resolve()} "
+        lines = [line.strip() for line in err.splitlines()]
+        added = next(line for line in lines if line.startswith(prefix + "add ") and "dirty0.txt" in line)
+        assert "newdir" not in added
+        listing = next(line for line in lines if line.startswith(prefix + "ls-files -o --exclude-standard -- "))
+        assert "newdir/" in listing
+        assert "'new dir/'" in listing
 
 
 # ============================================================================
@@ -577,3 +721,231 @@ class TestGitStatusFailureFailClosed:
     def test_status_success_clean_still_allows(self, monkeypatch):
         """反向對照：git status 成功且無變更仍放行。"""
         assert _run_hook(monkeypatch, "git add .", uncommitted=[]) == 0
+
+
+# ============================================================================
+# --pathspec-from-file：清單檔內容可驗證為精確路徑才放行（3.8.1-W1-002）
+# ============================================================================
+
+
+class TestPathspecFromFile:
+    """sync-pull 收尾整批提交：清單檔全為具體檔案放行，其餘維持阻擋（E2 正向對照）。"""
+
+    @pytest.fixture
+    def base(self, tmp_path):
+        (tmp_path / ".claude" / "hooks").mkdir(parents=True)
+        for i in range(1200):  # 千檔規模以 fixture 模擬，不依賴真實大量檔案
+            (tmp_path / ".claude" / "hooks" / f"h{i}.py").write_text("x", encoding="utf-8")
+        return tmp_path
+
+    def _broad(self, command: str, base: Path) -> bool:
+        entries = _find_git_add_invocations(command)
+        return _is_broad_add(entries[0], str(base))
+
+    def _write_list(self, base: Path, entries, nul=True, name="list.txt") -> str:
+        sep = "\0" if nul else "\n"
+        path = base / name
+        path.write_text(sep.join(entries) + sep, encoding="utf-8")
+        return str(path)
+
+    def test_thousand_literal_files_nul_allowed(self, base):
+        entries = [f".claude/hooks/h{i}.py" for i in range(1200)]
+        # 含已刪除（磁碟上不存在）的條目，pull 的刪除也要能 stage
+        entries.append(".claude/hooks/deleted-upstream.py")
+        lst = self._write_list(base, entries)
+        cmd = f"git add --pathspec-from-file={lst} --pathspec-file-nul"
+        assert self._broad(cmd, base) is False
+
+    def test_space_separated_form_allowed(self, base):
+        lst = self._write_list(base, [".claude/hooks/h1.py"], nul=False)
+        assert self._broad(f"git add --pathspec-from-file {lst}", base) is False
+
+    def test_relative_list_path_resolved_against_cwd(self, base):
+        self._write_list(base, [".claude/hooks/h1.py"], nul=False)
+        assert self._broad("git add --pathspec-from-file=list.txt", base) is False
+
+    def test_directory_entry_blocked(self, base):
+        lst = self._write_list(base, [".claude/hooks"])
+        cmd = f"git add --pathspec-from-file={lst} --pathspec-file-nul"
+        assert self._broad(cmd, base) is True
+
+    def test_dot_entry_blocked(self, base):
+        lst = self._write_list(base, ["."])
+        assert self._broad(f"git add --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_trailing_slash_entry_blocked(self, base):
+        lst = self._write_list(base, [".claude/hooks/"])
+        assert self._broad(f"git add --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_glob_entry_blocked(self, base):
+        lst = self._write_list(base, [".claude/hooks/*.py"])
+        assert self._broad(f"git add --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_magic_pathspec_entry_blocked(self, base):
+        lst = self._write_list(base, [":(glob)**/*.py"])
+        assert self._broad(f"git add --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_one_bad_entry_among_many_blocks(self, base):
+        entries = [f".claude/hooks/h{i}.py" for i in range(50)] + [".claude/hooks"]
+        lst = self._write_list(base, entries)
+        assert self._broad(f"git add --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_stdin_form_blocked(self, base):
+        assert self._broad("git add --pathspec-from-file=- --pathspec-file-nul", base) is True
+        assert self._broad("git add --pathspec-from-file -", base) is True
+
+    def test_missing_list_file_blocked(self, base):
+        """同一命令內才產生的清單在 hook 時點不存在，無法驗證即阻擋。"""
+        cmd = "git add --pathspec-from-file=nope.txt --pathspec-file-nul"
+        assert self._broad(cmd, base) is True
+
+    def test_empty_list_blocked(self, base):
+        (base / "empty.txt").write_text("", encoding="utf-8")
+        assert self._broad("git add --pathspec-from-file=empty.txt", base) is True
+
+    def test_dash_a_with_list_still_blocked(self, base):
+        lst = self._write_list(base, [".claude/hooks/h1.py"])
+        assert self._broad(f"git add -A --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_broad_commands_unchanged(self, base):
+        assert self._broad("git add -A -- .claude", base) is True
+        assert self._broad("git add .", base) is True
+        assert self._broad("git add .claude/", base) is True
+
+    def test_deny_message_points_to_list_file_form(self, monkeypatch, capsys):
+        _run_hook(monkeypatch, "git add .", uncommitted=[_fs("M ", "a.py")])
+        assert "--pathspec-from-file" in capsys.readouterr().err
+
+    def test_relative_list_allowed_in_cwd(self, base):
+        (base / "sync-pull-paths.lst").write_bytes(b".claude/hooks/h1.py\0")
+        cmd = "git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul"
+        assert self._broad(cmd, base) is False
+
+    def test_relative_list_resolved_under_dash_c_dir(self, base):
+        other = base / "other"
+        other.mkdir()
+        (other / "a.py").write_text("x", encoding="utf-8")
+        (other / "sync-pull-paths.lst").write_bytes(b"a.py\0")
+        cmd = "git -C other add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul"
+        assert self._broad(cmd, base) is False
+
+    def test_relative_list_with_directory_entry_blocked(self, base):
+        """E2 對照：相對路徑清單含目錄條目仍阻擋。"""
+        (base / "sync-pull-paths.lst").write_bytes(b".claude/hooks\0")
+        cmd = "git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul"
+        assert self._broad(cmd, base) is True
+
+    def test_deny_message_uses_relative_list_path(self, monkeypatch, capsys):
+        _run_hook(monkeypatch, "git add .", uncommitted=[_fs("M ", "a.py")])
+        err = capsys.readouterr().err
+        assert "> sync-pull-paths.lst" in err
+        assert "--pathspec-from-file=sync-pull-paths.lst" in err
+
+
+# ============================================================================
+# 3.9.0-W1-404：R2（同命令改寫清單）、R3（CRLF）、R5（讀取失敗可觀測）、R31（命令列目錄）
+# ============================================================================
+
+
+class TestRewriteListInSameCommand:
+    """R2：hook 在命令執行前讀檔，同一命令改寫清單時讀到的是舊內容，不可信任。"""
+
+    @pytest.fixture
+    def base(self, tmp_path):
+        (tmp_path / "a.py").write_text("x", encoding="utf-8")
+        (tmp_path / "sync-pull-paths.lst").write_bytes(b"a.py\0")
+        return tmp_path
+
+    def _broad(self, command: str, base: Path) -> bool:
+        entries = _find_git_add_invocations(command)
+        return _is_broad_add(entries[0], str(base), command=command)
+
+    def test_control_existing_list_without_rewrite_allowed(self, base):
+        cmd = "git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul"
+        assert self._broad(cmd, base) is False
+
+    def test_redirect_rewrite_then_add_blocked(self, base):
+        cmd = (
+            "git ls-files -z -m -o > sync-pull-paths.lst && "
+            "git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul"
+        )
+        assert self._broad(cmd, base) is True
+
+    def test_rewrite_via_absolute_path_blocked(self, base):
+        lst = base / "sync-pull-paths.lst"
+        cmd = f"echo . > {lst}; git add --pathspec-from-file=sync-pull-paths.lst"
+        assert self._broad(cmd, base) is True
+
+    def test_main_denies_rewrite_then_add(self, monkeypatch, capsys):
+        cmd = "git ls-files -z > l.lst && git add --pathspec-from-file=l.lst"
+        code = _run_hook(monkeypatch, cmd, uncommitted=[_fs("M ", "a.py")])
+        assert code == 2
+
+
+class TestCrlfList:
+    """R3：git 會去掉行尾 CR，清單條目不可帶 \\r 繞過目錄判定。"""
+
+    @pytest.fixture
+    def base(self, tmp_path):
+        (tmp_path / "d").mkdir()
+        (tmp_path / "d" / "f.py").write_text("x", encoding="utf-8")
+        return tmp_path
+
+    def _broad(self, base: Path) -> bool:
+        cmd = "git add --pathspec-from-file=crlf.txt"
+        return _is_broad_add(_find_git_add_invocations(cmd)[0], str(base))
+
+    def test_crlf_directory_entry_blocked(self, base):
+        (base / "crlf.txt").write_bytes(b"d\r\n")
+        assert self._broad(base) is True
+
+    def test_crlf_file_entries_allowed(self, base):
+        (base / "crlf.txt").write_bytes(b"d/f.py\r\nd/f.py\r\n")
+        assert self._broad(base) is False
+
+
+class TestReadFailureObservable:
+    """R5：讀清單失敗不可靜默，須寫日誌與 stderr。"""
+
+    def test_missing_list_logs_and_writes_stderr(self, tmp_path, capsys):
+        from unittest.mock import MagicMock
+        logger = MagicMock()
+        cmd = "git add --pathspec-from-file=nope.lst"
+        broad = _is_broad_add(
+            _find_git_add_invocations(cmd)[0], str(tmp_path), logger=logger
+        )
+        assert broad is True
+        assert "nope.lst" in capsys.readouterr().err
+        assert logger.warning.called
+
+
+class TestCommandLineDirectoryToken:
+    """R31：命令列 token 對應既有目錄（無尾斜線）即視為廣域。"""
+
+    @pytest.fixture
+    def base(self, tmp_path):
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "VERSION").write_text("1", encoding="utf-8")
+        return tmp_path
+
+    def _broad(self, command: str, base: Path) -> bool:
+        return _is_broad_add(_find_git_add_invocations(command)[0], str(base))
+
+    def test_existing_directory_without_trailing_slash_blocked(self, base):
+        assert self._broad("git add .claude", base) is True
+
+    def test_file_inside_directory_allowed(self, base):
+        assert self._broad("git add .claude/VERSION", base) is False
+
+    def test_nonexistent_path_allowed(self, base):
+        """已刪除的檔案無對應目錄，維持放行（pull 的刪除也要能 stage）。"""
+        assert self._broad("git add gone.py", base) is False
+
+    def test_dash_c_dir_used_as_base(self, base):
+        (base / "other" / "sub").mkdir(parents=True)
+        assert self._broad("git -C other add sub", base) is True
+
+    def test_list_path_unchanged(self, base):
+        (base / "l.lst").write_bytes(b".claude/VERSION\0")
+        cmd = "git add --pathspec-from-file=l.lst --pathspec-file-nul"
+        assert self._broad(cmd, base) is False

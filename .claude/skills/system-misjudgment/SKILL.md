@@ -2,7 +2,7 @@
 name: system-misjudgment
 description: "以系統為索引的 AI 誤判檢查庫：記錄除錯、實機驗證時對系統行為的常見錯誤判讀、實際機制與可執行檢查方法。Use when: 除錯、實機驗證、觀測不到事件或 log、懷疑系統行為、否定結果（零事件、沒有 log、分支還在）要當證據前、誤判後要記錄。"
 metadata:
-  version: 1.8.0
+  version: 1.10.1
 ---
 
 # system-misjudgment：依「正在面對的系統」查已知誤判與檢查方法
@@ -28,10 +28,12 @@ error-patterns 依類別分目錄，查不到同一系統上的陷阱。本 skil
 | Riverpod provider 接線 | `references/riverpod-provider-wiring.md` | 測試綠但啟動報 provider 錯誤 |
 | Flutter 測試 binding（幀與時鐘） | `references/flutter-test-binding.md` | integration_test finder 找不到元件、時紅時綠、畫面停在 loading、疑似元件改名 |
 | Python os.path 平台實作（posixpath／ntpath） | `references/python-os-path-platform.md` | 在 macOS／Linux 模擬 Windows 路徑、反斜線、磁碟機代號、Windows 上守衛放行 |
+| Python re 的 Unicode `\w` 與 `\b` | `references/python-re-unicode-boundary.md` | 守衛對中文段落命中 0、詞界樣式放行、豁免名稱加後綴被放行 |
 | pytest rootdir 與 import 來源 | `references/pytest-rootdir-import.md` | 正向對照全綠、跨目錄樹跑測試檔、cwd 與 import 來源不一致 |
 | 子行程執行脈絡（cwd／環境變數）與 runtime 探針 | `references/subprocess-cwd-env-probe.md` | 探針判定符合但落點不同、hook 寫入位置與報告不符、探針產物被偵測器命中 |
 | zsh shell（macOS 預設 shell） | `references/zsh-shell.md` | 驗證命令無錯誤但判斷不成立、`$var:` 值被截斷、`echo` 顯示的反斜線變 tab、手動餵 hook 沒有輸出 |
 | 共用 bin 目錄的 CLI 入口（uv tool／pipx／brew） | `references/shared-bin-symlink-entry.md` | 已安裝卻執行失敗、重裝無效、`uv tool list` 正常、入口 symlink 被寫穿 |
+| Claude Code 代理人載入（Agent 工具可派清單） | `references/agent-type-not-found.md` | `Agent type ... not found`、可派清單只有部分專案代理人、定義檔存在卻派不到 |
 
 ## 通則
 
@@ -61,7 +63,7 @@ error-patterns 依類別分目錄，查不到同一系統上的陷阱。本 skil
 | incident-responder 結論 | 結論的根因是「判讀者對系統行為想錯」 |
 | 實機驗證出現誤判 | 驗證中的否定或異常結果，事後證明是環境或觀測工具造成 |
 
-新增條目的步驟：(1) 寫入對應系統檔，七欄填齊，來源欄放 error-pattern ID，或自足的機制敘述；(2) 檢查方法已實際跑過一次，輸出貼在來源 pattern 或票面，不憑推論；(3) 修改本 skill 內容的票，同票升版號並寫 `CHANGELOG.md`；版號不動，發佈前才會發現本地與發佈庫版號相同而內容不同。
+新增條目的步驟：(1) 寫入對應系統檔，七欄填齊，來源欄放 error-pattern ID，或自足的機制敘述；(2) 檢查方法已實際跑過一次，輸出貼在來源 pattern 或票面，不憑推論；(3) 版號與 `CHANGELOG.md` 何時改，依 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：發版時一次取號〉的取號時點。
 
 ## 與相鄰 skill 的分工
 

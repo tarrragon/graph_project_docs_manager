@@ -6,6 +6,8 @@
 """
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -30,12 +32,13 @@ def make_home(tmp_path: Path) -> Path:
     return home
 
 
-def run_statusline(tmp_path, stdin, project_dir_env=None):
+def run_statusline(tmp_path, stdin, project_dir_env=None, path_prefix=None):
     cwd = tmp_path / "some" / "subdir"
     cwd.mkdir(parents=True, exist_ok=True)
+    path = f"{Path(sys.executable).parent}:{Path(shutil.which('uv')).parent}:/usr/bin:/bin"
     env = {
         "HOME": str(make_home(tmp_path)),
-        "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+        "PATH": path if path_prefix is None else f"{path_prefix}:{path}",
     }
     if project_dir_env is not None:
         env["CLAUDE_PROJECT_DIR"] = str(project_dir_env)
@@ -104,3 +107,21 @@ def test_fallback_not_triggered_when_script_succeeds(tmp_path):
     project = fake_project(tmp_path, "print('FROM-SCRIPT')\n")
     result = run_statusline(tmp_path, payload(), project_dir_env=project)
     assert result.stdout == "FROM-SCRIPT\n"
+
+
+def test_command_does_not_launch_python_directly():
+    command = statusline_command()
+    assert re.findall(r"\bpython[\d.]*\b", command) == ["python"]
+    assert "uv run --no-project --quiet python" in command
+
+
+def test_works_when_python3_is_a_failing_stub(tmp_path):
+    # 模擬 Windows 的 Microsoft Store 替身：python3 一執行就以 49 結束
+    stub_dir = tmp_path / "stub"
+    stub_dir.mkdir()
+    stub = stub_dir / "python3"
+    stub.write_text("#!/bin/sh\nexit 49\n", encoding="utf-8")
+    stub.chmod(0o755)
+    result = run_statusline(tmp_path, payload(), project_dir_env=REPO_ROOT, path_prefix=stub_dir)
+    lines = result.stdout.splitlines()
+    assert lines[:1] == ["alpha"] and lines[-1] == "INNER-OUT", result.stderr

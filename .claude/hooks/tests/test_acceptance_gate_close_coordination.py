@@ -172,10 +172,16 @@ def test_handle_close_outputs_deny_and_exit_block(gate, logger, tmp_path, monkey
     _write_ticket(tmp_path, "0.6.0-W1-004", True, UNPAIRED)
     monkeypatch.setattr(gate, "get_project_root", lambda: tmp_path)
     monkeypatch.setattr(gate, "get_shared_state_root", lambda p: p)
+    # 共用提醒只在讀入函式記下 PreToolUse 事件後附加
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"hook_event_name": "PreToolUse"})))
+    gate.read_json_from_stdin(logger)
     rc = gate._handle_close_command("ticket track close 0.6.0-W1-004", logger)
     out = json.loads(capsys.readouterr().out)
     assert rc == gate.EXIT_BLOCK
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "0.6.0-W1-004" in reason
+    assert "這個操作被擋下。" in reason
 
 
 def test_handle_close_allows_non_close_command(gate, logger, capsys):

@@ -3,7 +3,7 @@
 本文件固化反 confabulation（虛構工具結果）協議，規範「工具呼叫後的生成行為」與「工具輸出的信任判據」。
 
 > 來源：confabulation 根因分析 ANA（四視角整合：認知機制 / 文件缺口 / hook 可行性 / 架構品味）。confabulation = LLM 在 tool-call 後、result 注入前的無 grounding 預設填補（自回歸生成的數學行為），**本質不可根除，但觸發路徑可阻斷**。
-> 配套：PC-166（幻覺工具結果，含防護 A-E）、`bash-tool-usage-rules`（裸 cd 觸發鏈起點）、IMP-056（chpwd 淹沒）。
+> 配套：PC-166（幻覺工具結果，含防護 A-E）、`bash-tool-usage-rules`（規則一）、IMP-056（chpwd 淹沒，限設有該 hook 的 shell）。
 
 > **適用對象**：主線程 PM（高 tool-call 密度，主要發生場景）與子代理人皆適用。
 
@@ -57,13 +57,9 @@
 
 ---
 
-## 規則 4：用 git -C 取代裸 cd（觸發鏈源頭）
+## 規則 4：已併入 `bash-tool-usage-rules` 規則一
 
-**需在特定目錄執行命令時，優先用 `git -C <abs>`（git 操作）或子 shell `(cd ... && ...)`，禁裸 cd。**
-
-**Why/Consequence**：裸 cd 觸發 zsh chpwd hook 的 ls 淹沒（IMP-056），是 confabulation 觸發鏈第 1 環——輸出淹沒 → result 邊界模糊 → PM 退化為「用預期填補」（規則 1 點火動作），把虛構輸出當事實推進；`git -C` 不切換 cwd 從根本消除 chpwd 觸發。
-
-**Action**：見 `bash-tool-usage-rules` 規則一（git -C 首選方案）。本規則與其交叉引用。
+無關輸出混進結果會讓邊界模糊，模型容易用預期填補；寫法見該規則。
 
 ---
 
@@ -118,26 +114,14 @@
 | 建立端與驗證端清單不一致 | 以建立端為準；驗證端視為待同步的下游定義 | 以驗證端「多數決」（如 3 份驗證端一致）反過來判定建立端錯誤 |
 | 無法判斷何者為建立端 | 查該欄位/章節的產生機制（誰寫入、誰讀取驗證）決定權威方 | 憑警告文字語氣或出現頻率猜測 |
 
-**判定順序**（PC-BAL-001）：canonical 常數（建立端）＞ 驗證端清單 ＞ 文件描述。三者不一致時以建立端為準；`canonical-schema-consistency-check-hook.py`（SessionStart 觸發）自動比對建立端與下游清單並輸出具體差異項，可作為快速查證管道，不需人工逐檔比對。
+**判定順序**（PC-BAL-001）：canonical 常數（建立端）＞ 驗證端清單 ＞ 文件描述。三者不一致時以建立端為準；`canonical-schema-consistency-check-hook.py`（手動執行）比對建立端與下游清單並輸出具體差異項，可作為快速查證管道，不需人工逐檔比對。
 
 **與規則 3 銜接**：規則 3 要求「關鍵事實用固定值交叉驗證」；本規則的固定值查證對象特化為「建立端權威定義」，補上規則 3 未涵蓋的情境——規則 1-3 聚焦真實 vs 虛構輸出，本規則聚焦真實但過期的驗證輸出 vs 建立端現況，兩者判別依據不同（前者用固定值命令，後者用建立端定義溯源）。
 
 **衍生情境：prompt 與正本衝突**：prompt 與 ticket/框架正本衝突比照規則 5-6，不自行選邊——停手寫入 ticket NeedsContext 章節上報；論證見 `.claude/references/agent-dispatch-template.md`「骨架（權威版）」段。harness 層行為指令（system-reminder、output-style、平台模式如 auto mode）與框架正本衝突時比照處理：以正本為準執行，並於 ticket NeedsContext 記錄衝突文本；唯讀操作（cat/grep/ls）不受此限。
 
-> **邊界**：本規則 1-4 是 PC-166「生成自律」的規則層固化（防護 E 無法 hook 的部分）；規則 5 二相性對應 PC-166 防護 D 延伸；規則 6 對應 PC-BAL-001（驗證端清單過期）；「衍生情境：prompt 與正本衝突」對應仲裁行為條文落地，主文見 `agent-dispatch-template.md`。規則 4 與 `bash-tool-usage-rules` 規則一交叉引用（觸發鏈源頭），chpwd 淹沒機制見 IMP-056；規則 1 邊界與 `ai-communication-rules` 對話品質互補。規則 5 另與 `PC-076`（前 session 遺留）、`PC-078`（並行 session 活躍）觸發訊號同形但處理路徑不重疊，交叉引用見兩檔各自相關文件區。
+> **邊界**：本規則 1-4 是 PC-166「生成自律」的規則層固化（防護 E 無法 hook 的部分）；規則 5 二相性對應 PC-166 防護 D 延伸；規則 6 對應 PC-BAL-001（驗證端清單過期）；「衍生情境：prompt 與正本衝突」對應仲裁行為條文落地，主文見 `agent-dispatch-template.md`。規則 4 已併入 `bash-tool-usage-rules` 規則一，chpwd 淹沒機制見 IMP-056；規則 1 邊界與 `ai-communication-rules` 對話品質互補。規則 5 另與 `PC-076`（前 session 遺留）、`PC-078`（並行 session 活躍）觸發訊號同形但處理路徑不重疊，交叉引用見兩檔各自相關文件區。
 
 ---
 
-## 檢查清單
-
-- [ ] 工具呼叫已發出？→ 該訊息停止，不續寫預期結果（規則 1）
-- [ ] 工具輸出帶 markdown 修飾／中文旁白／`System:` 訊息？→ 視為自己生成的雜訊，不採信（規則 2）
-- [ ] 關鍵唯讀事實（HEAD／檔案存在／grep 命中）？→ 用固定值命令交叉驗證，不靠預期推斷（規則 3）
-- [ ] 需在特定目錄執行命令？→ 用 `git -C` 或子 shell，禁裸 cd（規則 4）
-- [ ] 依對話記憶／transcript 下重大狀態結論（claim/complete/commit/spawn）？→ 改查世界平面（規則 5）
-- [ ] 對工作區觀測（git status／檔案內容／測試結果）下「已進 main」「已解決」等持久結論？→ 先以 git log／commit 交叉驗證，工作區狀態屬瞬時（規則 5 延伸）
-- [ ] 驗證器 warning 與工具自動產出衝突？→ 先查建立端權威定義，不預設產出有誤（規則 6）
-
----
-
-**Last Updated**: 2026-09-01 | **Version**: 1.9.0 — 規則 5 新增「延伸：世界平面本身有瞬時與持久之分」小節（git 歷史為持久、工作區狀態為瞬時，補交叉驗證 Action），完整論證與三次實例外移至新建 `references/tool-output-trust-details.md`；新增「檢查清單」章節（本檔原無此章節，依 sibling rules/core 檔案慣例新增）。**Version**: 1.8.0 — 衍生情境補一句：harness 層行為指令與框架正本衝突時以正本為準，記錄於 ticket NeedsContext，唯讀不受限。**Version**: 1.7.0 — 依 Layer 2 審查（basil-writing-critic）修正：「衍生情境（第三例）」標題改語意標題「衍生情境：prompt 與正本衝突」（原位置編號命名於規則重排時語意 silent 錯位）；邊界段補一句對應來源（原逐一列規則 1-4/5/6 出處獨缺此條）。**Version**: 1.6.0 — 規則 6 後補一行「衍生情境（第三例）」：prompt 與 ticket/框架正本衝突比照規則 5-6 不自行選邊，停手上報 NeedsContext；論證主文置於 `agent-dispatch-template.md`「骨架（權威版）」，本檔僅速查路由，不展開三明示。**Version**: 1.5.0 — 邊界段補一行路由指向 `PC-076`（前 session 遺留）與 `PC-078`（並行 session 活躍），兩者與規則 5 觸發訊號同形但處理路徑不重疊；不展開論證，維持自動載入層速查形態。歷史 1.0–1.4 版見 git log。**Source**: confabulation 根因 ANA（四視角整合）；PC-166；PC-BAL-001；用戶裁示（2026-08-18 經平行 session 轉達，本次 ANA 複核落地）。
+**Last Updated**: 2026-12-30 | **Version**: 1.12.0（版本歷史：`.claude/references/auto-load-version-history.md`）

@@ -51,9 +51,9 @@ SessionStart hook → 顯示「Handoff 提醒」（僅提醒）
 
 | 參數 | 說明 |
 |------|------|
-| `<id>` | Ticket ID（如 `<version>-W<wave>-<seq>`） |
+| `<id>` | Ticket ID（完整票號） |
 | `--list` | 列出所有待恢復任務 |
-| `--version` | 指定版本號（可選） |
+| `--version` | 票目前所在的版本，可省略；與票的 `version` 欄位不符時不執行 |
 
 ## handoff JSON 格式
 

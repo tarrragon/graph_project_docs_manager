@@ -1,6 +1,24 @@
 # system-misjudgment 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.10.1（2026-12-26）— 本版變更：
+
+- 票務提交失敗的補救指令依成因區分：形似字檢查擋下時附核對說明與 `[skip homoglyph]`，其他內容守衛要求先修正內容；守衛與 CAS 失敗的多票寫入改為每票一條 `ticket track commit`；指令不再列出工作區與 HEAD 皆不存在的路徑。
+- `migrate` 未入庫的來源票時只提交新檔，不再以結束碼 75 結束。
+- CAS 失敗訊息不再引導手動完成；派發寫入票面的 Commit 規範新增鎖檔與 `update-ref` 禁令。
+- `index.lock` 診斷條文與 system-misjudgment GW-1 判讀標準改為：代理人不刪鎖檔、停手回報，殘留由主線程清除。
+- **發版時一次取號**：變更片段可用 `skill:`／`skill-level:` 行標明影響的 skill，`changelog-assemble` 在發版時為每個被標明的 skill 進一號、寫 CHANGELOG 首條、同步全部版號住址；執行期不再改版號檔。組裝命令新增必填參數 `--since <上一版發版 tag>`，改過而未標明的 skill 會讓組裝以 1 結束並列名。
+
+**Version**: 1.10.0 — 新增系統檔 `references/python-re-unicode-boundary.md`（PRE-1：守衛樣式以 `\b` 作詞界，對中文緊鄰的目標字串命中 0 筆，被讀成輸入乾淨），系統索引表補一列。來源 IMP-LLM-022。
+
+**Version**: 1.9.2 — 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
+
+**Version**: 1.9.1 — `references/agent-type-not-found.md` AGT-1 實際機制欄補：清單也可能在 session 執行中途縮小（不需 /clear、/compact 或重開），「剛才還派得出去」不能排除本條
+**Last Updated**: 2026-11-25
+
+**Version**: 1.9.0 — 新增系統檔 `references/agent-type-not-found.md`（Claude Code 代理人載入），首條 AGT-1：派發收到 `Agent type ... not found`，被讀成定義檔壞了而改派；實際可能是 session 層級的載入殘缺；檢查方法為比對定義檔 `name` 與可派清單，再對照同 repo 另一個 session；來源為 2026-11 的 32 次啟動實測。SKILL.md 系統索引表同步加列
+**Last Updated**: 2026-11-25
 
 **Version**: 1.8.0 — `references/merge-gate-background-process.md` 新增 MG-6：閘門紅燈的斷言只看到空結果，被讀成被測邏輯沒有產出；實際是測試替身簽名過舊，`TypeError` 被 hook 的 observability except 吞成 INFO；檢查方法為在閘門完整輸出 grep `missing .* required positional argument` 等字樣；來源 `PC-BAL-061`。SKILL.md 系統索引表該列補「斷言實得空結果」
 **Last Updated**: 2026-11-20

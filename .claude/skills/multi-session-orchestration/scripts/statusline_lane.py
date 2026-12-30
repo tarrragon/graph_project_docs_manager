@@ -2,7 +2,7 @@
 """多線協調狀態列 wrapper：在內層狀態列輸出前加一行 `L<n> │ <名稱>`。
 
 用法（statusLine.command）：
-    python3 statusline_lane.py [--coord-ticket <協調票路徑>] [--inner <命令>]
+    uv run --no-project --quiet python statusline_lane.py [--coord-ticket <協調票路徑>] [--inner <命令>]
 
 協調票預設由 coordination_ticket.resolve_coordination_ticket 自動解析；
 --coord-ticket 為選用覆寫（票已結案時警告並退回自動解析）。

@@ -122,7 +122,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin
 from lib.hook_io import emit_hook_output
 from lib.ticket_id_pattern import (
-    SEARCH_BOUNDED_RE as VERSIONED_TICKET_PATTERN,
+    LEAK_BOUNDED_RE as VERSIONED_TICKET_PATTERN,
     BARE_BOTH_BOUNDED_RE as BARE_TICKET_PATTERN,
 )
 
@@ -1040,7 +1040,7 @@ if __name__ == "__main__":
                 print(f"[PASS] 反例未誤判: {case!r}")
 
         # 路徑範圍測試
-        if not is_scanned_path(".claude/rules/core/pm-role.md"):
+        if not is_scanned_path(".claude/rules/core/quality-baseline.md"):
             failures.append("[FAIL] .claude/rules/ 應在掃描範圍")
         else:
             print("[PASS] .claude/rules/ 在掃描範圍")
@@ -1071,7 +1071,7 @@ if __name__ == "__main__":
         else:
             print("[PASS] 第 5 類測試路徑判定正確（*_test.py 檔名）")
 
-        if is_exempt_path(".claude/rules/core/pm-role.md"):
+        if is_exempt_path(".claude/rules/core/quality-baseline.md"):
             failures.append("[FAIL] 一般規則檔不應被誤判為豁免")
         else:
             print("[PASS] 一般規則檔未被誤判為豁免")

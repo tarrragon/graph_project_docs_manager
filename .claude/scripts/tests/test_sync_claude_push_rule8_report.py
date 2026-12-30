@@ -124,6 +124,17 @@ def test_scan_failure_reported_and_returns_block(push_repo, monkeypatch, capsys)
 # ---------- 推送前 rule8 閘門（3.4.0-W1-309.2.2，用戶裁定改為阻擋） ----------
 
 
+@pytest.mark.parametrize("template", ["feat-{}", "{}_x"])
+def test_enforce_blocks_new_format_id_in_branch_or_dir_name(tmp_path, capsys, template):
+    """分支名、目錄名形式的新格式票號在推送前被擋下（票號由片段組裝）。"""
+    new_id = "K7" + "M-0042"
+    repo = _staged_repo(tmp_path, f"見 {template.format(new_id)}\n")
+    with pytest.raises(SystemExit) as exc:
+        sync_mod.enforce_rule8_before_push(repo, None)
+    assert exc.value.code == 1
+    assert f"x-methodology.md: {new_id}" in capsys.readouterr().out
+
+
 def test_enforce_blocks_unexempted_ticket_id(push_repo, capsys):
     """正向對照（E2）：含未豁免 ticket ID 的待推送檔被擋下，exit 1 並提示覆寫旗標。"""
     with pytest.raises(SystemExit) as exc:

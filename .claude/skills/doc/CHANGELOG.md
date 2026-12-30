@@ -2,6 +2,35 @@
 
 新到舊。版號權威為 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `version`、`doc_system/__init__.py` 的 `__version__`，四處須相等。規則見 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：合併時才取號〉。
 
+**Version**: 1.28.5（2026-12-30）— 本版變更：
+
+- **票號樣式接受新格式**：票號樣式同時接受舊格式與新格式。新格式的形狀是字母開頭、含數字的三碼標籤，接連字號與四碼以上數字（可帶子票後綴）。型別表的相容版本升為 4.0.0，`tracking_schema.json` 的 `id_pattern` 一併更新。以版本或波次分組取值的樣式不變。
+- **版本一律讀票的 version 欄位**：判定 patch 從哪裡發版時，commit 改以票的 version 欄位歸屬，不看票號前綴；改掛進 patch 的舊票不再被算成其他版本的改動。方法論、交接檢查步驟與命令說明同步改寫。
+- **撤除 tracking_schema 過期守衛**：`tracking_schema.json` 是否過期改由 doc skill 的 `test_schema_export.py` 在合併時檢查（型別表、票號樣式、匯出程式任一改動而沒重產都會轉紅）；`ticket track commit` 的同一項檢查一併移除，提交過期的 JSON 不再當場擋下。舊註冊不受影響：守衛檔保留為空殼，可自行刪除註冊。舊版 `ticket track commit` 提交 `tracking_schema.py` 時會多印一行檢查無法執行而放行，不影響提交。
+
+**Version**: 1.28.4（2026-12-28）— 本版變更：
+
+- **使用者沒有判斷依據的題目不拿去問**：`requirement-protocol` 的「visible 三問」加例外，領域專業問題能低成本改回時自行決定並說明；涉及不可逆、費用、安全、法律或個人資料時先給結論再請使用者同意。新功能需求最多先問一題使用經驗。`power-asymmetry-rules` 把「不懂該領域，你決定」視為有效委託。提案範本的〈討論記錄〉加決策來源欄（tarrragon/claude#218）。
+
+**Version**: 1.28.3（2026-12-26）— 本版變更：
+
+- **`doc uc verify` 以 git 結構判定檔案所屬 checkout**：`.claude/worktrees/` 以外的同 repo linked worktree 改用自己的 `docs/app-use-cases.md`；以 worktree 為專案根時，主 checkout 的檔案改用主 checkout 的清單。worktree 的定義檔存在而沒有任何 UC 標題時以結束碼 2 中止（原本無聲改用主 checkout 的清單）；定義檔不存在時仍用主 checkout 的清單，並在 stderr 警告。
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+
+**Version**: 1.28.2（2026-12-22）— 測試：doc 測試不再讀宿主 docs（tarrragon/claude#181、#98）。`tests/test_tracking_schema_conformance.py` 的 UC flow 與 EVT 檢查改用測試內 fixture 語料，UC ID 依建立端規則由檔名取得（`UC-01.md` 與 `UC-01-<slug>.md` 皆可）；`tests/test_uc_registry.py` 移除三條讀宿主 `app-use-cases.md` 的回歸測試。沒有 `docs/` 或 UC 佈局不同的 consumer 不再因此紅燈。程式行為不變。
+
+**Version**: 1.28.1（2026-12-21）— domain-map 範本 §2.5.3 到達類別與級別實例：註解寫明 FR 引用以 `SPEC-NNN FR-NN` 同列格式，事件流標定檢核（spec skill）只讀表格列，多 spec map 中列內無 SPEC id 的 FR 列為未驗證；範例列引用來源欄加 `SPEC-NNN FR-NN`。範本 2.5.2。CLI 行為不變。
+
+**Version**: 1.28.0（2026-12-21）— `doc validate` 新增結束碼 3（未驗證）：UC／SPEC 的全部適用檢查皆因前提不成立而略過時（如語料無 DomainBundle 的非 data-contract SPEC），輸出「未驗證」並 exit 3，原為 0；部分通過部分略過維持 exit 0 並列略過項。常數 `EXIT_UNVERIFIED` 定義於 `commands/validate.py`。框架 commit 守衛的 `doc validate` 結果解析同步把 3 視同通過。
+
+**Version**: 1.27.5（2026-12-05）— `references/external-workspace-spec.md` E2 列加 `skill-residue-exempt` 標記：`lib/command_lifecycle_messages.py` 相對於 ticket skill 的 ticket_system 目錄、檔案存在，推送前殘留檢查以專案根解析而誤判。內容不變。
+
+**Version**: 1.27.4（2026-12-04）— 文件：SKILL.md 由約 5586 tokens 收斂到第 2 層 5000 tokens 預算內。saas-tech-selection 銜接（接手表、前置檢查、domain map 調和、Spec→ticket 三方比對、CLAUDE.md 瘦身）與設計決策備註、審查記錄逐字外移到 `references/command-reference.md`，SKILL.md 留路由。CLI 行為不變。
+
+**Version**: 1.27.3（2026-12-04）— 修正 domain-map 範本原樣複製後 `doc validate` 找不到文件（exit 2）：範本開頭的說明註解移到 frontmatter 之後，frontmatter 回到檔首。`test_validate_wiring.py` 的 `test_domain_bundle_from_template` 移除 xfail。CLI 結束碼與報錯集合不變。
+
+**Version**: 1.27.2（2026-12-04）— 修正 `doc create usecase` 產出立即被 `doc validate` 判紅：usecase 範本的佔位 flow 步驟 `next` 由指向自己改為 `[]`，新建 UC 立即通過；主線 next 順序檢查不一致且 next 含 `{...}` 佔位符時，訊息指名佔位符未填。`test_validate_wiring.py` 的 `test_usecase` 移除 xfail。
+
 **Version**: 1.27.1（2026-11-20）— 文件：同一資產的稱呼統一為「範本」（SKILL.md、templates、references 與 `create` 的 help 字串；檔名 `*-template.md` 不變）；〈uc 子命令群組〉改為自足說明格式、SSOT 與豁免判定原則，不再引用 consumer 專案的規範檔；本檔開頭的版號住址敘述改為實際四處。CLI 結束碼與報錯集合不變。
 
 **Version**: 1.27.0（2026-11-20）— `nav`、`query` 以 PROP 為起點時，由 SPEC／UC 的 `source_proposal`（純量視為單項清單）反查並列出 SPEC 與 UC（新增 `doc_system/core/provenance.py`）；`spec_refs` 照舊顯示但標示「非權威」。`references/tracking.md` 寫明權威欄位。結束碼與報錯集合不變，只增加輸出列。

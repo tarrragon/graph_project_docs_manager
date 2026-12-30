@@ -9,7 +9,7 @@ staged_scope.py。純函式，無失敗路徑。
 from collections import OrderedDict
 from typing import Dict, List, Optional
 
-from lib.git_command_parse import explain_parse_cause
+from lib.git_command_parse import GitInvocation, explain_parse_cause
 from lib.git_operation_state import (
     _OP_CHERRY_PICK,
     _OP_MERGE,
@@ -26,6 +26,28 @@ _SEQUENTIAL_EXECUTION_NOTICE = (
     "執行時看不到同一命令內尚未發生的 add／restore，前段動作不會真的"
     "執行，被擋下時容易誤以為前面步驟已經做過"
 )
+
+_CLI_COMMIT_HINT = (
+    "\n也可改用不經共用 index 的命令，一次完成 staging、核對與提交：\n"
+    "  ticket track commit <票號> -m \"訊息\" -- <檔案>    "
+    "# 檔案在票的 where.files 內，或是該票的票檔\n"
+    "  ticket track commit-files -m \"訊息\" -- <檔案>     # 沒有對應的票；跨進行中派發的清單會被拒絕\n"
+    "要接著推送時，在同一行後面加 && git push\n"
+)
+
+
+def _build_commit_push_break_deny_message() -> str:
+    """commit 以分號或換行接 push 時的 DENY 訊息。"""
+    return (
+        "[commit 以分號或換行接 push，被阻擋]\n\n"
+        "理由：分號與換行不看前一個命令的結束碼，提交失敗後仍會推送。\n\n"
+        "三個出口擇一：\n"
+        "  1. 改用 `&&` 相連：git commit -m \"訊息\" && git push\n"
+        "     （commit 與 push 之間的陳述也要以 `&&` 相連，且 commit 不接管線）\n"
+        "  2. 分成兩個 Bash 呼叫，讀過提交的結束碼再推送\n"
+        "  3. 改用 ticket track commit <票號> -m \"訊息\" -- <檔案> && git push"
+        "（沒有票時用 ticket track commit-files）\n"
+    )
 
 
 def _build_merge_in_progress_deny_message() -> str:
@@ -225,6 +247,7 @@ def _build_deny_message(staged_files: List[str], dispatches: List[Dict]) -> str:
         "改讀 working tree 全文，同樣會吸入他人未 stage 的編輯，危害更大；"
         "也不建議用 `git commit -a` 繞過拆分——並行期 `-a` 同樣套用本節"
         "內容安全性驗證，範圍仍需落在單一派發宣告內才會放行）\n"
+        + _CLI_COMMIT_HINT
     )
 
 
@@ -255,6 +278,7 @@ def _build_all_flag_deny_message(content_files: List[str], dispatches: List[Dict
         "建議改用精確 add + 裸 commit，依範圍拆分為多次提交（不要用 -a"
         f"一次提交，各自皆會通過放行路徑一，{_SEQUENTIAL_EXECUTION_NOTICE}）：\n"
         f"{instructions_block}\n"
+        + _CLI_COMMIT_HINT
     )
 
 
@@ -266,6 +290,7 @@ def _build_warn_message() -> str:
         "誤觸跨 ticket 汙染（不要用 `-- <pathspec>` / `--only` / `-o` 限縮"
         "範圍，那會丟棄 index 改讀 working tree 全文，風險更高）：\n"
         "  git diff --cached --name-only   # 核對 index 只含你的檔案\n"
+        + _CLI_COMMIT_HINT
     )
 
 
@@ -293,6 +318,7 @@ def _build_index_discarding_deny_message(dispatch_count: int) -> str:
         '  git commit -m "你的訊息"        # 裸 commit（不帶 pathspec）\n\n'
         "若裸 commit 仍被本 hook 阻擋，代表 index 混入非本票內容，先用"
         "`git restore --staged <path>` 移除後再重試。\n"
+        + _CLI_COMMIT_HINT
     )
 
 
@@ -313,13 +339,40 @@ def _build_parse_failure_deny_message(dispatch_count: int, cause: Optional[str] 
     )
 
 
+def _build_undecided_push_deny_message(invocation: GitInvocation) -> str:
+    """提交目標看不出來而同一命令出現推送字樣時的 DENY 訊息。"""
+    return (
+        "[提交目標無法靜態解析而同一命令出現推送字樣，被阻擋]\n\n"
+        f"看不出這次提交作用在哪個 repo：{' '.join(invocation.statement)[:200]}\n\n"
+        "推送字樣指 push 或 version-release。提交可以復原，推送出去不行。擇一改寫：\n"
+        "  1. 目錄改用字面絕對路徑：git -C /abs/path commit ...\n"
+        "  2. 把推送移到下一次 Bash 呼叫\n"
+    )
+
+
+def _build_undecided_note(invocation: GitInvocation) -> str:
+    """並行期提交目標看不出來時給模型的提醒（放行）。"""
+    return (
+        f"[bare-commit-guard] 看不出這次提交作用在哪個 repo：{' '.join(invocation.statement)[:200]}。"
+        "本次放行，沒有核對 staged 範圍。提交後以 git show --stat 確認只含自己的檔案。"
+    )
+
+
+def _build_unparsed_note(cause: Optional[str] = None) -> str:
+    """並行期命令無法切分時給模型的提醒（放行）。"""
+    return (
+        "[bare-commit-guard] 命令含 git 字樣而無法安全解析，本次放行，沒有檢查是否為裸 commit。"
+        f"{explain_parse_cause(cause)}若其中有 git commit，執行後以 git show --stat 確認只含自己的檔案。"
+    )
+
+
 def _build_parse_failure_warn_message(cause: Optional[str] = None) -> str:
     """組出「命令含 git 字樣但無法安全解析」的 WARN 訊息（非並行期）。"""
     return (
         "[提醒] 本次命令含 git 字樣，但無法安全解析其結構。"
         "目前無並行派發活躍記錄，本次放行。"
         f"{explain_parse_cause(cause)}"
-        "並行期同類命令會被阻擋。\n"
+        "並行期同類命令出現推送字樣時會被阻擋。\n"
     )
 
 
@@ -334,4 +387,5 @@ def _build_index_discarding_warn_message() -> str:
         "  git add <你的確切檔案>\n"
         "  git diff --cached --name-only   # 核對 index 只含你的檔案\n"
         '  git commit -m "你的訊息"        # 裸 commit\n'
+        + _CLI_COMMIT_HINT
     )

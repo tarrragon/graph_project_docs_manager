@@ -13,8 +13,10 @@ main-thread-edit-restriction-hook.py 僅註冊於 Edit/Write/MultiEdit，可被 
 """
 
 import importlib.util
+import json
 import logging
 import os
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -31,6 +33,8 @@ spec = importlib.util.spec_from_file_location(
 )
 hook_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook_module)
+
+import lib.bash_write_targets as targets_module  # noqa: E402  搬移後的命令解析與路徑解析所在
 
 _REPO_ROOT = hook_dir.parent.parent  # 本 checkout 根目錄（含 .git）
 _extract_candidate_paths = hook_module._extract_candidate_paths
@@ -425,7 +429,7 @@ def _work_units(cmd, rescan_sed=False):
     import sys as _sys
     visited = [0]
     calls = [0]
-    original = hook_module._scan_sed
+    original = targets_module._scan_sed
 
     def counting_sed(toks, j, out):
         visited[0] += len(toks) - j
@@ -437,7 +441,7 @@ def _work_units(cmd, rescan_sed=False):
         if event in ("call", "c_call"):
             calls[0] += 1
 
-    with patch.object(hook_module, "_scan_sed", counting_sed):
+    with patch.object(targets_module, "_scan_sed", counting_sed):
         _sys.setprofile(profiler)
         try:
             _extract_candidate_paths(cmd)
@@ -552,6 +556,21 @@ def checkout(tmp_path):
 
 def _scope(cmd, cwd, logger):
     return hook_module._find_scope_violation(cmd, str(cwd), logger)
+
+
+class TestUnquotedHeredocVariableExpansion:
+    """3.7.0-W1-128：不加引號 heredoc 先做同命令變數展開（正向對照 + 加引號負向對照）。"""
+
+    _BODY = 'p = "$W/lib/x.dart"\nopen(p, "w").write("x")\n'
+
+    def _cmd(self, root, delimiter):
+        return f"W={root}; python3 - <<{delimiter}\n{self._BODY}EOF\n"
+
+    def test_unquoted_denied(self, checkout, logger):
+        assert _scope(self._cmd(checkout, "EOF"), checkout, logger) == "lib/x.dart"
+
+    def test_quoted_not_expanded(self, checkout, logger):
+        assert _scope(self._cmd(checkout, "'EOF'"), checkout, logger) is None
 
 
 class TestScopeViolationDenied:
@@ -744,8 +763,8 @@ class TestSiblingWorktreeScope:
     def test_same_repo_predicate_contrast(self, repo_pair, tmp_path):
         main_repo, sibling = repo_pair
         other = _make_repo(tmp_path, "proj-other")
-        assert hook_module._same_repo(str(sibling), str(main_repo)) is True
-        assert hook_module._same_repo(str(other), str(main_repo)) is False
+        assert targets_module._same_repo(str(sibling), str(main_repo)) is True
+        assert targets_module._same_repo(str(other), str(main_repo)) is False
 
     def test_routine_commands_allowed(self, repo_pair, logger):
         main_repo, sibling = repo_pair
@@ -925,6 +944,19 @@ class TestDenyMessage:
         assert "不得改用其他 Bash 寫法" in out and "python heredoc" in out
         assert "NeedsContext" in out and "回報 PM" in out
         assert "ticket track move-lines" in out and "where.files" in out
+
+    def test_deny_reason_names_scratch_locations(self, monkeypatch, capsys):
+        """停手回報之後指明排查檔的放置位置，且不宣稱 consumer 已列入。"""
+        import io
+        import json as json_mod
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json_mod.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": "rm test/probe_test.dart"},
+             "agent_id": "sub-1", "cwd": str(_REPO_ROOT)})))
+        with patch.object(hook_module, "get_current_branch", return_value="main"):
+            assert main() == 2
+        out = capsys.readouterr().out
+        assert ("停手回報。下次的排查檔改放 session 暫存區，或專案根的 scratch/"
+                "（框架要求以 /scratch/ 列入 .gitignore）。") in out
 
 
 class TestExemptionNarrowing:
@@ -1470,12 +1502,13 @@ class TestPossibleValueSets:
         cmd = "if true; then\ntrue\nfi\nF=lib/a\nF=/tmp/x\necho x > $F"
         assert _scope(cmd, checkout, logger) is None
 
-    def test_combination_limit_blocks_conservatively(self, checkout, logger):
+    def test_combination_limit_reminds(self, checkout, logger):
         cmd = ("A=/tmp/a; true && A=/tmp/b; true && A=/tmp/c; "
                "B=/tmp/a; true && B=/tmp/b; true && B=/tmp/c; "
                "C=/tmp/a; true && C=/tmp/b; true && C=/tmp/c; "
                "echo x > $A/$B/$C")
-        assert _scope(cmd, checkout, logger) == "lib/_bash_guard_combination_overflow"
+        hit, reminded = _judge(cmd, checkout, logger)
+        assert (hit, reminded[0]) == (None, "lib/_bash_guard_combination_overflow")
 
     def test_within_limit_all_outside_allowed(self, checkout, logger):
         cmd = "A=/tmp/a; true && A=/tmp/b; B=/tmp/a; true && B=/tmp/b; echo x > $A/$B"
@@ -1539,18 +1572,18 @@ class TestWindowsProjectRoot:
     _WIN_ROOT = "D:\\side\\termchat"
 
     def test_resolve_candidate_does_not_raise_on_backslash_root(self, tmp_path):
-        result = hook_module._resolve_candidate(
+        result = targets_module._resolve_candidate(
             "$CLAUDE_PROJECT_DIR/lib/x.py", "", str(tmp_path), self._WIN_ROOT)
         assert result is not None
 
     def test_resolve_candidate_keeps_backslash_root_verbatim(self, tmp_path):
-        result = hook_module._resolve_candidate(
+        result = targets_module._resolve_candidate(
             "${CLAUDE_PROJECT_DIR}/lib/x.py", "", str(tmp_path), self._WIN_ROOT)
         assert result.endswith(self._WIN_ROOT + "/lib/x.py")
 
     def test_resolve_candidate_posix_root_unchanged(self, tmp_path):
         root = str(tmp_path / "proj")
-        result = hook_module._resolve_candidate(
+        result = targets_module._resolve_candidate(
             "$CLAUDE_PROJECT_DIR/lib/x.py", "", str(tmp_path), root)
         assert result == os.path.realpath(os.path.join(root, "lib/x.py"))
 
@@ -1584,7 +1617,7 @@ class TestWindowsPathSemantics:
             def __getattr__(self, name):
                 return getattr(os, name)
 
-        monkeypatch.setattr(hook_module, "os", _OsProxy())
+        monkeypatch.setattr(targets_module, "os", _OsProxy())
 
     @pytest.mark.parametrize("cwd,cmd,expected", [
         (_ROOT, "echo x > lib/a.py", "lib/a.py"),
@@ -1629,6 +1662,25 @@ class TestOpaquePythonWriteTargets:
     def test_opaque_write_with_scope_clue_denied(self, name, logger):
         assert _scope(self._DENIED[name], _REPO_ROOT, logger) is not None
 
+    # 3.6.0-W1-263：Path 串接／Path 變數的 .open(寫入模式)，目標不明時與 write_text 同走線索
+    @staticmethod
+    def _path_open(call):
+        return ("for f in .claude/a .claude/b; do\npython3 - \"$f\" <<'PY'\nimport sys\n"
+                "from pathlib import Path\nw = Path(sys.argv[1])\n" + call + "\nPY\ndone")
+
+    @pytest.mark.parametrize("call", [
+        "(w / 'x.md').open('a')", "(w / 'x.md').open('w')", "(w / 'x.md').open('x')",
+        "(w / 'x.md').open('r+')", "w.open(mode='a')",
+    ])
+    def test_path_open_write_mode_opaque_denied(self, call, logger):
+        assert _scope(self._path_open(call), _REPO_ROOT, logger) is not None
+
+    @pytest.mark.parametrize("call", [
+        "(w / 'x.md').open()", "(w / 'x.md').open('r')", "w.open('rb')",
+    ])
+    def test_path_open_read_mode_allowed(self, call, logger):
+        assert _scope(self._path_open(call), _REPO_ROOT, logger) is None
+
     def test_fstring_all_constant_resolved(self, logger):
         cmd = "python3 - <<'EOF'\nd='lib'\nn='x'\nopen(f'{d}/{n}.dart','w').write('')\nEOF"
         assert _scope(cmd, _REPO_ROOT, logger) == "lib/x.dart"
@@ -1640,8 +1692,7 @@ class TestOpaquePythonWriteTargets:
 
     def test_no_clue_collected_as_opaque(self, logger):
         """無受限路徑線索（拼接切開目錄名）→ 不擋，但列入警告。"""
-        cmd = ("python3 -c \"import pathlib\nfor n in ['x']: "
-               "pathlib.Path('li'+'b/'+n+'.dart').write_text('')\"")
+        cmd = "python3 -c \"open(input(),'w')\""
         opaque = []
         assert hook_module._find_scope_violation(cmd, str(_REPO_ROOT), logger, None, opaque) is None
         assert len(opaque) == 1
@@ -1664,8 +1715,7 @@ class TestOpaquePythonWriteTargets:
         """無線索的目標不明寫入：放行並以 additionalContext 送出警告。"""
         import io
         import json as json_mod
-        cmd = ("python3 -c \"import pathlib\nfor n in ['x']: "
-               "pathlib.Path('li'+'b/'+n+'.dart').write_text('')\"")
+        cmd = "python3 -c \"open(input(),'w')\""
         payload = {"tool_name": "Bash", "tool_input": {"command": cmd},
                    "cwd": str(_REPO_ROOT), "agent_id": "a-1"}
         monkeypatch.setattr(sys, "stdin", io.StringIO(json_mod.dumps(payload)))
@@ -1733,8 +1783,9 @@ class TestPythonScriptFileTargets:
         assert _scope(cmd, checkout, logger) is None
 
     def test_unreadable_script_takes_scope_argv(self, checkout, logger):
-        """腳本讀不到（不存在）時，argv 中受限範圍的字面路徑納入候選。"""
-        assert _scope("python3 tool/missing.py lib/a.dart", checkout, logger) == "lib/a.dart"
+        """腳本讀不到（不存在）時，argv 中受限範圍的字面路徑納入候選（只提醒）。"""
+        hit, reminded = _judge("python3 tool/missing.py lib/a.dart", checkout, logger)
+        assert (hit, reminded[0]) == (None, "lib/a.dart")
 
     @pytest.mark.parametrize("prefix", ["$CLAUDE_PROJECT_DIR", "${CLAUDE_PROJECT_DIR}"])
     def test_project_dir_prefixed_script_is_read(self, prefix, checkout, logger, monkeypatch):
@@ -1756,6 +1807,148 @@ class TestPythonScriptFileTargets:
         """WB-08 正向對照維持 deny。"""
         cmd = "python3 - <<'EOF'\nopen('lib/a.dart','w').write('x')\nEOF"
         assert _scope(cmd, checkout, logger) == "lib/a.dart"
+
+    @pytest.mark.parametrize("prefix", [
+        "uv --directory \"$NOPE_D\" run",
+        "uv --directory=\"$NOPE_D\" run",
+        "uv --directory \"$(pwd)\" run",
+        "uv run --directory \"$NOPE_D\"",
+    ])
+    @pytest.mark.parametrize("loop", [False, True])
+    def test_uv_unknown_directory_keeps_absolute_scope_argv(self, prefix, loop, checkout, logger):
+        """uv 的目錄看不出來時腳本內容取不到；絕對受限引數與目錄無關，仍列為提醒。"""
+        cmd = "%s python x.py %s/.claude/hooks/a.py" % (prefix, checkout)
+        if loop:
+            cmd = "for NOPE_D in a b; do %s; done" % cmd
+        hit, reminded = _judge(cmd, checkout, logger)
+        assert (hit, reminded[0]) == (None, ".claude/hooks/a.py")
+
+    @staticmethod
+    def _chain(body, arg=""):
+        return "cat > tool/e.py <<'EOF'\n%sEOF\npython3 tool/e.py %s" % (body, arg)
+
+    def test_chain_created_read_script_allowed(self, checkout, logger):
+        """同命令建立的唯讀腳本帶受限路徑引數：依正文判定，不擋。"""
+        assert _scope(self._chain(_READ_SCRIPT, ".claude/hooks"), checkout, logger) is None
+
+    def test_chain_created_write_script_denied(self, checkout, logger):
+        """正向對照（E2）：同一引數、寫入 argv 的腳本仍擋。"""
+        assert _scope(self._chain(_WRITE_SCRIPT, ".claude/hooks"), checkout, logger) == ".claude/hooks"
+
+    def test_chain_created_script_writes_sibling_worktree_denied(self, repo_pair, logger):
+        main_repo, sibling = repo_pair
+        body = "open('%s/.claude/scripts/x.py', 'w').write('x')\n" % sibling
+        assert _scope(self._chain(body), main_repo, logger) == ".claude/scripts/x.py"
+
+    def test_missing_script_without_scope_argv_warns(self, checkout, capsys, monkeypatch):
+        """腳本不存在、argv 不帶受限路徑：放行，並以 additionalContext 告知。"""
+        import io
+        import json as json_mod
+        payload = {"tool_name": "Bash", "tool_input": {"command": "python3 tool/missing.py a"},
+                   "cwd": str(checkout), "agent_id": "a-1"}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json_mod.dumps(payload)))
+        with patch.object(hook_module, "is_subagent_environment", return_value=True):
+            code = main()
+        out = capsys.readouterr().out.strip()
+        assert code == 0
+        assert out, "應輸出 opaque 警告"
+        hso = json_mod.loads(out.splitlines()[-1])["hookSpecificOutput"]
+        assert "permissionDecision" not in hso
+        assert "tool/missing.py" in hso["additionalContext"]
+
+    _LITERAL = "open('.claude/scripts/x.py', 'w').write('x')\n"
+    _UNCLEAR = "import sys\nn = 'a' + sys.argv[1]\nopen(n[1:], 'w').write('x')\n"
+    _HOOKS = ".claude/hooks"
+
+    @pytest.mark.parametrize("name,cmd,expected", [
+        ("chain-literal", _chain.__func__(_LITERAL), "deny"),
+        ("chain-tee-literal", "tee tool/e.py <<'EOF'\n%sEOF\npython3 tool/e.py" % _LITERAL, "deny"),
+        ("chain-outside", _chain.__func__("open('/tmp/r', 'w').write('x')\n"), "allow"),
+        ("chain-read-scope-argv", _chain.__func__(_READ_SCRIPT, _HOOKS), "allow"),
+        ("chain-write-scope-argv", _chain.__func__(_WRITE_SCRIPT, _HOOKS), "deny"),
+        ("chain-unclear-scope-argv", _chain.__func__(_UNCLEAR, _HOOKS), "deny"),
+        ("chain-delete-scope-argv",
+         _chain.__func__("import os, sys\nos.remove(sys.argv[1])\n", _HOOKS), "deny"),
+        ("chain-subprocess-plain-argv",
+         _chain.__func__("import subprocess, sys\nsubprocess.run(['ls', sys.argv[1]])\n", "a"), "allow"),
+        ("chain-then-curl-scope-argv",
+         _chain.__func__(_READ_SCRIPT, "a") + "\ncurl -s -o tool/e.py u\npython3 tool/e.py " + _HOOKS, "warn"),
+        ("chain-then-curl-plain-argv",
+         _chain.__func__(_READ_SCRIPT, "a") + "\ncurl -s -o tool/e.py u\npython3 tool/e.py a", "allow"),
+        ("chain-unclear-plain-argv", _chain.__func__(_UNCLEAR, "a"), "warn"),
+        ("chain-then-append-scope-argv",
+         _chain.__func__(_READ_SCRIPT, "a") + "\necho x >> tool/e.py\npython3 tool/e.py " + _HOOKS, "warn"),
+        ("missing-scope-argv", "python3 tool/none.py " + _HOOKS, "warn"),
+        ("missing-plain-argv", "python3 tool/none.py a", "warn"),
+        ("unset-var-scope-argv", "python3 $U/e.py " + _HOOKS, "warn"),
+        ("unset-var-plain-argv", "python3 $U/e.py a", "warn"),
+        ("unknown-cd-scope-argv", "cd $U; python3 e.py " + _HOOKS, "warn"),
+        ("unknown-cd-plain-argv", "cd $U; python3 e.py a", "warn"),
+        ("on-disk-read-scope-argv", "python3 tool/read.py " + _HOOKS, "allow"),
+        ("on-disk-unclear-scope-argv", "python3 tool/unclear.py " + _HOOKS, "allow"),
+        ("echo-created-plain-argv", "echo 'x' > tool/e.py; python3 tool/e.py a", "warn"),
+        ("uv-directory-relative-script", "uv --directory tool run python read.py a", "allow"),
+        ("uv-run-directory-relative-script", "uv run --directory=tool python read.py a", "allow"),
+        ("uv-directory-missing-script", "uv --directory tool run python none.py a", "warn"),
+        ("stdin-heredoc-literal", "python3 - <<'EOF'\n%sEOF" % _LITERAL, "deny"),
+        ("module-form-scope-argv", "python3 -m pytest .claude/hooks/tests", "allow"),
+    ])
+    def test_input_category_inventory(self, name, cmd, expected, checkout, logger):
+        """輸入類別盤點：每類輸入的判定（deny 擋下、warn 放行並警告、allow 放行）。"""
+        self._script(checkout, "read.py", _READ_SCRIPT)
+        self._script(checkout, "unclear.py", self._UNCLEAR)
+        opaque, doubts = [], []
+        hit = hook_module._find_scope_violation(cmd, str(checkout), logger, None, opaque, doubts=doubts)
+        actual = "deny" if hit else ("warn" if opaque or doubts else "allow")
+        assert (name, actual) == (name, expected)
+
+
+class TestAssignedVariableScriptPath:
+    """3.7.0-W1-130：腳本路徑含同命令賦值變數時先展開再讀腳本（E2：仍擋輸入各斷言為擋）。"""
+
+    _WRAP = (
+        "import os, tempfile\n"
+        "path = os.path.join(tempfile.gettempdir(), 'state')\n"
+        "os.replace(path + '.tmp', path)\n")
+
+    def _wrap(self, checkout):
+        path = checkout / "tool" / "wrap.py"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(self._WRAP)
+
+    @pytest.mark.parametrize("sub", ["", "sub"])
+    def test_assigned_script_path_wrapper_allowed(self, sub, checkout, logger):
+        self._wrap(checkout)
+        cwd = checkout / sub if sub else checkout
+        cwd.mkdir(exist_ok=True)
+        cmd = "W=%s; python3 $W/tool/wrap.py 600 -- uv --directory $W/.claude/skills/doc run pytest" % checkout
+        assert _scope(cmd, cwd, logger) is None
+
+    def test_literal_path_wrapper_allowed(self, checkout, logger):
+        self._wrap(checkout)
+        cmd = "python3 %s/tool/wrap.py 600 -- uv --directory .claude/skills/doc run pytest" % checkout
+        assert _scope(cmd, checkout, logger) is None
+
+    def test_assigned_redirect_still_denied(self, checkout, logger):
+        self._wrap(checkout)
+        assert _scope("W=%s; echo x > $W/.claude/a.md" % checkout, checkout, logger) == ".claude/a.md"
+
+    def test_assigned_missing_script_still_reminds(self, checkout, logger):
+        cmd = "W=%s; python3 $W/tool/none.py --claude-dir $W/.claude" % checkout
+        hit, reminded = _judge(cmd, checkout, logger)
+        assert (hit, reminded[0]) == (None, ".claude")
+
+    def test_literal_wrapper_cp_still_denied(self, checkout, logger):
+        cmd = "python3 tool/run-with-timeout.py 600 -- cp /tmp/a .claude/x.md"
+        assert _scope(cmd, checkout, logger) is not None
+
+    @pytest.mark.parametrize("assign", ["", "W=$(pwd); ", "W=`pwd`; "])
+    def test_expansion_failure_reminds(self, assign, checkout, logger):
+        """未定義變數、命令替換：路徑無法展開，判不出而提醒。"""
+        self._wrap(checkout)
+        cmd = "%spython3 $W/tool/wrap.py 600 -- uv run pytest .claude/hooks/tests" % assign
+        hit, reminded = _judge(cmd, checkout, logger)
+        assert (hit, reminded[0]) == (None, ".claude/hooks/tests")
 
 
 class TestMoveSourceAndRemoveTargets:
@@ -1855,8 +2048,9 @@ class TestCdVariableShift:
         "cd $UNKNOWN && echo x > lib/a",
         "cd - && echo > lib/a",
     ])
-    def test_unresolved_cd_with_restricted_literal_denied(self, cmd, checkout, logger):
-        assert _scope(cmd, checkout, logger) is not None
+    def test_unresolved_cd_with_restricted_literal_reminds(self, cmd, checkout, logger):
+        hit, reminded = _judge(cmd, checkout, logger)
+        assert hit is None and reminded[0] in (".claude/a.py", "lib/a")
 
     @pytest.mark.parametrize("cmd", [
         "cd $UNKNOWN && echo x > out.txt",
@@ -1887,7 +2081,7 @@ class TestAssignmentValueAsClue:
 
     @pytest.mark.parametrize("sep", ["\n", "; "])
     def test_assignment_into_claude_denied(self, sep, checkout, logger):
-        assert _scope(self._incident("%s/.claude" % checkout, sep), checkout, logger) == ".claude"
+        assert _scope(self._incident("%s/.claude" % checkout, sep), checkout, logger) == ".claude/__unknown__.md"
 
     def test_assignment_outside_checkout_allowed(self, checkout, logger):
         assert _scope(self._incident("/tmp/scratch/.claude"), checkout, logger) is None
@@ -1898,9 +2092,767 @@ class TestAssignmentValueAsClue:
 
     def test_clue_via_other_variable_expanded(self, checkout, logger):
         cmd = "R=%s; W=$R/.claude\npython3 - \"$W\" <<'PY'\n%s\nPY" % (checkout, _OPAQUE_ARGV_WRITE)
-        assert _scope(cmd, checkout, logger) == ".claude"
+        assert _scope(cmd, checkout, logger) == ".claude/__unknown__.md"
 
     def test_log_targets_have_no_assignment_prefix(self, checkout):
         targets = hook_module._extract_candidate_paths(self._incident("%s/.claude" % checkout))
         assert not any(t.startswith("W=") for t in targets)
         assert "%s/.claude" % checkout in targets
+
+
+class TestDoubleQuotedDashCVariableExpansion:
+    """3.7.0-W1-131：雙引號 python -c 先做同命令變數展開（正向對照 + 單引號負向對照）。"""
+
+    _SRC = "open('$W/.claude/zz.md','w')"
+
+    def _cmd(self, root, quote):
+        return f"W={root}; python3 -c {quote}{self._SRC}{quote}"
+
+    def test_double_quoted_denied(self, checkout, logger):
+        assert _scope(self._cmd(checkout, '"'), checkout, logger) == ".claude/zz.md"
+
+    def test_single_quoted_not_expanded(self, checkout, logger):
+        assert _scope(self._cmd(checkout, "'"), checkout, logger) != ".claude/zz.md"
+
+
+# ============================================================================
+# 3.10.0-W1-564：目標只能靜態推出前半段時，以已知目錄判定
+# ============================================================================
+
+def _py(body):
+    return "python3 - <<'PY'\nimport os, sys, tempfile\nfrom pathlib import Path\n" + body + "\nPY"
+
+
+_PARTIAL_FORMS = {
+    "os_path_join": "n = input()\nopen(os.path.join('{a}', '{b}', n + '.py'), 'w')",
+    "path_segments": "(Path('{a}') / '{b}' / input()).write_text('')",
+    "concat": "d = '{a}' + '/{b}/'\nopen(d + input(), 'w')",
+    "loop_constants": "for n in ['x.py', 'y.py']:\n    open(os.path.join('{a}', '{b}', n), 'w')",
+    "fstring": "d = '{a}/{b}'\nopen(f'{{d}}/{{input()}}.py', 'w')",
+    "glob": "for p in Path('{a}/{b}').glob('*.py'):\n    p.write_text('')",
+    "joined_name": "base = os.path.join('{a}', '{b}')\nfor n in os.listdir('.'):\n    open(os.path.join(base, n), 'w')",
+}
+
+
+class TestPartialPathTargets:
+    @pytest.mark.parametrize("name", sorted(_PARTIAL_FORMS))
+    def test_t2_restricted_directory_denied(self, name, checkout, logger):
+        body = _PARTIAL_FORMS[name].format(a=".claude", b="lib")
+        rel = _scope(_py(body), checkout, logger)
+        assert rel is not None and rel.startswith(".claude/lib/")
+
+    def test_t2_script_created_in_same_command_denied(self, checkout, logger):
+        body = _PARTIAL_FORMS["os_path_join"].format(a=".claude", b="lib")
+        cmd = "cat > tool.py <<'PY'\nimport os\n%s\nPY\npython3 tool.py" % body
+        assert _scope(cmd, checkout, logger) == ".claude/lib/__unknown__.md"
+
+    def test_t2_existing_script_outside_checkout_denied(self, checkout, tmp_path_factory, logger):
+        script = tmp_path_factory.mktemp("outside") / "fix.py"
+        script.write_text("import os\n" + _PARTIAL_FORMS["os_path_join"].format(a=".claude", b="lib"))
+        assert _scope("python3 %s" % script, checkout, logger) == ".claude/lib/__unknown__.md"
+
+    def test_t6_existing_script_inside_checkout_allowed(self, checkout, logger):
+        script = checkout / "tool.py"
+        script.write_text("import os\n" + _PARTIAL_FORMS["os_path_join"].format(a=".claude", b="lib"))
+        assert _scope("python3 tool.py", checkout, logger) is None
+
+    @pytest.mark.parametrize("body", [
+        "d = Path('docs/work-logs') / 'v3/v3.11/v3.11.0' / 'tickets'\nopen(d / os.environ['N'], 'w')",
+        "d = 'docs/work-logs/' + 'v3/v3.11/v3.11.0' + '/tickets/'\nopen(d + os.environ['N'], 'w')",
+        "d = os.path.join('docs/work-logs', 'v3/v3.11/v3.11.0', 'tickets')\nopen(os.path.join(d, input()), 'w')",
+        "for v in ['v3.11.0']:\n    open(os.path.join('docs/work-logs/v3/v3.11', v, 'tickets', input()), 'w')",
+    ])
+    def test_t3_ticket_dir_edit_guard_process_denies(self, body, checkout):
+        payload = {"tool_name": "Bash", "tool_input": {"command": _py(body)}, "cwd": str(checkout)}
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(checkout))
+        proc = subprocess.run(
+            [sys.executable, str(hook_dir / "bash-edit-guard-hook.py")],
+            input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=60,
+        )
+        assert '"deny"' in proc.stdout, (proc.returncode, proc.stdout, proc.stderr[-500:])
+
+    @pytest.mark.parametrize("cmd", [
+        _py("(Path.cwd() / 'lib' / input()).write_text('')"),
+        _py("open(os.getcwd() + '/lib/' + input(), 'w')"),
+        "python3 -c \"from pathlib import Path\n(Path.cwd()/'lib'/input()).write_text('')\"",
+    ])
+    def test_t4_cwd_based_directory_denied(self, cmd, checkout, logger):
+        assert _scope(cmd, checkout, logger) == "lib/__unknown__.md"
+
+    @pytest.mark.parametrize("literal", ["", "\nopen('lib/a.dart', 'w')"])
+    def test_t7_deep_nesting_does_not_raise(self, literal, checkout, logger):
+        body = "x = %s\nopen(x, 'w')%s" % (" + ".join(["'a'"] * 3000), literal)
+        cmd = "python3 -c \"%s\"" % body
+        assert _scope(cmd, checkout, logger) == ("lib/a.dart" if literal else None)
+
+    @pytest.mark.parametrize("body", [
+        "d = tempfile.mkdtemp()\nopen(os.path.join(d, '.claude/lib/x.py'), 'w')",
+        "d = tempfile.gettempdir()\nopen(d + '/' + input(), 'w')\nprint('.claude/lib/x')",
+        "with tempfile.TemporaryDirectory() as d:\n    open(os.path.join(d, input()), 'w')\nprint('lib/x')",
+        "fd, p = tempfile.mkstemp()\nopen(p, 'w')\nprint('lib/x')",
+        "with tempfile.NamedTemporaryFile() as f:\n    open(f.name, 'w')\nprint('lib/x')",
+    ])
+    def test_t8_tempfile_target_allowed(self, body, checkout, logger):
+        assert _scope(_py(body), checkout, logger) is None
+
+    def test_tempfile_with_restricted_dir_argument_denied(self, checkout, logger):
+        body = "fd, p = tempfile.mkstemp(dir='.claude/lib')\nopen(p, 'w')"
+        assert _scope(_py(body), checkout, logger) is not None
+
+    def test_t11_function_parameter_still_uses_clue(self, checkout, logger):
+        body = "w = '/tmp/'\ndef rep(w):\n    open(w + input(), 'w')\nrep('.claude/agents/x.yaml')"
+        assert _scope(_py(body), checkout, logger) is not None
+
+    def test_t13_only_root_known_uses_clue(self, checkout, logger):
+        body = "def rep(n):\n    (Path.cwd() / n).write_text('')\nrep('.claude/agents/x.yaml')"
+        assert _scope(_py(body), checkout, logger) == ".claude/agents/x.yaml"
+
+    def test_each_possible_binding_is_checked(self, checkout, logger):
+        body = "if input():\n    d = 'lib/'\nelse:\n    d = '/tmp/'\nopen(d + input(), 'w')"
+        assert _scope(_py(body), checkout, logger) == "lib/__unknown__.md"
+
+    def test_exempt_complete_path_allowed(self, checkout, logger):
+        body = "(Path.cwd() / '.claude' / 'pm-status.json').write_text('')"
+        assert _scope(_py(body), checkout, logger) is None
+
+    def test_missing_directory_outside_temp_uses_clue(self, checkout, logger):
+        body = "open('/nonexistent_564/wt/' + input(), 'w')\nx = 'lib/a.dart'"
+        assert _scope(_py(body), checkout, logger) == "lib/a.dart"
+
+    def test_ancestor_of_checkout_uses_clue(self, checkout, logger):
+        body = "open('%s/' + input(), 'w')\nx = 'lib/a.dart'" % checkout.parent
+        assert _scope(_py(body), checkout, logger) == "lib/a.dart"
+
+    def test_known_unrestricted_directory_skips_clue(self, checkout, logger):
+        (checkout / "docs").mkdir()
+        body = "open('docs/' + input(), 'w')\nprint('lib/a.dart')"
+        assert _scope(_py(body), checkout, logger) is None
+
+
+# ============================================================================
+# 目標不明時的線索範圍、python 字樣的非執行命令、子殼內賦值
+# ============================================================================
+
+
+_UNKNOWN_WRITE = "python3 -c \"open(input(),'w')\""
+
+
+def _verdict(cmd, cwd, logger):
+    """回傳 (命中的受限路徑或 None, opaque 警告筆數)。"""
+    opaque = []
+    hit = hook_module._find_scope_violation(cmd, str(cwd), logger, None, opaque)
+    return hit, len(opaque)
+
+
+class TestOwnStatementClues:
+    """線索只取本陳述的引數與它用到的變數值，排除只用於比較、比對、列印的字串。"""
+
+    @pytest.mark.parametrize("body", [
+        "out = input()\nrows = [l for l in open('docs/t.yaml') if '.claude/hooks/' in l]\nopen(out, 'w')",
+        "p = input()\nif p == 'lib/a.dart' or p in ('test/a', 'lib/b'):\n    pass\nopen(p, 'w')",
+        "p = input()\np.startswith('.claude/hooks/')\nre.search('lib/x', p)\nopen(p, 'w')",
+        "p = input()\np.replace('lib/a', 'x')\np.split('lib/')\nopen(p, 'w')",
+        "print('lib/a.dart', len('lib/b'), repr('test/c'), isinstance('lib/d', str))\nopen(input(), 'w')",
+        "open('.claude/hooks/x.py').read()\nopen(input(), 'w')",
+    ])
+    def test_t9_compare_match_print_strings_warn_only(self, body, checkout, logger):
+        # 不用 _py：它 import tempfile，會使暫存區提示抑制警告
+        cmd = "python3 - <<'PY'\nimport re\n" + body + "\nPY"
+        assert _verdict(cmd, checkout, logger) == (None, 1)
+
+    @pytest.mark.parametrize("cmd", [
+        "cp lib/a.dart /tmp/a.dart && " + _UNKNOWN_WRITE,
+        "python3 .claude/hooks/acceptance-gate-hook.py; " + _UNKNOWN_WRITE,
+        "W=lib/a.dart; cat $W; " + _UNKNOWN_WRITE,
+        "for f in lib/a.dart; do cat $f; done; " + _UNKNOWN_WRITE,
+    ])
+    def test_t10_other_statement_tokens_warn_only(self, cmd, checkout, logger):
+        hook = checkout / ".claude" / "hooks" / "acceptance-gate-hook.py"
+        hook.parent.mkdir(parents=True)
+        hook.write_text("print(1)\n")
+        assert _verdict(cmd, checkout, logger) == (None, 1)
+
+    def test_t1_literal_target_denied(self, checkout, logger):
+        assert _scope("cp /tmp/a lib/a.dart && " + _UNKNOWN_WRITE, checkout, logger) == "lib/a.dart"
+
+    @pytest.mark.parametrize("body", [
+        "def rep(p):\n    open(p, 'w')\nrep('.claude/agents/x.yaml')",
+        "def rep(p):\n    open(p, 'w')\nprint(rep('.claude/agents/x.yaml'))",
+        "open(os.path.replace(input(), '.claude/agents/x.yaml'), 'w')",
+        "p = Path(input())\np.replace('.claude/agents/x.yaml')\nopen(input(), 'w')",
+    ])
+    def test_t11_string_outside_excluded_uses_denied(self, body, checkout, logger):
+        assert _scope(_py(body), checkout, logger) is not None
+
+    @pytest.mark.parametrize("cmd", [
+        "export W=lib/a.dart; python3 -c \"import os; open(os.environ['W'],'w')\"",
+        "W=lib/a.dart python3 -c \"import os; open(os.environ['W'],'w')\"",
+        "W=lib/a.dart; export W; python3 -c \"import os; open(os.environ['W'],'w')\"",
+    ])
+    def test_t12_environment_variable_target_denied(self, cmd, checkout, logger):
+        assert _scope(cmd, checkout, logger) == "lib/a.dart"
+
+    def test_t16_unassigned_cd_variable_reminds(self, checkout, logger):
+        cmd = "cd $W && python3 .claude/scripts/run-with-timeout.py 600 -- flutter test test/a_test.dart"
+        hit, reminded = _judge(cmd, checkout, logger)
+        assert hit is None and reminded
+
+    @pytest.mark.parametrize("cmd", [
+        "for f in lib/a.dart; do python3 - \"$f\" <<'PY'\nimport sys\nopen(sys.argv[1],'w')\nPY\ndone",
+        "find .claude/lib -name '*.py' | while read f; do python3 -c \"open(input(),'w')\" \"$f\"; done",
+        "f=/tmp/x; find .claude/lib | while read f; do python3 -c \"open(input(),'w')\" \"$f\"; done",
+        "set -- lib/a.dart; python3 -c \"import sys; open(sys.argv[1],'w')\" \"$1\"",
+        "git bisect run python3 -c \"open('lib/a.dart','w')\"",
+        "F=$(echo lib/a.dart); " + _UNKNOWN_WRITE + " \"$F\"",
+        "F=`echo lib/a.dart`; " + _UNKNOWN_WRITE + " $F",
+        "A=(lib/a.dart); " + _UNKNOWN_WRITE + " ${A[0]}",
+        "D=lib; F=$D/a.dart; " + _UNKNOWN_WRITE + " $F",
+        _UNKNOWN_WRITE + " lib/a.dart",
+    ])
+    def test_variable_and_argument_clues_denied(self, cmd, checkout, logger):
+        assert _scope(cmd, checkout, logger) is not None
+
+
+class TestNonExecutingCommands:
+    """引數文字含 python 字樣的 ticket、git、grep 等命令不進入 python 分析。"""
+
+    @pytest.mark.parametrize("cmd", [
+        "ticket create --target x python y --where \".claude/lib/x.py::f\"",
+        "git grep -n python3 HEAD -- .claude/skills/line-board",
+        "git -C . grep -n python3 HEAD -- .claude/skills/line-board",
+        "git grep -n python3 HEAD -- .claude/skills/line-board | head",
+        "git log --grep python3 -- .claude/skills/line-board",
+        "rg python3 .claude/skills/line-board",
+    ])
+    def test_t14_argument_text_allowed_without_warning(self, cmd, checkout, logger):
+        assert _verdict(cmd, checkout, logger) == (None, 0)
+
+    @pytest.mark.parametrize("cmd", [
+        "git grep -n python3 HEAD -- .claude/skills/line-board; echo x > .claude/skills/line-board/a.py",
+        "git grep -n python3 HEAD > .claude/skills/line-board/out.txt",
+        "python3 -c \"open('.claude/skills/line-board/a.py','w')\"",
+        "git grep -l x | xargs sed -i 's/a/b/' .claude/hooks/a.py",
+        "git -c alias.p='!f' p python3 -c \"open('lib/a.dart','w')\"",
+        "rg --pre python3 -c \"open('lib/a.dart','w')\"",
+    ])
+    def test_writes_still_denied(self, cmd, checkout, logger):
+        assert _scope(cmd, checkout, logger) is not None
+
+
+class TestNarrowedRelease:
+    """放寬不含：資料經管線或命令替換流到寫入端、以替換組出路徑、會執行引數的 git 與 gh。"""
+
+    @pytest.mark.parametrize("cmd", [
+        "ls lib/*.dart | python3 -c \"import sys; [open(l.strip(),'w') for l in sys.stdin]\"",
+        "python3 -c \"open(input(),'w'); print('lib/a.dart')\" | xargs touch",
+        "touch $(python3 -c \"open(input(),'w'); print('lib/a.dart')\")",
+        "for f in lib/a.dart; do echo $f; done | " + _UNKNOWN_WRITE,
+        "(ls lib/a.dart) | " + _UNKNOWN_WRITE,
+    ])
+    def test_data_flow_into_writer_denied(self, cmd, checkout, logger):
+        assert _scope(cmd, checkout, logger) is not None
+
+    @pytest.mark.parametrize("cmd", [
+        _UNKNOWN_WRITE + " < <(ls lib/a.dart)",
+        "echo lib/a.dart > /tmp/w496/l2; python3 -c \"open(open('/tmp/w496/l2').read().strip(),'w')\"",
+    ])
+    def test_substitution_and_redirected_file_into_writer_denied(self, cmd, checkout, logger):
+        assert _scope(cmd, checkout, logger) is not None
+
+    @pytest.mark.parametrize("cmd", [
+        "echo lib/a.dart > /tmp/w496/l2; " + _UNKNOWN_WRITE + " < /tmp/w496/l2",
+        "echo lib/a.dart > /tmp/w496/l2; cat /tmp/w496/l2 | " + _UNKNOWN_WRITE,
+    ])
+    def test_redirected_file_read_by_shell_into_writer_denied(self, cmd, checkout, logger):
+        assert _scope(cmd, checkout, logger) == "lib/a.dart"
+
+    @pytest.mark.parametrize("reader", [
+        "{ " + _UNKNOWN_WRITE + "; } < /tmp/w496/l2",
+        "( " + _UNKNOWN_WRITE + " ) < /tmp/w496/l2",
+        "if true; then " + _UNKNOWN_WRITE + "; fi < /tmp/w496/l2",
+        "exec 3< /tmp/w496/l2; " + _UNKNOWN_WRITE + " <&3",
+    ], ids=["brace_group", "subshell", "if_block", "exec_fd"])
+    def test_list_file_path_reappearing_anywhere_denied(self, reader, checkout, logger):
+        cmd = "echo lib/a.dart > /tmp/w496/l2; " + reader
+        assert _scope(cmd, checkout, logger) == "lib/a.dart"
+
+    @pytest.mark.parametrize("cmd", [
+        "echo lib/a.dart > /tmp/w496/l2; python3 -c \"open('/tmp/w496/o.txt','w')\"",
+        "echo lib/a.dart > /tmp/w496/l2",
+    ], ids=["list_file_not_read", "list_file_only_written"])
+    def test_list_file_not_read_by_unknown_writer_allowed(self, cmd, checkout, logger):
+        assert _verdict(cmd, checkout, logger) == (None, 0)
+
+    def test_temp_input_path_does_not_silence_warning(self, checkout, logger):
+        """受限路徑只在別的陳述時不擋，但暫存區的讀取來源不代表寫入目標在暫存區。"""
+        cmd = "ls lib/a.dart; cat /tmp/w496/l2 | " + _UNKNOWN_WRITE
+        assert _verdict(cmd, checkout, logger) == (None, 1)
+
+    def test_temp_hint_without_restricted_path_stays_silent(self, checkout, logger):
+        cmd = "cat /tmp/w496/l2 | " + _UNKNOWN_WRITE
+        assert _verdict(cmd, checkout, logger) == (None, 0)
+
+    @pytest.mark.parametrize("body", [
+        "open(input().replace('tmp/', 'lib/x/'), 'w')",
+        "open(re.sub('^tmp/', 'lib/x/', input()), 'w')",
+    ])
+    def test_replacement_string_denied(self, body, checkout, logger):
+        assert _scope(_py(body), checkout, logger) is not None
+
+    @pytest.mark.parametrize("prefix", [
+        "git filter-branch --tree-filter",
+        "git -c core.pager=cat log",
+        "git --exec-path=/tmp log",
+        "git grep -Ovi",
+        "git grep --open-files-in-pager=vi",
+        "gh alias set x --shell",
+        "gh extension exec x",
+    ])
+    def test_argument_executing_git_and_gh_denied(self, prefix, checkout, logger):
+        cmd = prefix + " python3 -c \"open('lib/a.dart','w')\""
+        assert _scope(cmd, checkout, logger) == "lib/a.dart"
+
+
+class TestSubshellAssignment:
+    """子殼內的賦值在同一子殼內有效，離開子殼後只是可能值。"""
+
+    _RUN = "cd $W && python3 .claude/scripts/run-with-timeout.py 600 -- flutter test test/a_test.dart"
+
+    def _other_checkout(self, tmp_path_factory):
+        root = tmp_path_factory.mktemp("wt").resolve()
+        (root / ".git").mkdir()
+        script = root / ".claude" / "scripts" / "run-with-timeout.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("import subprocess, sys\nsubprocess.run(sys.argv[3:])\n")
+        return root
+
+    def test_t15_subshell_cd_variable_allowed_without_warning(self, checkout, tmp_path_factory, logger):
+        cmd = "(W=%s; %s)" % (self._other_checkout(tmp_path_factory), self._RUN)
+        assert _verdict(cmd, checkout, logger) == (None, 0)
+
+    @pytest.mark.parametrize("cmd", [
+        "(F=/tmp/x); echo x > lib/$F",
+        "F=lib/a; (F=/tmp/x); echo x > $F",
+        "(F=lib/a); echo x > $F",
+        "(F=lib/a; echo x > $F)",
+        "F=lib/a; (true && F=/tmp/x; echo x > $F)",
+    ])
+    def test_subshell_value_does_not_loosen_outside(self, cmd, checkout, logger):
+        assert _scope(cmd, checkout, logger) is not None
+
+    def test_script_created_in_unexecuted_subshell_still_reads_disk(self, checkout, logger):
+        (checkout / "tool.py").write_text("open('lib/a.dart', 'w')\n")
+        cmd = "false && (true; cat > tool.py <<'EOF'\nprint(1)\nEOF\n); python3 tool.py"
+        assert _scope(cmd, checkout, logger) == "lib/a.dart"
+
+
+# ============================================================================
+# 寫入目標含 shell 變數：已知受限目錄擋，未知前綴接 .claude 警告
+# ============================================================================
+
+
+def _run_hook(cmd, cwd):
+    """以獨立進程執行 hook，回傳 (結束碼, additionalContext, permissionDecision)。"""
+    payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(cwd), "agent_id": "t"}
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(cwd))
+    done = subprocess.run(
+        [sys.executable, str(hook_dir / "bash-write-boundary-guard-hook.py")],
+        input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=60)
+    specific = json.loads(done.stdout)["hookSpecificOutput"] if done.stdout.strip() else {}
+    return done.returncode, specific.get("additionalContext", ""), specific.get("permissionDecision")
+
+
+class TestVariableTargetKnownDirectory:
+    """變數之前的已知目錄在受限範圍內就擋。"""
+
+    @pytest.mark.parametrize("cmd,expected", [
+        ("for f in a b; do echo x > {root}/.claude/skills/$f; done", ".claude/skills/__unknown__.md"),
+        ("echo x > .claude/skills/$f", ".claude/skills/__unknown__.md"),
+        ("cp /tmp/a lib/$n.dart", "lib/__unknown__.md"),
+        ("echo x > $CLAUDE_PROJECT_DIR/lib/$n", "lib/__unknown__.md"),
+        ("echo x > lib/$(date).txt", "lib/__unknown__.md"),
+        ("cd $SOMEWHERE; echo x > {root}/lib/$n", "lib/__unknown__.md"),
+        ("cd .claude; echo x > hooks/$n", ".claude/hooks/__unknown__.md"),
+        # 先把受限路徑寫進檔案、之後路徑字串再出現
+        ("echo .claude/lib/x.py > /tmp/list; python3 -c \"open('.claude/lib/x.py','w')\"",
+         ".claude/lib/x.py"),
+    ])
+    def test_blocked(self, cmd, expected, checkout, logger, monkeypatch):
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(checkout))
+        assert _scope(cmd.replace("{root}", str(checkout)), checkout, logger) == expected
+
+    def test_unknown_cd_relative_variable_name_reminds(self, checkout, logger):
+        hit, reminded = _judge("cd $SOMEWHERE; echo x > lib/$n", checkout, logger)
+        assert (hit, reminded[0]) == (None, "lib/__unknown__.md")
+
+    @pytest.mark.parametrize("cmd", [
+        "echo x > .claude/plans/$n.md",
+        "rm lib/__pycache__/$n.pyc",
+        "echo x > docs/$n.md",
+        "echo x > lib$n",
+        "echo x > $n",
+        "echo x > /tmp/$n/.claude/x",
+        "echo x > \"lib/$n\nmore\"",
+        "for n in a b; do git -C $W mv .claude/a/$n.md .claude/b/$n.md; done",
+        "if true; then git mv lib/$n.dart lib/x/$n.dart; fi",
+    ])
+    def test_not_blocked(self, cmd, checkout, logger):
+        assert _scope(cmd, checkout, logger) is None
+
+
+class TestCompoundStatementGitMvControl:
+    """去掉複合命令字只影響 git mv 的認定：同位置的其他寫入仍擋。"""
+
+    @pytest.mark.parametrize("template", [
+        "for n in a b; do {write}; done",
+        "if true; then {write}; fi",
+        "{ {write}; }",
+    ], ids=["loop", "condition", "brace"])
+    @pytest.mark.parametrize("write,expected", [
+        ("cp /tmp/a .claude/b/one.md", ".claude/b/one.md"),
+        ("echo x > .claude/b/one.md", ".claude/b/one.md"),
+    ], ids=["cp", "redirect"])
+    def test_other_writes_still_blocked(self, template, write, expected, checkout, logger):
+        assert _scope(template.replace("{write}", write), checkout, logger) == expected
+
+    @pytest.mark.parametrize("cmd", [
+        "for n in a b; do git mv .claude/a/$n.md .claude/b/$n.md; done",
+        "for n in a b; do git mv .claude/a/one.md .claude/b/one.md; done",
+        "if true; then git mv .claude/a/one.md .claude/b/one.md; fi",
+        "{ git mv .claude/a/one.md .claude/b/one.md; }",
+    ], ids=["loop-variable", "loop", "condition", "brace"])
+    def test_git_mv_allowed_as_outside(self, cmd, checkout, logger):
+        assert _scope(cmd, checkout, logger) is None
+
+
+class TestVariableTargetUnknownPrefix:
+    """變數在開頭而其後接 .claude/：放行並警告，不帶 permission_decision。"""
+
+    @pytest.mark.parametrize("cmd,target", [
+        ("python3 -c \"open('$W/.claude/zz.md','w')\"", "$W/.claude/zz.md"),
+        ("echo x > $W/.claude/zz.md", "$W/.claude/zz.md"),
+        ("echo x > ${W}/.claude/zz.md", "${W}/.claude/zz.md"),
+    ])
+    def test_warns_with_target(self, cmd, target, checkout):
+        code, context, decision = _run_hook(cmd, checkout)
+        assert (code, decision) == (0, None)
+        assert context.count("目標開頭是未知變數") == 1 and target in context
+
+    @pytest.mark.parametrize("cmd", [
+        "T=$(mktemp -d); cp -R .claude/lib $T/.claude/lib",
+        "T=\"$(mktemp -d)\"; echo x > $T/.claude/x",
+        "git -C $W mv .claude/a/$n.md .claude/b/$n.md",
+        "for n in a b; do git -C $W mv .claude/a/$n.md .claude/b/$n.md; done",
+        "cd {tmp} && for i in 1; do echo x > .claude/x/f$i.txt; done",
+        "ticket track append-log 1.0.0-W1-1 --section Solution 'a > .claude/x `y`'",
+        "echo x > $W/lib/a",
+        "echo x > $W",
+    ])
+    def test_no_warning(self, cmd, checkout, tmp_path_factory):
+        other = tmp_path_factory.mktemp("repo").resolve()
+        (other / ".git").mkdir()
+        code, context, decision = _run_hook(cmd.replace("{tmp}", str(other)), checkout)
+        assert (code, context, decision) == (0, "", None)
+
+    def test_decision_log_reason(self, monkeypatch):
+        payload = {"tool_name": "Bash", "tool_input": {"command": "echo x > $W/.claude/zz.md"},
+                   "cwd": str(_REPO_ROOT), "agent_id": "t"}
+        code, line = TestDecisionLog._run(self, monkeypatch, payload, is_subagent=True)
+        assert code == 0
+        assert "reason=unknown_prefix_warning " in line
+        assert "$W/.claude/zz.md:unknown_prefix" in line
+
+
+# ============================================================================
+# 失效與折返的 cd：真實 hook 進程，命令只經 stdin 餵入、不執行
+# ============================================================================
+
+_CD_TICKET = "docs/work-logs/v0/v0.0/v0.0.1/tickets/0.0.1-W1-001.md"
+_CD_RULE = ".claude/rules/core/a.md"
+
+
+@pytest.fixture
+def cd_repo(tmp_path):
+    repo = tmp_path / "repo"
+    for sub in ("sub", "docs", ".claude/rules/core", _CD_TICKET.rsplit("/", 1)[0]):
+        (repo / sub).mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    (tmp_path / "out").mkdir()
+    (repo / "sub/w.py").write_text('open(".claude/rules/core/a.md", "w").write("x")\n')
+    (repo / "locked").mkdir(mode=0)
+    yield repo
+    (repo / "locked").chmod(0o755)
+
+
+def _cd_hook_decision(template, repo, identity):
+    """回傳 deny／allow（allow 含只帶警告的放行）。HOME 設為 repo 的父目錄。"""
+    command = template.replace("{T}", _CD_TICKET).replace("{R}", _CD_RULE)
+    command = command.replace("{OUT}", str(repo.parent / "out"))
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(repo)}
+    if identity == "subagent":
+        payload["agent_id"] = "agent-cd-state"
+    env = dict(os.environ, HOME=str(repo.parent), CLAUDE_PROJECT_DIR=str(repo))
+    done = subprocess.run(
+        [sys.executable, str(hook_dir / "bash-write-boundary-guard-hook.py")],
+        input=json.dumps(payload), capture_output=True, text=True, env=env, cwd=str(repo), timeout=60)
+    assert done.returncode in (0, 2), done.stderr
+    out = done.stdout.strip()
+    hso = json.loads(out).get("hookSpecificOutput", {}) if out else {}
+    return "deny" if hso.get("permissionDecision") == "deny" else "allow"
+
+
+_CD_NEW_DENY = [
+    "(pushd sub; popd; echo x > {R})",
+    "(cd /nonexistent & echo x > {R})",
+    "(cd sub | echo x > {R})",
+    "! cd .claude/rules/core; echo x > a.md",
+]
+_CD_STILL_DENY = [
+    "! cd /nonexistent && echo x > {R}",
+    "echo x > {R}",
+]
+_CD_STILL_ALLOW = [
+    "echo x > {T}",
+    "(cd sub && echo x > out.txt)",
+    "(cd sub; echo x > docs/x.md)",
+    "(cd /tmp; echo x > docs/x.md)",
+    "(mkdir -p /tmp/zz9/docs && cd /tmp/zz9; echo x > docs/x.md)",
+    "(cd /nonexistent && echo x > {R})",
+    "(false && cd sub; echo x > {R})",
+    # cd 判不出：只提醒，提醒內容由 test_undecided_messages_real_hook_process 驗
+    "(cd /nonexistent; echo x > {R})",
+    "(cd /nonexistent || echo x > {R})",
+    "bash -c 'cd /nonexistent; echo x > {R}'",
+    "(cd $D; echo x > {R})",
+]
+
+
+@pytest.mark.parametrize("identity", ["main", "subagent"])
+@pytest.mark.parametrize("command,expected", [
+    *[(c, "deny") for c in _CD_NEW_DENY + _CD_STILL_DENY],
+    *[(c, "allow") for c in _CD_STILL_ALLOW],
+])
+def test_cd_state_real_hook_process(command, expected, identity, cd_repo):
+    assert _cd_hook_decision(command, cd_repo, identity) == expected
+
+
+# main 依原目錄擋下的寫入，推測新目錄時不得讓原目錄從候選消失（每種成因至少一列）
+_CD_ORIGINAL_DIRECTORY_KEPT = {
+    "skipped-by-false": "false && cd; echo x > {R}",
+    "home-reassigned": "HOME={OUT}/ne; cd; echo x > {R}",
+    "home-unset": "unset HOME; cd; echo x > {R}",
+    "not-enterable": "! cd locked; echo x > {R}",
+    "made-then-removed": "mkdir {OUT}/q && rm -rf {OUT}/q; ! cd {OUT}/q; echo x > {R}",
+    "quoted-tilde": "(cd '~'; rm {R})",
+    "quoted-home": "(cd '$HOME'; rm {R})",
+    "backtick": "D=`cd; pwd`; echo x > {R}",
+    "background-and-list": "! cd {OUT} && ls & echo x > {R}",
+    "compound-bang-cd": "{ ! cd {OUT}/ne && echo x > {R}; }",
+    "if-bang-cd": "if ! cd {OUT}/ne && echo x > {R}; then :; fi",
+    "popd-argument": "(pushd .claude/rules/core; popd -n; echo x > {R})",
+    "popd-skipped": "(pushd .claude/rules/core && false && popd; echo x > a.md)",
+    "shell-heredoc": "if cd {OUT}/ne; then :; fi; bash <<'E'\necho x > {R}\nE",
+    "python-script": "! cd {OUT}/ne; python3 sub/w.py",
+    "python-script-compound": "if [ -d nosuch ]; then cd sub; fi; python3 sub/w.py",
+    "four-bang-cd": "! cd {OUT}/a; ! cd {OUT}/b; ! cd {OUT}/c; ! cd {OUT}/d; echo x > {R}",
+    "bare-cd": "cd; echo x > {R}",
+    "bang-cd-existing": "(! cd {OUT}; echo x > {R})",
+    "bang-cd-docs": "! cd docs; echo x > {R}",
+}
+
+
+@pytest.mark.parametrize("identity", ["main", "subagent"])
+@pytest.mark.parametrize("command", list(_CD_ORIGINAL_DIRECTORY_KEPT.values()),
+                         ids=list(_CD_ORIGINAL_DIRECTORY_KEPT))
+def test_cd_keeps_original_directory_real_hook_process(command, identity, cd_repo):
+    assert _cd_hook_decision(command, cd_repo, identity) == "deny"
+
+
+# ============================================================================
+# 三種結果：判不出目標時提醒，刪除類仍擋；複合命令字之後與單獨寫時同樣判定
+# ============================================================================
+
+_FIVE_TWO_VALUED = "".join("%s=1; [ -d /x ] && %s=2; " % (n, n) for n in "ABCD") + "E=lib; [ -d /x ] && E=/tmp; "
+
+
+def _judge(cmd, cwd, logger):
+    """回傳 (擋下的路徑或 None, 只提醒的路徑清單)。"""
+    doubts = []
+    hit = hook_module._find_scope_violation(cmd, str(cwd), logger, doubts=doubts)
+    return hit, [rel for rel, _why in doubts]
+
+
+@pytest.mark.parametrize("cmd", [
+    'cd "$X"; echo x > lib/a',
+    "cd /nonexistent; echo x > lib/a",
+    _FIVE_TWO_VALUED + "echo x > $E/$A$B$C$D",
+    "python3 /tmp/no-such-script.py lib/a",
+])
+def test_undecided_target_only_reminds(cmd, checkout, logger):
+    hit, reminded = _judge(cmd, checkout, logger)
+    assert hit is None
+    assert reminded
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 - <<'E'\ndef s(p):\n    open(p, 'w')\ns('lib/a')\nE",
+    "cd \"$X\"; python3 - <<'E'\ndef s(p):\n    open(p, 'w')\ns('lib/a')\nE",
+    "cd \"$X\"; python3 -c \"open('lib/a', 'w')\"",
+    "cat > e.py <<'E'\nimport sys\nn = 'x' + sys.argv[1]\nopen(n[1:], 'w')\nE\npython3 e.py lib/a",
+])
+def test_visible_python_write_with_unclear_target_denied(cmd, checkout, logger):
+    hit, reminded = _judge(cmd, checkout, logger)
+    assert (hit, reminded) == ("lib/a", [])
+    assert hit.doubt == ""
+
+
+@pytest.mark.parametrize("command", ["rm lib/a", "unlink lib/a", "truncate -s 0 lib/a",
+                                     "dd if=/dev/null of=lib/a", "mv lib/a /tmp/a", "mv /tmp/a lib/a"])
+@pytest.mark.parametrize("prefix", ['cd "$X"; ', "cd /nonexistent; "])
+def test_undecided_destructive_still_denied(prefix, command, checkout, logger):
+    hit, _ = _judge(prefix + command, checkout, logger)
+    assert hit == "lib/a"
+    assert hit.doubt == "cd"
+
+
+def test_undecided_combination_destructive_still_denied(checkout, logger):
+    hit, _ = _judge(_FIVE_TWO_VALUED + "rm $E/$A$B$C$D", checkout, logger)
+    assert hit is not None and hit.doubt == "combination"
+
+
+@pytest.mark.parametrize("body", [
+    "os.remove(sys.argv[1])", "shutil.move(sys.argv[1], '/tmp/bak')", "os.replace(sys.argv[1], '/tmp/bak')",
+    "Path(sys.argv[1]).rename('/tmp/bak')", "subprocess.run(['rm', '-rf', sys.argv[1]])",
+    "os.system('rm -rf ' + sys.argv[1])", "for f in map(os.remove, sys.argv[1:]): pass",
+    # 只看字樣：唯讀腳本用到 str.replace( 也維持擋
+    "print(open(sys.argv[1]).read().replace('a', 'b')); subprocess.run(['ls'])",
+])
+def test_script_with_visible_delete_still_denied(body, checkout, logger):
+    cmd = ("cat > e.py <<'E'\nimport os, shutil, subprocess, sys\nfrom pathlib import Path\n%s\nE\n"
+           "python3 e.py lib/a" % body)
+    assert _judge(cmd, checkout, logger)[0] == "lib/a"
+
+
+@pytest.mark.parametrize("body", [
+    "os.remove(sys.argv[1])", "shutil.move(sys.argv[1], '/tmp/bak')", "os.system('rm -rf ' + sys.argv[1])",
+    "open(sys.argv[1], 'w')",
+])
+@pytest.mark.parametrize("script", ["/tmp/e.py", "$U/e.py"])
+def test_created_script_judged_by_body_when_cd_unknown(script, body, checkout, logger):
+    cmd = ("cd \"$X\"; cat > %s <<'E'\nimport os, shutil, sys\n%s\nE\npython3 %s lib/a" % (script, body, script))
+    assert _judge(cmd, checkout, logger)[0] == "lib/a"
+
+
+def test_created_read_only_script_reminds_when_cd_unknown(checkout, logger):
+    cmd = "cd \"$X\"; cat > /tmp/e.py <<'E'\nimport sys\nprint(open(sys.argv[1]).read())\nE\npython3 /tmp/e.py lib/a"
+    hit, reminded = _judge(cmd, checkout, logger)
+    assert hit is None and set(reminded) == {"lib/a"}
+
+
+@pytest.mark.parametrize("target", ["{root}/lib/a", "$CLAUDE_PROJECT_DIR/lib/a"])
+@pytest.mark.parametrize("prefix", ['cd "$X"; ', "cd /nonexistent; "])
+def test_absolute_target_not_affected_by_cd(prefix, target, checkout, logger):
+    cmd = prefix + 'echo x > "%s"' % target.replace("{root}", str(checkout))
+    hit, reminded = _judge(cmd, checkout, logger)
+    assert (hit, reminded) == ("lib/a", [])
+    assert hit.doubt == ""
+
+
+def test_rsync_delete_is_destructive(checkout, logger):
+    assert _judge('cd "$X"; rsync -a --delete /tmp/e/ lib/', checkout, logger)[0] == "lib"
+    assert _judge('cd "$X"; rsync -a /tmp/e/ lib/', checkout, logger) == (None, ["lib"])
+
+
+def test_loop_removes_caches_like_direct_rm(checkout, logger):
+    loop = 'for d in .claude/hooks/__pycache__ .claude/hook-logs; do %s "$d"; done'
+    assert _judge("rm -rf .claude/hooks/__pycache__", checkout, logger) == (None, [])
+    assert _judge(loop % "rm -rf", checkout, logger) == (None, [])
+    assert _judge(loop % "truncate -s 0", checkout, logger)[0] == ".claude/hooks/__pycache__"
+
+
+_COMPOUND = ["for i in 1; do %s; done", "while true; do %s; done", "if true; then %s; fi",
+             "if false; then :; else %s; fi", "{ %s; }", "! %s"]
+
+
+@pytest.mark.parametrize("wrapper", _COMPOUND)
+@pytest.mark.parametrize("command", ["rm lib/a", "unlink lib/a", "touch lib/a", "truncate -s 0 lib/a",
+                                     "dd if=/dev/null of=lib/a", "ln -s x lib/a", 'bash -c "echo x > lib/a"'])
+def test_write_after_compound_word_denied(wrapper, command, checkout, logger):
+    assert _judge(command, checkout, logger)[0] == "lib/a"
+    assert _judge(wrapper % command, checkout, logger)[0] == "lib/a"
+
+
+@pytest.mark.parametrize("command", [
+    "install /tmp/a lib/a", "rsync /tmp/a lib/a", "tar -xf t.tar -C lib", "patch lib/a", "awk -i inplace 1 lib/a",
+    "ed lib/a", "ex lib/a", "ruby -e \"File.write('lib/a', 'x')\"", "node -e \"fs.writeFileSync('lib/a', 'x')\"",
+    "eval 'echo x > lib/a'",
+])
+def test_other_commands_after_compound_word_denied(command, checkout, logger):
+    assert _judge("for i in 1; do %s; done" % command, checkout, logger)[0] in ("lib/a", "lib")
+
+
+@pytest.mark.parametrize("cmd", [
+    "time -p rm lib/a", "bash -c 'time -p rm lib/a'", "\\time -p rm lib/a",
+    "env then mkdir ../out/q; cd ../out/q; rm lib/a",
+    "for i in 1; do tar -xf t.tar tee lib/a; done",
+    "for i in 1; do rsync --remove-source-files mv lib/a ../out/; done",
+    "for i in 1; do rm -f cp x .claude/hook-logs/y; done",
+])
+def test_earlier_round_counterexamples_denied(cmd, checkout, logger):
+    assert _judge(cmd, checkout, logger)[0] is not None
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat > s.py <<'E'\nprint(1)\nE\nenv -u case sh g.sh; python3 s.py lib/a",
+    "! bash -c \"exit; cat > old.py <<'E'\nprint(1)\nE\n\"; python3 old.py lib/a",
+])
+def test_changed_script_counterexamples_remind(cmd, checkout, logger):
+    assert _judge(cmd, checkout, logger) == (None, ["lib/a"])
+
+
+@pytest.mark.parametrize("cmd,expected", [
+    ('for f in lib/a lib/b; do rm "$f"; done', "lib/a"),
+    ("for f in lib/*; do rm -f $f; done", "lib/*"),
+    ('for f in /tmp/a /tmp/b; do rm "$f"; done', None),
+    ('for f in lib/a; do cat "$f"; done', None),
+])
+def test_loop_list_feeds_destructive_commands(cmd, expected, checkout, logger):
+    assert _judge(cmd, checkout, logger) == (expected, [])
+
+
+@pytest.mark.parametrize("cmd", [
+    "for i in 1; do git mv lib/a lib/b; done", "for i in 1; do rm /tmp/a; done",
+    "for rm in lib/a lib/b; do :; done", "case rm in lib/a) : ;; esac", "echo rm lib/a",
+    'rm -rf "$TMP"', 'rm "$D"/*', "time -p ls lib/a", 'echo x > "$OUT/f"',
+])
+def test_controls_stay_silent(cmd, checkout, logger):
+    assert _judge(cmd, checkout, logger) == (None, [])
+
+
+@pytest.mark.parametrize("identity", ["main", "subagent"])
+def test_undecided_messages_real_hook_process(identity, cd_repo):
+    def run(command):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cd_repo)}
+        if identity == "subagent":
+            payload["agent_id"] = "agent-undecided"
+        done = subprocess.run(
+            [sys.executable, str(hook_dir / "bash-write-boundary-guard-hook.py")],
+            input=json.dumps(payload), capture_output=True, text=True, cwd=str(cd_repo), timeout=60,
+            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(cd_repo)))
+        return done.returncode, json.loads(done.stdout)["hookSpecificOutput"]
+
+    for command in ("(cd /nonexistent; echo x > lib/a)", "(cd /nonexistent || echo x > lib/a)",
+                    "(cd $D; echo x > lib/a)", "bash -c 'cd /nonexistent; echo x > lib/a'",
+                    "(cd \"$(git rev-parse --show-toplevel)\" && : > lib/a)",
+                    "python3 /tmp/no-such-script.py lib/a", _FIVE_TWO_VALUED + "echo x > $E/$A$B$C$D"):
+        code, out = run(command)
+        assert code == 0 and "permissionDecision" not in out
+        assert "看得到寫入而判不出" in out["additionalContext"]
+    code, out = run("(cd /nonexistent; echo x > lib/a)")
+    assert "以 && 相接" in out["additionalContext"] and "改用絕對路徑" in out["additionalContext"]
+    code, out = run("(cd /nonexistent; rm lib/a)")
+    assert code == 2 and out["permissionDecision"] == "deny"
+    assert "判不出實際目標" in out["permissionDecisionReason"]
+    assert "以 && 相接" in out["permissionDecisionReason"]
+    code, out = run(_FIVE_TWO_VALUED + "rm $E/$A$B$C$D")
+    assert code == 2 and "_bash_guard_combination_overflow" not in out["permissionDecisionReason"]

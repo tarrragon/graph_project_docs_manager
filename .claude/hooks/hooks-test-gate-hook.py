@@ -48,14 +48,16 @@ Decision:
     字面路徑」兩個來源。三者皆無法涵蓋的邊界情況（如先在另一個獨立 Bash
     呼叫用 `git add -A` 暫存、再於本次呼叫 commit）仍會被「當下已 staged」
     來源涵蓋，故實務影響有限。
-  - 不處理跨 repo（`-C` 指向非本專案 / 子 shell cd 至他處）：偵測到即
-    skip（allow），因為本 gate 保護的是本專案的 hooks 測試，與其他 repo
-    無關。
+  - 同 repo 的其他 checkout（linked worktree 或主 checkout）的提交目標會追加
+    驗證（lib/command_target.py）；提交目標是其他 repo 時不驗證該 repo。
+    字面比對認定作用於 session checkout 的命令照查 session checkout，唯一的
+    例外是第一句 cd 到另一個 checkout 的絕對路徑、其後只接簡單 git add/commit/diff/status，
+    且全程以 && 相接。
 
 ============================================================
 效能設計（acceptance 4：不觸及 .claude/hooks 的 commit 零額外開銷）
 ============================================================
-`_fast_reject()` 為第一道便宜判斷：純字串 regex 搜尋 "commit" 字樣，
+`_fast_reject()` 為第一道便宜判斷：純字串 regex 搜尋 "commit" 與 "git" 字樣，
 非 commit 類命令（Bash 工具最大宗：ls/cat/flutter test/...）於此短路，
 **不執行 `git diff --cached`**。只有偵測到 commit 字樣才會付出後續解析
 與 git 呼叫的成本；成本基準為全套件 84.56s vs
@@ -81,7 +83,7 @@ import tempfile
 import time
 from time import time as _wall_clock  # 牆鐘（跨程序比對用；與 monotonic 分開引用）
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, NamedTuple, Optional, Set
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -93,6 +95,12 @@ from lib import (  # noqa: E402
     emit_hook_output,
     get_project_root,
 )
+from lib.command_target import (  # noqa: E402
+    UNDECIDED_TARGET_NOTE,
+    checked_checkout_note,
+    resolve_git_targets,
+)
+from lib.git_command_parse import contains_git_word  # noqa: E402
 from lib.git_utils import parse_name_status_z, run_git_command  # noqa: E402
 
 HOOK_NAME = "hooks-test-gate"
@@ -167,7 +175,7 @@ _HOOK_PY_LITERAL_RE = re.compile(r"\.claude/hooks/([\w.\-]+\.py)\b")
 # 概念，但這裡切分後逐段判斷區段開頭，而非在整條命令內搜尋）。
 _STATEMENT_BOUNDARY_SPLIT_RE = re.compile(r"&&|\|\||;|\n|\|")
 
-_GIT_ADD_STATEMENT_RE = re.compile(r"^" + _ENV_PREFIX + r"git\s+add\b")
+_GIT_ADD_STATEMENT_RE = re.compile(r"^" + _ENV_PREFIX + r"git\s+(?:-C\s+\S+\s+)?add\b")
 _GIT_COMMIT_PATHSPEC_RE = re.compile(
     r"^" + _ENV_PREFIX + r"git\s+(?:-C\s+\S+\s+)?commit\b.*?--\s+(?P<pathspec>.*)$"
 )
@@ -197,10 +205,10 @@ def _iter_literal_pathspec_segments(command: str):
 
 
 def _fast_reject(command: str) -> bool:
-    """便宜前置判斷：命令連 'commit' 字樣都沒有，直接短路（零額外開銷）。"""
+    """便宜前置判斷：命令沒有 'commit' 或 'git' 字樣，直接短路（零額外開銷）。"""
     if not command:
         return True
-    return not _COMMIT_WORD_RE.search(command)
+    return not _COMMIT_WORD_RE.search(command) or not contains_git_word(command)
 
 
 def _extract_repo_hint(command: str) -> Optional[str]:
@@ -504,6 +512,7 @@ def _run_pytest(
             errors="replace",
             timeout=limit,
             env=env,
+            cwd=str(hooks_dir.parent.parent),
         )
     except subprocess.TimeoutExpired:
         logger.warning("目標測試執行逾時（%ss），保守判定為失敗", limit)
@@ -563,8 +572,18 @@ def _run_all_tests(
             )
             continue
         timeout = min(PER_FILE_TIMEOUT, remaining)
-        results[hook_filename] = _run_pytest([test_path], hooks_dir, logger, timeout)
+        results[hook_filename] = _reclassify_truncated_timeout(
+            _run_pytest([test_path], hooks_dir, logger, timeout), timeout
+        )
     return results
+
+
+def _reclassify_truncated_timeout(result: "tuple[str, str]", limit: float):
+    """被剩餘預算截短（limit < PER_FILE_TIMEOUT）的逾時改判 unverified，非卡住紅燈。"""
+    status, tail = result
+    if status == _STATUS_TIMEOUT and limit < PER_FILE_TIMEOUT:
+        return _STATUS_UNVERIFIED, f"總預算 {TOTAL_BUDGET}s 耗盡於執行途中（{tail}）"
+    return result
 
 
 def _wallclock_test_paths(touched, hooks_dir: Path) -> Dict[str, Path]:
@@ -590,8 +609,9 @@ def _run_wallclock_tests(
             results[name] = (_STATUS_UNVERIFIED, f"總預算 {TOTAL_BUDGET}s 耗盡，未執行")
             continue
         timeout = min(PER_FILE_TIMEOUT, remaining)
-        results[name] = _run_pytest(
-            [path], hooks_dir, logger, timeout, extra_args=_WALLCLOCK_ARGS
+        results[name] = _reclassify_truncated_timeout(
+            _run_pytest([path], hooks_dir, logger, timeout, extra_args=_WALLCLOCK_ARGS),
+            timeout,
         )
     return results
 
@@ -707,22 +727,33 @@ def _build_verification_error_message(exc: BaseException) -> str:
     )
 
 
-def _verify_touched_hooks(
-    touched,
-    host_root: str,
-    input_data: dict,
-    logger,
-    extra_reminders: Optional[List[str]] = None,
-) -> int:
-    """驗證階段：解析對應測試、執行、輸出判定。例外由 main 統一轉 deny。
+def _with_checkout(message: str, root: str) -> str:
+    """非空訊息附上被檢查的 checkout 路徑。"""
+    return f"{message}\n{checked_checkout_note(root)}" if message else ""
 
-    extra_reminders：偵測階段累積的提醒（如 staged 清單讀取失敗），
-    與本階段提醒合併為單一 additional_context 輸出。
+
+class Verdict(NamedTuple):
+    """blocked 為真時 message 是阻擋訊息；否則是放行時的提醒，沒有提醒為空字串。"""
+
+    blocked: bool
+    message: str
+
+
+def evaluate_touched_hooks(
+    touched, host_root: str, logger, deadline: Optional[float] = None
+) -> Verdict:
+    """驗證階段：解析對應測試、執行、回傳判定，不輸出。
+
+    touched：`.claude/hooks/` 直接子層仍存在的 `*.py` 檔名集合。
+    無法驗證時的例外由呼叫端轉為阻擋。
+    deadline 供多個目標 checkout 共用同一份總預算；None 時自現在起算。
+    呼叫端：本檔 `_verify_touched_hooks` 與 `ticket track commit`。
     """
     hooks_dir = Path(host_root) / ".claude" / "hooks"
     tested, untested = _resolve_test_paths(touched, hooks_dir)
 
-    deadline = time.monotonic() + TOTAL_BUDGET
+    if deadline is None:
+        deadline = time.monotonic() + TOTAL_BUDGET
     unverified: List[str] = []
     failing: dict = {}
     results: dict = {}
@@ -752,17 +783,11 @@ def _verify_touched_hooks(
             "目標測試未通過，阻擋 commit: %s wallclock=%s",
             sorted(failing.items()), sorted(wallclock_failing.items()),
         )
-        emit_hook_output(
-            "PreToolUse",
-            permission_decision="deny",
-            permission_decision_reason=_build_deny_message(
-                tested, results, _build_wallclock_deny_block(wallclock_results)
-            ),
-            input_data=input_data,
-        )
-        return 0
+        return Verdict(True, _with_checkout(_build_deny_message(
+            tested, results, _build_wallclock_deny_block(wallclock_results)
+        ), host_root))
 
-    reminders = list(extra_reminders or [])
+    reminders: List[str] = []
     if unverified:
         logger.warning("總預算耗盡，放行但以下檔案未驗證: %s", unverified)
         reminders.append(_build_unverified_reminder(tested, unverified))
@@ -776,15 +801,42 @@ def _verify_touched_hooks(
     if untested:
         logger.info("以下觸及的 hook 檔無對應測試: %s", sorted(untested))
         reminders.append(_build_untested_reminder(untested))
+    if not reminders:
+        logger.debug("所有觸及的 hook 檔對應測試皆通過，允許")
+    return Verdict(False, _with_checkout("\n\n".join(reminders), host_root))
+
+
+def _verify_touched_hooks(
+    touched_by_root: Dict[str, Set[str]],
+    input_data: dict,
+    logger,
+    extra_reminders: Optional[List[str]] = None,
+) -> int:
+    """`git commit` 路徑：逐一驗證各目標 checkout，任一擋下即擋下。例外由 main 統一轉 deny。
+
+    extra_reminders：偵測階段累積的提醒（如 staged 清單讀取失敗），
+    與判定的提醒合併為單一 additional_context 輸出。
+    """
+    reminders = list(extra_reminders or [])
+    deadline = time.monotonic() + TOTAL_BUDGET
+    for root, touched in touched_by_root.items():
+        verdict = evaluate_touched_hooks(touched, root, logger, deadline)
+        if verdict.blocked:
+            emit_hook_output(
+                "PreToolUse",
+                permission_decision="deny",
+                permission_decision_reason="\n\n".join([verdict.message, *reminders]),
+                input_data=input_data,
+            )
+            return 0
+        if verdict.message:
+            reminders.append(verdict.message)
     if reminders:
         emit_hook_output(
             "PreToolUse",
             additional_context="\n\n".join(reminders),
             input_data=input_data,
         )
-        return 0
-
-    logger.debug("所有觸及的 hook 檔對應測試皆通過，允許")
     return 0
 
 
@@ -827,37 +879,34 @@ def main() -> int:
         logger.debug("命令不含 'commit' 字樣，零開銷短路允許")
         return 0
 
-    if not _GIT_COMMIT_RE.search(command):
-        logger.debug("命令含 'commit' 但非 git commit 呼叫，允許")
-        return 0
-
     host_root = str(get_project_root())
-
-    if not _is_host_repo_commit(command, host_root):
-        logger.debug("commit 目標非本專案，跳過（範疇邊界：不干預跨 repo）")
+    # 舊判定會檢查 session checkout 的命令照查，新解析只追加目標
+    host_expected = bool(_GIT_COMMIT_RE.search(command)) and _is_host_repo_commit(
+        command, host_root)
+    targets = resolve_git_targets(
+        command, input_data, host_root, {"commit"}, host_expected)
+    if not targets.roots:
+        logger.debug("沒有作用於本專案的 git commit 呼叫，允許（範疇邊界：不干預跨 repo）")
         return 0
 
-    diff_failures: List[str] = []
-    touched = _touched_hook_filenames(command, host_root, logger, diff_failures)
-    extra_reminders = [_build_diff_failure_reminder(r) for r in diff_failures]
-    if not touched:
-        if extra_reminders:
-            # staged 清單不可得且無字面來源：fail-open 放行，但提醒必須可見
-            emit_hook_output(
-                "PreToolUse",
-                additional_context="\n\n".join(extra_reminders),
-                input_data=input_data,
-            )
-            return 0
-        logger.debug("此次 commit 未觸及 .claude/hooks 下直接子層 *.py，允許")
-        return 0
+    extra_reminders = (
+        [f"[Hooks 測試 gate 提醒] {UNDECIDED_TARGET_NOTE}"] if targets.undecided else [])
+    touched_by_root: Dict[str, Set[str]] = {}
+    for root in targets.roots:
+        diff_failures: List[str] = []
+        touched = _touched_hook_filenames(command, root, logger, diff_failures)
+        extra_reminders += [_build_diff_failure_reminder(r) for r in diff_failures]
+        if touched:
+            logger.info("commit 目標 checkout=%s undecided=%s touched=%s",
+                        root, targets.undecided, sorted(touched))
+            touched_by_root[root] = touched
+        else:
+            logger.debug("此次 commit 未觸及 .claude/hooks 下直接子層 *.py：%s", root)
 
     # 以上為偵測階段，維持 fail-open（缺陷不得擋下全部 Bash 呼叫）；
     # 以下為驗證階段，無法驗證等同未通過，任何例外 fail-closed 為 deny。
     try:
-        return _verify_touched_hooks(
-            touched, host_root, input_data, logger, extra_reminders
-        )
+        return _verify_touched_hooks(touched_by_root, input_data, logger, extra_reminders)
     except Exception as exc:  # noqa: BLE001 - 驗證階段 fail-closed
         logger.critical("驗證階段例外，無法驗證，判定為未通過: %s", exc, exc_info=True)
         sys.stderr.write(

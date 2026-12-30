@@ -15,6 +15,7 @@ from typing import Optional
 
 from ticket_system.lib import git_utils
 from ticket_system.lib.plan_parser import parse_plan
+from ticket_system.lib.file_lock import create_id_allocation_lock
 from ticket_system.lib.ticket_generator import generate, GeneratedTicket
 from ticket_system.lib.ticket_loader import get_tickets_dir, save_ticket, get_ticket_path
 from ticket_system.lib.messages import (
@@ -64,7 +65,16 @@ def execute(args: argparse.Namespace) -> int:
 
     # 生成 Tickets
     dry_run = args.dry_run if hasattr(args, "dry_run") else False
-    gen_result = generate(parse_result, version, wave, dry_run=dry_run)
+    saved_paths: list = []
+    saved_count = 0
+    if dry_run:
+        gen_result = generate(parse_result, version, wave, dry_run=True)
+    else:
+        # 配號到落盤與 ticket create 共用同一把鎖，否則並行建票會取到同號而互相覆寫
+        with create_id_allocation_lock(get_tickets_dir(version)):
+            gen_result = generate(parse_result, version, wave, dry_run=False)
+            if gen_result.success:
+                saved_count = _save_tickets(gen_result, version, saved_paths)
 
     if not gen_result.success:
         print(format_error(ErrorMessages.FILE_CREATION_FAILED, error=gen_result.error_message))
@@ -76,10 +86,8 @@ def execute(args: argparse.Namespace) -> int:
     # 顯示 checklist 缺欄位警告
     _print_checklist_warnings(gen_result)
 
-    # 若非預演模式，保存 Tickets
+    # 非預演模式的 Tickets 已在鎖內落盤，這裡回報並提交
     if not dry_run:
-        saved_paths: list = []
-        saved_count = _save_tickets(gen_result, version, saved_paths)
         print()
         print(format_info(GenerateMessages.TICKETS_SAVED_FORMAT, saved=saved_count, total=gen_result.total))
         # 新生成的票檔以單一 commit 提交；最終失敗以 75 反映（寫入已落 working tree）

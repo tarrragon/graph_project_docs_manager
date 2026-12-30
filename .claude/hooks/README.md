@@ -9,6 +9,8 @@
 ### Hook 腳本
 
 #### `task-dispatch-readiness-check.py`
+已撤註冊，檔案保留；缺 prompt 由平台的必填欄位檢查與 agent-ticket-validation 擋下。
+
 **功能**：PreToolUse Hook（Agent/Task 工具）－派發前置檢查
 
 **檢查項目**：
@@ -31,10 +33,10 @@
 **使用方式**：
 ```bash
 # 查看糾正歷史
-python .claude/hooks/archived/agent_dispatch_recovery.py history 10
+uv run --no-project .claude/hooks/archived/agent_dispatch_recovery.py history 10
 
 # 查看統計資訊
-python .claude/hooks/archived/agent_dispatch_recovery.py stats
+uv run --no-project .claude/hooks/archived/agent_dispatch_recovery.py stats
 ```
 
 ### 測試套件

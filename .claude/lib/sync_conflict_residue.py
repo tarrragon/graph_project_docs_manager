@@ -12,13 +12,17 @@ hook-logs、.sync-conflicts 等非同步範圍內容即使含標記字樣也不�
 
     from lib.sync_conflict_residue import scan_conflict_marker_residue
 
-本模組只讀檔案系統，不依賴 pull 的執行狀態（不需 clone、不讀 .sync-state.json）。
+本模組不依賴 pull 的執行狀態（不需 clone、不讀 .sync-state.json）；唯一的寫入是
+增量掃描呼叫端指定的狀態檔。
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import stat
+import sys
 import time
 from pathlib import Path
 
@@ -38,6 +42,45 @@ REMOTE_ONLY = frozenset({".git", "project-templates"})
 # commands/sync-pull.md「衝突標記歸零驗證」手動 grep 步驟使用同一樣式。
 CONFLICT_MARKER_LINE_RE = re.compile(r"^(?:<<<<<<< |>>>>>>> )", re.MULTILINE)
 
+# 增量掃描狀態檔的格式版本；格式或判準改變時加一，舊檔即視為不可用而全量掃描
+SCAN_STATE_VERSION = 1
+
+
+LINK_UNREADABLE = "（讀取失敗）"
+
+
+def _is_junction(path: Path) -> bool:
+    """Windows junction；Python 3.11 沒有 Path.is_junction，改看 reparse tag。"""
+    if hasattr(path, "is_junction"):
+        return path.is_junction()
+    try:
+        tag = getattr(os.lstat(path), "st_reparse_tag", None)
+    except (FileNotFoundError, NotADirectoryError):
+        return False  # 路徑不存在，與 Path.is_junction 相同，不是錯誤
+    return tag is not None and tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+
+
+def link_target(path: Path) -> str | None:
+    """path 是連結（含 Windows junction）時回傳目標，不是連結回 None；讀不到時視為連結。"""
+    try:
+        if path.is_symlink() or _is_junction(path):
+            return os.readlink(path)
+    except OSError as exc:
+        sys.stderr.write(f"[sync-pull] 無法判斷是否為連結，視為連結: {path}: {exc}\n")
+        return LINK_UNREADABLE
+    return None
+
+
+def first_link(claude_dir: Path, rel: Path) -> tuple[str, str] | None:
+    """由 .claude 的下一層往下找第一個連結，回傳 (相對路徑, 目標)。"""
+    current = claude_dir
+    for part in rel.parts:
+        current = current / part
+        target = link_target(current)
+        if target is not None:
+            return current.relative_to(claude_dir).as_posix(), target
+    return None
+
 
 def is_outside_pull_scope(item: Path, rel: Path) -> bool:
     """判斷項目是否在 pull 同步範圍之外（pull 不會寫入它）。
@@ -51,7 +94,7 @@ def is_outside_pull_scope(item: Path, rel: Path) -> bool:
     """
     return (
         item.name in REMOTE_ONLY
-        or item.is_symlink()
+        or link_target(item) is not None
         or should_exclude_on_pull(rel)
     )
 
@@ -94,14 +137,87 @@ def scan_conflict_marker_residue(claude_dir: Path) -> list[str]:
     if not claude_dir.is_dir():
         return hits
     for path, rel in _iter_pull_scope_files(claude_dir):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
-            # 非 UTF-8 文字檔或讀取失敗：不屬掃描對象，略過
-            continue
-        if CONFLICT_MARKER_LINE_RE.search(text):
+        if _has_conflict_marker(path):
             hits.append(rel.as_posix())
     return sorted(hits)
+
+
+def _has_conflict_marker(path: Path) -> bool | None:
+    """檔案含衝突標記回 True、不含或非 UTF-8 回 False、讀取失敗回 None。"""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return False  # 二進位或其他編碼：不屬掃描對象
+    except OSError:
+        return None  # 讀取失敗：全量掃描略過；增量掃描不記為已讀，下次重試
+    return CONFLICT_MARKER_LINE_RE.search(text) is not None
+
+
+def _load_scan_state(state_path: Path, logger) -> dict[str, list[int]]:
+    """讀回上次掃描確認無標記的檔案簽章；不存在、損毀、版本或格式不符時回空 dict（即全量掃描）。"""
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        if state["version"] == SCAN_STATE_VERSION and isinstance(state["clean"], dict):
+            return state["clean"]
+        reason = "版本或格式不符"
+    except FileNotFoundError:
+        logger.info("掃描狀態檔不存在，全量掃描: %s", state_path)
+        return {}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+    logger.warning("掃描狀態檔不可用，全量掃描（%s）: %s", reason, state_path)
+    return {}
+
+
+def _save_scan_state(state_path: Path, clean: dict[str, list[int]], logger) -> None:
+    """以暫存檔加 os.replace 寫入，並行 session 不會讀到半份；失敗只回報，下次多讀檔。"""
+    tmp_path = state_path.with_name(f"{state_path.name}.{os.getpid()}.tmp")
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(
+            json.dumps({"version": SCAN_STATE_VERSION, "clean": clean}), encoding="utf-8")
+        os.replace(tmp_path, state_path)
+    except OSError as exc:
+        message = f"掃描狀態檔寫入失敗，下次會重讀本次讀過的檔: {exc}"
+        logger.warning(message)
+        sys.stderr.write(f"[sync-conflict-residue] {message}\n")
+
+
+def scan_changed_conflict_marker_residue(
+    claude_dir: Path, state_path: Path, logger
+) -> tuple[list[str], int]:
+    """只讀上次確認無標記之後變動過的檔案，回傳（命中清單, 本次讀檔數）。
+
+    走訪範圍與判準同 scan_conflict_marker_residue。以每檔的（mtime_ns, ctime_ns,
+    size）與上次是否相同判定變動，不用單一時間點：解壓縮、保留時間的複製與搬移會讓
+    新內容帶著較舊的 mtime，排除清單改變也會讓舊檔第一次進入範圍。含標記或讀取失敗
+    的檔不記入狀態，所以下次一定重讀，未處理的殘留會持續回報。
+    """
+    if not claude_dir.is_dir():
+        return [], 0
+    previous = _load_scan_state(state_path, logger)
+    clean: dict[str, list[int]] = {}
+    hits: list[str] = []
+    read_count = 0
+    for path, rel in _iter_pull_scope_files(claude_dir):
+        name = rel.as_posix()
+        try:
+            info = path.stat()  # 先取簽章再讀內容：兩者之間的改動留給下次
+        except OSError:
+            continue  # 走訪後被刪除
+        signature = [info.st_mtime_ns, info.st_ctime_ns, info.st_size]
+        if previous.get(name) != signature:
+            read_count += 1
+            found = _has_conflict_marker(path)
+            if found is None:
+                continue
+            if found:
+                hits.append(name)
+                continue
+        clean[name] = signature
+    if clean != previous:
+        _save_scan_state(state_path, clean, logger)
+    return sorted(hits), read_count
 
 
 def detect_conflict_residue(

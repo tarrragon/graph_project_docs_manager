@@ -18,8 +18,8 @@
 | 2.1 | 查詢建議用 CLI；Read ticket md 放行並附建議 | 全體 | 無文字載體，由執行點承擔 | `skills/ticket/hooks/ticket-file-access-guard-hook.py`（Read 放行 + additionalContext 查詢建議；Write 與 frontmatter Edit 仍 deny） |
 | 2.2/2.3 | 進度更新 append-log | 實作類 agent | 各 agent 定義檔「Ticket 執行責任」章節 | 無 |
 | 2.4 | 身份申報與收尾自律 | 實作類 agent | 同上；`--as` 身份對照另有 CLI 層 | `skills/ticket/ticket_system/lib/identity_guard.py`（complete/finish 未帶 `--as` 已轉強制 deny；其餘命令仍過渡期 warn-only） |
-| 3 | 文件格式規範 | 全體 | `rules/core/document-format-rules.md`（自動載入） | `language-guard` |
-| 4 | 5W1H 回應格式 | 全體 | Output Style（session 層） | `5w1h-compliance-check` |
+| 3 | 文件格式規範 | 全體 | `rules/core/document-format-rules.md`（讀寫 `.md` 時載入） | `language-guard` |
+| 4 | 5W1H 回應格式 | 全體 | Output Style（session 層） | 無 |
 | 5 | 查詢範圍限制（Phase 3b） | 編輯產品碼者 | 部分實作類 agent 定義檔「查詢範圍限制」章節（6 檔，未全覆蓋見下） | 無 |
 | 6 | Git 操作限制 | 全體 | `rules/core/bash-tool-usage-rules.md`（自動載入） | 多個 git 相關 hook（口徑：`grep -l "git" .claude/hooks/*.py` 後逐一確認註冊） |
 | 7 | 工具選擇規則 | 全體 | `rules/core/tool-selection.md`（自動載入） | `mcp-write-tool-on-text-file-guard` |
@@ -27,7 +27,7 @@
 | 9 | 嵌套派發資訊協議 | 會嵌套派發者 | AGENT_PRELOAD 原文 + `references/agent-dispatch-template.md`（派發端視角） | `skills/ticket/hooks/agent-ticket-validation-hook.py`：ticket 引用硬 deny；深度上限 deny 但 `depth` 模組 import 失敗時 fail-open，另有代理人類型豁免清單 |
 | 10 | 忽略 `[PM-ONLY]` 前綴 | **待定（可能為空集合）** | AGENT_PRELOAD 原文（未搬移） | 生產端 `lib/hook_io.py` 已對帶 `agent_id` 事件過濾；消費端受眾待驗證 |
 | 11 | 最小變更紀律 | 編輯既有碼者 | 部分實作類 agent 定義檔「最小變更紀律」章節（7 檔，未全覆蓋見下） | 無 |
-| 12 | 框架檔案禁專案 ticket ID | 全體 | `rules/core/document-format-rules.md` 路由 | `reference-stability-rule8-guard`（exit 2 硬擋） |
+| 12 | 框架檔案禁專案 ticket ID | 全體 | `rules/core/document-writing-style.md`〈引用與環境事實〉（自動載入） | `reference-stability-rule8-guard`（exit 2 硬擋） |
 | 13 | 既有失敗歸因規範 | 全體（涉及測試/建置驗收之派發） | AGENT_PRELOAD 原文 + `references/agent-dispatch-template.md`「既有失敗歸因約束句」（派發端視角，條件式 prompt 制式句，非全體自動載入） | 無（純自律 + prompt 注入，未有 hook 強制層） |
 
 ---
@@ -36,7 +36,8 @@
 
 | 載體 | 送達範圍 | 成本 | 適用 |
 |------|---------|------|------|
-| `rules/core/` 自動載入 | 全體（PM + 所有 subagent），零受眾區分 | 每回合計入 45k 預算，乘以派發次數 | 全體適用且需理解的行為禁令 |
+| `rules/core/` 自動載入（檔頭沒有 `paths`） | 全體（PM + 所有 subagent），零受眾區分 | 每回合計入常駐上限，乘以派發次數 | 全體適用且需理解的行為禁令 |
+| `rules/core/` 條件載入（檔頭有 `paths`） | 讀寫到符合檔案的角色；觸發條件見 `.claude/rules/README.md`「條件載入」 | 觸發後才計入 | 只在碰某類檔時需要的規則 |
 | 各 agent 定義檔 | 僅該 agent 執行時 | 單次載入，不乘派發次數 | 受眾限定的條款 |
 | Hook 執行點強制 | 觸發該工具呼叫時 | 零 context 成本 | 可機械判定者；deny 訊息可自我教學 |
 | `references/` 按需 | 主動 Read 時 | 零被動成本 | 完整論證、情境 SOP |

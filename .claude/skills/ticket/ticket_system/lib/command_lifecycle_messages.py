@@ -18,7 +18,7 @@ class HandoffMessages:
     """handoff.py 相關訊息"""
 
     # 格式和用法說明
-    ID_FORMAT_EXPECTED = "預期格式: v{version}-W{wave}-{seq} 或 {version}-W{wave}-{seq}"
+    ID_FORMAT_EXPECTED = "預期格式: <標籤>-<流水號>（舊票為 <版本>-W<波次>-<序號>）"
     ID_FORMAT_EXAMPLE = "範例: <ticket-id> 或 <ticket-id>.1"
 
     # 版本偵測錯誤的詳細說明
@@ -35,7 +35,7 @@ class HandoffMessages:
     TICKET_NOT_FOUND_REASON_2 = "2. Ticket ID 格式錯誤"
     TICKET_NOT_FOUND_REASON_3 = "3. Ticket 尚未建立"
     TICKET_NOT_FOUND_SUGGESTIONS = "建議操作:"
-    TICKET_NOT_FOUND_SUGGESTION_1 = "- 確認 Ticket ID 格式正確: v{version}-W{wave}-{seq}"
+    TICKET_NOT_FOUND_SUGGESTION_1 = "- 確認 Ticket ID 格式正確: <標籤>-<流水號>，舊票為 <版本>-W<波次>-<序號>"
     TICKET_NOT_FOUND_SUGGESTION_2 = "- 手動指定版本: /ticket handoff {ticket_id} --version v{version}"
     TICKET_NOT_FOUND_SUGGESTION_3 = "- 使用 /ticket create 建立 Ticket"
     TICKET_NOT_FOUND_EXIT_CODE = "Exit code: 2 (執行中止)"
@@ -104,7 +104,7 @@ class HandoffMessages:
     # Command 線參數説明
     HELP_HEADER = "交接任務用法："
     HELP_TEXT = "任務交接 (Ticket 存在性強制檢查)"
-    ARG_TICKET_ID_HELP = "Ticket ID (格式: {version}-W{wave}-{seq}，與 --status 配合時可省略)"
+    ARG_TICKET_ID_HELP = "Ticket ID (格式: <標籤>-<流水號>，舊票為 <版本>-W<波次>-<序號>；與 --status 配合時可省略)"
     ARG_TO_PARENT_HELP = "返回父任務"
     ARG_TO_CHILD_HELP = "切換到指定子任務"
     ARG_TO_SIBLING_HELP = "切換到兄弟任務"
@@ -242,9 +242,9 @@ class ResumeMessages:
     # Command 線參數說明
     HELP_HEADER = "恢復任務用法："
     HELP_TEXT = "從 handoff 恢復任務"
-    ARG_TICKET_ID_HELP = "Ticket ID (格式: {version}-W{wave}-{seq}，與 --list 配合時可省略)"
+    ARG_TICKET_ID_HELP = "Ticket ID (格式: <標籤>-<流水號>，舊票為 <版本>-W<波次>-<序號>；與 --list 配合時可省略)"
     ARG_LIST_HELP = "列出所有待恢復的任務"
-    ARG_VERSION_HELP = "指定版本 (如不指定則自動偵測)"
+    ARG_VERSION_HELP = "票目前所在的版本，可省略；與票不符時不執行"
 
     # 已完成 Ticket 自動導向
     REDIRECT_TO_TARGET = "[建議] 此 Ticket 已完成，請直接 resume 目標 Ticket："
@@ -292,6 +292,14 @@ class CreateMessages:
     BLOCKED_BY_CHECK = "   [ ] 是否有需要設定的 blockedBy？"
     DECISION_TREE_CHECK = "   [ ] 是否已填寫 decision_tree_path 欄位？"
     DECISION_TREE_DESC = "       （派發驗證必需）"
+
+    # ANA 建票後分析章節仍是佔位：背景在建票到開工之間流失，提示當下補寫
+    ANA_PROBLEM_ANALYSIS_PLACEHOLDER_HINT = (
+        "[提醒] 本票的 Problem Analysis 仍是佔位內容。"
+        "建票當下手上的查證結果請現在寫入，接手者才不必重查\n"
+        "   → ticket track append-log {ticket_id} --section \"Problem Analysis\" "
+        "\"<問題根因、影響範圍、已驗證與未驗證的事實>\""
+    )
 
     # 目錄級 where.files 宣告 WARNING（PC-BAL-040）
     DIRECTORY_DECLARATION_WARNING = (
@@ -559,7 +567,7 @@ class FieldsMessages:
     # Command 線參數說明
     HELP_TEXT = "管理 Ticket 欄位"
     ARG_OPERATION_HELP = "操作類型 (update, get, list)"
-    ARG_TICKET_ID_HELP = "Ticket ID (格式: {version}-W{wave}-{seq})"
+    ARG_TICKET_ID_HELP = "Ticket ID (格式: <標籤>-<流水號>，舊票為 <版本>-W<波次>-<序號>)"
     ARG_FIELD_NAME_HELP = "欄位名稱 (適用於 update 和 get)"
     ARG_VALUE_HELP = "新欄位值 (適用於 update)"
     ARG_VERSION_HELP = "指定版本 (如不指定則自動偵測)"

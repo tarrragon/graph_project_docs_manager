@@ -453,25 +453,49 @@ def test_suggestion_puts_redirect_outside_wrapper():
     assert "'2>&1'" not in line
 
 
-# --- shell 變數指定測試目標：無法判定即 fail-open ---
+# --- shell 變數指定測試目標：未包 wrapper 一律 deny（目標無法判定，清單為空時跑全套件） ---
 
-VARIABLE_TARGET_PASS = [
+VARIABLE_TARGET_LITERAL_PASS = [
     "t=tests/test_x.py && pytest $t -m wallclock",
     "t=tests/test_x.py; uv run pytest -q ${t}",
     "f=test/a_test.dart && flutter test $f",
-    "pytest -m wallclock $t",
 ]
 
 
-@pytest.mark.parametrize("command", VARIABLE_TARGET_PASS)
-def test_variable_target_passes(command):
+@pytest.mark.parametrize("command", VARIABLE_TARGET_LITERAL_PASS)
+def test_variable_target_from_literal_assignment_passes(command):
+    """3.12.0-W1-019：同一命令內的字面賦值展開後指到單一測試檔。"""
+    assert build_block_reason("Bash", {"command": command}) is None
+
+
+VARIABLE_TARGET_DENY = [
+    "pytest -m wallclock $t",
+    "pytest -q $F",
+]
+
+VARIABLE_TARGET_WRAPPED_PASS = [
+    "python3 .claude/scripts/run-with-timeout.py 600 -- pytest -q $F",
+    "t=tests/test_x.py && python3 .claude/scripts/run-with-timeout.py 600 -- uv run pytest -q $t",
+]
+
+
+@pytest.mark.parametrize("command", VARIABLE_TARGET_DENY)
+def test_variable_target_unwrapped_denied(command):
+    reason = build_block_reason("Bash", {"command": command})
+    assert reason is not None and "run-with-timeout" in reason
+
+
+@pytest.mark.parametrize("command", VARIABLE_TARGET_WRAPPED_PASS)
+def test_variable_target_wrapped_passes(command):
     assert build_block_reason("Bash", {"command": command}) is None
 
 
 def test_variable_target_flips_against_literal_and_bare():
-    """E1／E2 對照：字面路徑放行、變數放行、未指定測試檔仍 deny。"""
+    """E1／E2 對照：字面路徑放行、已包 wrapper 放行、變數目標未包 deny。"""
     assert build_block_reason("Bash", {"command": "pytest tests/test_x.py -m wallclock"}) is None
-    assert build_block_reason("Bash", {"command": "t=tests/test_x.py && pytest $t -m wallclock"}) is None
+    assert build_block_reason(
+        "Bash", {"command": "python3 .claude/scripts/run-with-timeout.py 60 -- pytest -q $F"}) is None
+    assert build_block_reason("Bash", {"command": "pytest -q $F"}) is not None
     assert build_block_reason("Bash", {"command": "t=tests/test_x.py && pytest -m wallclock"}) is not None
     assert build_block_reason("Bash", {"command": "t=a && pytest -m $t"}) is not None  # 變數是選項值非目標
 
@@ -481,12 +505,24 @@ def test_variable_target_does_not_hide_other_bare_heavy_statement():
     assert reason is not None and "flutter test" in reason
 
 
-def test_variable_target_writes_stderr_and_passes_main(monkeypatch, capsys):
-    _run_main_with(monkeypatch, "t=tests/test_x.py && pytest $t")
-    assert pre_test_hook_module.main() == 0
-    captured = capsys.readouterr()
-    assert "fail-open" in captured.err and "$t" in captured.err
-    assert "deny" not in captured.out
+@pytest.mark.parametrize("command,variable", [
+    ("pytest -q $F", "$F"),
+    ("t=a.py; uv run pytest -q ${t}", "${t}"),
+])
+def test_variable_target_suggestion_keeps_variable_expandable(command, variable):
+    """建議寫法不可把變數包進單引號（單引號不展開，照抄會執行失敗）。"""
+    reason = build_block_reason("Bash", {"command": command})
+    line = [ln for ln in reason.splitlines() if ln.startswith("  python3 ")][0]
+    assert variable in line
+    assert "'{}'".format(variable) not in line
+
+
+def test_variable_target_deny_reaches_model_via_main(monkeypatch, capsys):
+    import json
+    _run_main_with(monkeypatch, "pytest -q $F")
+    pre_test_hook_module.main()
+    output = json.loads(capsys.readouterr().out)
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 # ---- 間接形態提醒（additionalContext，不阻擋）----
@@ -523,3 +559,65 @@ def test_unrelated_function_call_stays_silent(monkeypatch, capsys):
     _run_main_with(monkeypatch, 'run() { "$@"; }; run ls -la')
     assert pre_test_hook_module.main() == 0
     assert capsys.readouterr().out.strip() == ""
+
+
+# ---- 3.12.0-W1-019：訊息、代理人找法、建議寫法與 deny 日誌 ----
+
+def test_variable_note_only_when_target_has_unresolved_variable():
+    with_variable = build_block_reason("Bash", {"command": "pytest $F"})
+    plain = build_block_reason("Bash", {"command": "uv run pytest"})
+    assert "無法展開的變數（$F）" in with_variable and "字面路徑" in with_variable
+    assert "無法展開的變數" not in plain
+    for reason in (with_variable, plain):
+        assert "python3 .claude/scripts/run-with-timeout.py 600 -- " in reason
+
+
+def _deny_reason_from_main(monkeypatch, capsys, command, **payload):
+    import json
+
+    _run_main_with(monkeypatch, command)
+    monkeypatch.setattr(
+        pre_test_hook_module, "read_json_from_stdin",
+        lambda logger: dict({"tool_name": "Bash", "tool_input": {"command": command}}, **payload))
+    assert pre_test_hook_module.main() == 0
+    output = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    return output["permissionDecisionReason"]
+
+
+def test_subagent_test_hint_follows_agent_id(monkeypatch, capsys):
+    as_agent = _deny_reason_from_main(monkeypatch, capsys, "uv run pytest", agent_id="a1")
+    as_pm = _deny_reason_from_main(monkeypatch, capsys, "uv run pytest")
+    assert "test_subset.py" in as_agent
+    assert "test_subset.py" not in as_pm
+
+
+def test_subagent_test_hint_not_added_for_build(monkeypatch, capsys):
+    reason = _deny_reason_from_main(monkeypatch, capsys, "flutter build macos", agent_id="a1")
+    assert "test_subset.py" not in reason
+
+
+def test_uv_directory_with_and_without_test_file():
+    scoped = "uv --directory .claude/hooks run pytest tests/test_x.py"
+    assert build_block_reason("Bash", {"command": scoped}) is None
+    reason = build_block_reason("Bash", {"command": "uv --directory .claude/hooks run pytest"})
+    assert "-- uv --directory .claude/hooks run pytest" in reason
+
+
+def test_glob_path_is_left_unquoted_in_suggestion():
+    reason = build_block_reason("Bash", {"command": "pytest tests/*/x.py"})
+    line = [ln for ln in reason.splitlines() if ln.startswith("  python3 ")][0]
+    assert line.endswith("-- pytest tests/*/x.py")
+
+
+def test_deny_log_records_blocked_command_prefix(monkeypatch, capsys):
+    from unittest.mock import MagicMock
+
+    logger = MagicMock()
+    monkeypatch.setattr(pre_test_hook_module, "setup_hook_logging", lambda name: logger)
+    command = "uv run pytest -k " + "a" * 300
+    _run_main_with(monkeypatch, command)
+    assert pre_test_hook_module.main() == 0
+    [call] = logger.warning.call_args_list
+    line = call.args[0] % call.args[1:]
+    assert line.endswith("被擋命令: " + command[:200])

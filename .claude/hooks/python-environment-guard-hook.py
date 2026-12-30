@@ -11,6 +11,10 @@ Microsoft Store 的 App Execution Alias stub
 (C:\\Users\\<user>\\AppData\\Local\\Microsoft\\WindowsApps\\python*.exe)
 會使 `python3` 指令以 exit 49 失敗的狀況。
 
+為何需要: Windows 的 Store stub 使 python3 以 exit 49 結束，以 python3 啟動的 hook 全部靜默失效。
+來源: 不明，由行為反推（主題相同的紀錄：IMP-062）
+對應規則: .claude/references/hook-system-operations.md〈規範 1：Windows Python 環境要求〉
+
 流程：
   1. 偵測當前 `python3` 是否為 Store stub 或完全失效
   2. 若異常，透過 `uv python find` 找真實 Python 解譯器
@@ -23,7 +27,8 @@ Microsoft Store 的 App Execution Alias stub
   - 冪等：已有正確 shim 則不覆寫
   - 非侵入：偵測失敗或無法建立時僅警告，不阻塞 session
 
-Exit code: 0 always (never block session)
+Exit code: 0 正常；1 未預期例外（run_hook_safely 寫 stderr 與日誌，SessionStart
+不因此中止）
 """
 
 import json
@@ -37,7 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from lib import setup_hook_logging
+from lib import run_hook_safely, setup_hook_logging
 
 
 STORE_STUB_MARKERS = ("WindowsApps", "AppInstallerPythonRedirector")
@@ -117,7 +122,8 @@ def _find_real_python_via_uv() -> Path | None:
     for version in UV_VERSION_CANDIDATES:
         try:
             result = subprocess.run(
-                ["uv", "python", "find", version],
+                # --system：排除 uv run 為本 hook 建立的快取環境（快取清除即失效）
+                ["uv", "python", "find", "--system", version],
                 capture_output=True,
                 text=True,
                 timeout=PROBE_TIMEOUT_SECONDS,
@@ -336,8 +342,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except Exception as exc:
-        print(f"[python-env-guard] unexpected error: {exc}", file=sys.stderr)
-        sys.exit(0)
+    sys.exit(run_hook_safely(main, "python-environment-guard"))

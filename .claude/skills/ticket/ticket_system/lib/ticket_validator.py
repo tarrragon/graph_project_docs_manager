@@ -7,53 +7,25 @@ Ticket 驗證模組
 import re
 from typing import List, Optional, Tuple, Dict, Any
 
+from .claude_lib_loader import load_claude_lib
 from .constants import TICKET_ID_RE
 from .cycle_detector import CycleDetector
+from .section_locator import extract_h2_section, mask_fenced_lines
 
 
-def extract_version_from_ticket_id(ticket_id: str) -> Optional[str]:
-    """
-    從 Ticket ID 提取版本號。
-
-    格式：<ticket-id> → "0.1.0"（以 "-W" 為分割點，語意清晰）
-
-    Args:
-        ticket_id: Ticket ID，格式如 "<ticket-id>"
-
-    Returns:
-        Optional[str]: 版本號；ID 不含 "-W" 時返回 None
-
-    Examples:
-        >>> extract_version_from_ticket_id("<ticket-id>")
-        '0.1.0'
-        >>> extract_version_from_ticket_id("invalid")
-        None
-    """
-    if not ticket_id or "-W" not in ticket_id:
-        return None
-    return ticket_id.split("-W")[0]
+def _load_hook_ticket():
+    """取得 `.claude/lib/hook_ticket`（版本與波次取值函式的全專案唯一定義）。"""
+    hook_ticket = load_claude_lib("hook_ticket")
+    if hook_ticket is None:
+        raise ImportError("找不到 .claude/lib/hook_ticket.py：無法取得版本與波次取值函式")
+    return hook_ticket
 
 
-def extract_wave_from_ticket_id(ticket_id: str) -> Optional[int]:
-    """
-    從 Ticket ID 提取 Wave 號（整數）。
-
-    格式：<ticket-id> → 9（以 regex 匹配 -W{num}- 模式）
-
-    Args:
-        ticket_id: Ticket ID，格式如 "<ticket-id>"
-
-    Returns:
-        Optional[int]: Wave 號整數；格式不符時返回 None
-
-    Examples:
-        >>> extract_wave_from_ticket_id("<ticket-id>")
-        9
-        >>> extract_wave_from_ticket_id("invalid")
-        None
-    """
-    match = re.search(r'-W(\d+)-', ticket_id or "")
-    return int(match.group(1)) if match else None
+# 相容入口：舊呼叫端仍由本模組匯入，定義已收斂至 hook_ticket（讀票檔 version、wave 欄位）
+_hook_ticket = _load_hook_ticket()
+extract_version_from_ticket_id = _hook_ticket.extract_version_from_ticket_id
+extract_wave_from_ticket_id = _hook_ticket.extract_wave_from_ticket_id
+wave_from_frontmatter = _hook_ticket.wave_from_frontmatter
 
 
 def validate_ticket_id(ticket_id: str) -> bool:
@@ -670,6 +642,8 @@ def validate_execution_log_by_type(
         return False, list(required)
 
     unfilled: List[str] = []
+    # 標題與邊界都在遮罩 code fence 的副本上找（索引與原文一致），內容取自原文
+    masked = mask_fenced_lines(body)
     for section in required:
         #使用 line-anchored regex 定位章節 header，避免 body.find
         # substring 匹配命中 backtick 包住的章節名引用（如 `## Test Results`）。
@@ -677,7 +651,7 @@ def validate_execution_log_by_type(
         section_start = -1
         for level in ("###", "##"):
             pattern = rf"^{level} {re.escape(section)}\b"
-            match = re.search(pattern, body, re.MULTILINE)
+            match = re.search(pattern, masked, re.MULTILINE)
             if match:
                 section_start = match.start()
                 break
@@ -694,10 +668,10 @@ def validate_execution_log_by_type(
 
         # 章節邊界：僅 h2 (`## `) 行首才算下一章節起點
         #原本把 `### ` 也當邊界會誤切含 h3 子標題的章節；
-        # 改用 re.MULTILINE 行首匹配，避免 code block 或段落中間的
-        # `## ` 字串誤判。
+        # 改用 re.MULTILINE 行首匹配，避免段落中間的 `## ` 字串誤判；
+        # code fence 內的 `## ` 已由遮罩排除。
         next_section_idx = len(body)
-        match = re.search(r"^## ", body[content_start:], re.MULTILINE)
+        match = re.search(r"^## ", masked[content_start:], re.MULTILINE)
         if match:
             next_section_idx = content_start + match.start()
 
@@ -737,15 +711,13 @@ def _detect_self_check_subsection(body: str) -> bool:
         )
         return solution_has_self_check_subsection(body)
     except Exception:  # noqa: BLE001 — import 失敗降級 inline 判斷
-        solution_match = re.search(
-            r"^## Solution\s*$(.*?)(?=^## |\Z)", body, flags=re.MULTILINE | re.DOTALL
-        )
-        if not solution_match:
+        solution = extract_h2_section(body, "Solution")
+        if solution is None:
             return False
         return bool(
             re.search(
                 r"^### 自檢結果(?:[\s（(與].*)?$",
-                solution_match.group(1),
+                solution,
                 flags=re.MULTILINE,
             )
         )

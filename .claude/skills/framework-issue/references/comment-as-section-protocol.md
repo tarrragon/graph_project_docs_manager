@@ -26,7 +26,7 @@ framework issue 的一般協作寫法。適用於「問題的分析與方案 con
 | `observe` | 附加觀測 comment（實測、反證、疑慮），不需 owner、不需協商 | 任何 session，隨時 |
 | `show` | 以 body 的區段索引為起點輸出，區分「當前結論區段」與「觀測流」；每則區段列附 owner（從首行標記回推） | 任何 session |
 | `check` | 輸出三項警訊（見下）：當前結論時效、comment 數閾值、索引一致性 | 任何 session |
-| `todo` | 唯讀：跨 open issue 聚合全部「待辦與來源*」區段的表格列（見下方〈待辦表欄位與列舉〉），預設掃本 consumer 擁有的 open issue，`--all`／`--issue N` 可改變範圍；支援 `--status`／`--stage`／`--priority`／`--consumer` 篩選與 `--json` | 任何 session |
+| `todo` | 唯讀：跨 open issue 聚合全部「待辦與來源*」區段的表格列（見下方〈待辦表欄位與列舉〉），預設掃本 consumer 擁有的 open issue，`--all`／`--issue N` 可改變範圍；支援 `--status`／`--stage`／`--priority`／`--consumer` 篩選與 `--json`。`--rebuild-pending` 例外：會寫本機待處理登記檔（見〈CLI 語法〉） | 任何 session |
 
 **`init` 兩階段順序**：comment id 在區段建立後才存在，索引無法在建立時一併寫入，故 `init` 必為「查重 → （無 `--force` 時先掃描既有區段 comment，已有則拒絕）→ 建區段 comment → 取得 id → 讀 body 與既有索引列合併 → PATCH 一次」。body 其後不再由工具改寫，`update` 只動區段 comment。區段 comment 全數建立成功即把 `(issue number, owner, updated_at)` 落地到本地擁有登記檔 `.claude/state/framework-issue-owned.json`（落在共用狀態根，linked worktree 內也寫到主倉庫，同專案各 worktree 共用一份；不入版控），不等索引回填；回填失敗時登記仍成立，供 SessionStart 檢查省去搜尋往返。`init` 原本以本次區段清單整段覆寫索引，第二個 session 對已 `init` 過的 issue 再次執行會使第一個 session 的既有區段從 `show` 消失（見 #81 事故）；現改為與既有索引列合併，且預設拒絕已有區段的 issue（避免誤用），`--force` 才會略過拒絕檢查並執行合併。
 
@@ -39,43 +39,49 @@ framework issue 的一般協作寫法。適用於「問題的分析與方案 con
 # --sections-file 為 JSON 陣列 [{"name": "區段名", "content": "內容"}, ...]
 # issue 已有區段 comment 時預設拒絕（exit 3）；--force 略過拒絕檢查並與既有索引列合併
 # owner 預設自行推導，不需指定；--owner 僅供覆寫確認，給值須與推導值相符
-python3 .claude/skills/framework-issue/scripts/section_comment.py init <issue-ref> \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py init <issue-ref> \
   --sections-file <path/to/sections.json> \
   --dedup-keywords "關鍵字組一" "關鍵字組二" \
   [--force] [--owner <推導值，僅供覆寫確認>]
 
 # add：對已 init 過的 issue 追加單一區段，content-file 內容不含首行標記
 # owner 預設自行推導，不需指定；--owner 僅供覆寫確認，給值須與推導值相符
-python3 .claude/skills/framework-issue/scripts/section_comment.py add <issue-ref> \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py add <issue-ref> \
   --name "<區段名>" --content-file <path/to/content.md> [--owner <推導值，僅供覆寫確認>]
 
 # dedup：唯讀，不需 issue-ref（查整個框架 repo），僅列命中清單
-python3 .claude/skills/framework-issue/scripts/section_comment.py dedup \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py dedup \
   --keywords "關鍵字組一" "關鍵字組二"
 
 # update：以 comment id 精準 PATCH，content-file 內容不含首行標記（工具自動保留）
-python3 .claude/skills/framework-issue/scripts/section_comment.py update <comment-id> \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py update <comment-id> \
   --content-file <path/to/content.md>
 
 # transfer-owner：PATCH 首行標記的 owner 欄，內容不變
-python3 .claude/skills/framework-issue/scripts/section_comment.py transfer-owner <comment-id> \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py transfer-owner <comment-id> \
   --to <新 session 識別>
 
 # observe：附加觀測 comment，不需 owner
-python3 .claude/skills/framework-issue/scripts/section_comment.py observe <issue-ref> \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py observe <issue-ref> \
   --summary "觀測摘要" --session <session識別> --content-file <path/to/observation.md>
 
 # show / check：唯讀，check 的兩項閾值可覆蓋預設值
-python3 .claude/skills/framework-issue/scripts/section_comment.py show <issue-ref>
-python3 .claude/skills/framework-issue/scripts/section_comment.py check <issue-ref> \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py show <issue-ref>
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py check <issue-ref> \
   [--comment-threshold 30] [--stale-days 7]
 
 # todo：唯讀，跨 issue 聚合「待辦與來源*」表格列；範圍三選一（預設本 consumer
 # 擁有的 open issue，缺登記檔時退回 owner 前綴推導），--all／--issue 互斥
-python3 .claude/skills/framework-issue/scripts/section_comment.py todo \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py todo \
   [--all | --issue <N>] \
   [--status <狀態值>] [--stage <階段值>] [--priority <優先級值>] \
   [--consumer <consumer前綴>] [--json]
+
+# todo --rebuild-pending：不屬唯讀，重建本機待處理登記檔（不寫 GitHub）；與
+# --all／--issue 互斥。只收擁有登記檔內 issue 的待辦區段（owner 為登記的
+# owner 或本專案前綴）；任一 issue 讀取失敗即 exit 3、不動任何檔；損毀檔
+# 保留為 .corrupt；缺擁有登記檔時先執行 rebuild-owned
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py todo --rebuild-pending
 ```
 
 `<issue-ref>` 支援 `owner/repo#N`（限框架 repo，前綴不符即 exit 3）、`#N`、純數字三種形態；gh CLI 位置參數只吃純數字或 URL，工具內部先正規化。
@@ -202,6 +208,21 @@ id 推導，僅檢查通用形狀。
 **close 語意**：代表「當前結論」暫時穩定、無進行中工作，不代表問題已被最終解決；框架後續演進時直接 reopen 同一張，不另開新張。讀者看到 closed 不應推論內容過期，過期與否由 `check` 的主警訊判斷。
 
 fix-matrix 模型的 `close` 另有版本號前置檢查，屬不同機制層次：前者檢查「有無版本號可追溯」，本節定義「close 這個動作在協定裡代表什麼」。
+
+## 向 consumer 發驗證請求
+
+**讀者**：consumer 端使用同一框架的 session，不是人。留言寫到它不用追問就能執行並回報。以 `observe` 送出，不寫本 repo 的票號。
+
+| 部分 | 寫法 |
+|------|------|
+| 適用條件 | 作業系統與框架版本，例如「Windows，3.11.0 以上」 |
+| 步驟 | 每步一個可直接執行的命令，寫明在哪個目錄執行 |
+| 預期 | 每步一個固定值：結束碼、檔案是否存在、逐字訊息 |
+| 回報 | 附空白表：步驟、實際輸出、是否符合；另填作業系統與框架版本 |
+
+**涵蓋範圍**：先從本版 CHANGELOG 列出同一平台的全部修補，再逐項對照。每一項都要有步驟，或寫明不需驗證的理由；不只驗證觸發這則留言的那一項。實例：一次發版的 Windows 驗證請求只寫了其中一項修補，漏掉同平台的另一項，由另一條線事後補上。
+
+**授權**：只含驗證步驟的留言可以直接送出，不逐則給用戶確認（用戶裁定，2026-12-27）。發版通知、更正既有留言、關閉 issue 仍先給用戶看；一則留言混有兩類內容時也先給用戶看。平台拒絕送出時停手，把草稿交用戶，不改權限設定。
 
 ## 已知限制
 

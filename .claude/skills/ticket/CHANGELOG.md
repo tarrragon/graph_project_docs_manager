@@ -1,6 +1,356 @@
 # ticket 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`ticket_system/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 3.0.0（2026-12-30）— 本版變更：
+
+- **取號鎖改為全 repo 一把**：`ticket create` 與 `batch-create` 取號時，所有版本與所有 linked worktree 共用 `<git common dir>/ticket-create-locks/all-versions.ticket-create.lock`；先前每個版本目錄一把。不同版本同時建票會依序等待。
+- **子票取號看全部版本**：子票已搬到別的版本，或只存在 main、remote-tracking 主分支、其他 worktree 時也計入，不再重配同號；新格式父票判不出版本時照樣掃描，先前直接回 1。
+- **`previous_ids` 解析修正**：讀得到單行寫法 `previous_ids: [a, b]`；只看 frontmatter，內文的同名範例不再被當成已用過的票號。
+- **環境帶 `GIT_DIR` 等變數時不再讀寫別的 repo**：標籤的讀寫與取號的 git 來源都以專案根為準。
+- `ticket create` 的根票改發新格式票號 `<標籤>-<流水號>`，子票維持 `<父票>.N`。升級後新票立刻是新格式，沒有沿用舊格式的設定；既有舊票的票號不變，舊格式父票的子票仍是舊格式。流水號跨版本相接，`--version` 只決定 version 欄位與放置目錄，`--version backlog` 不再需要 active 版本。
+- 非 git 目錄不能建根票：結束碼 1、errno `TICKET_TAG_UNAVAILABLE`，不建檔也不退回舊格式。子票不受影響。
+- 修正 `ticket generate` 並行執行會互相覆寫票檔的缺陷：原本配號到落盤沒有取鎖，多個行程會取到同號，命令仍回報成功。現在與 `ticket create`、`batch-create` 共用同一把取號鎖。
+- `ticket batch-create` 與 `ticket generate` 的根票改發新格式票號 `<標籤>-<流水號>`，接在同標籤的最大號之後，不分版本與 Wave。升級後新票立刻是新格式，既有舊票的票號不變。
+- 非 git 目錄不能再使用這兩個命令（含 `--dry-run`）：結束碼 1、errno `TICKET_TAG_UNAVAILABLE`，不建檔也不退回舊格式。非預演時可能留下空的票目錄與鎖檔。
+- 兩個命令的 `--dry-run` 也會取標籤；本複本沒有設定時會寫入一次 `ticket.idTag`。
+- **新格式票號的端到端測試**：補上認領、結案、搬移、查詢、關票、改號，以及 worktree 建立與合併、保留分支、各閘門 hook 的新舊格式對照案例。只加測試，行為不變。
+- **交接段落認得新格式票號**：`ticket handoff --from-worklog` 與回應結束時的交接檢查接受 `<標籤>-<流水號>`，要寫完整票號，四碼短號不認。交接檢查改以票號找票檔，搬過版本的票也讀得到狀態，已結案的不再列為缺漏或孤立。
+- **`audit-version --fix` 不再刪光重複的票檔**：同一票號有多個檔、而票號前綴的版本目錄內沒有主票時（票已搬離出生版本，或該目錄只剩 `<票號>-design.md` 之類的附屬檔），過去會把其他版本的票檔全部刪除。現在不刪檔、結束碼 1，並印出處置位置；新格式票號不含版本，重複時一律如此處理。前綴版本的目錄內有主票時照舊只刪其他份。
+- **查詢、血緣、關票與改號命令接受新格式票號**：`track list`、`runqueue`、`board`、`summary` 列出 `<標籤>-<流水號>` 的票與子票；`set-lineage`、`close --resolved-by` 可指向新格式票。`track rename` 對新格式只能在同一標籤內換流水號，跨標籤、新舊格式互改都拒絕；舊格式的規則與訊息不變。
+- **票的版本與波次以票檔欄位為準**：取版本、波次時讀票檔 frontmatter 的 `version`、`wave` 欄位，不含版本與波次的新格式票號因此取得到值；舊格式票號只在欄位缺席（`wave` 不是整數亦同）時由票號推得。自建程式若由票號取版本或波次，需改讀欄位。
+- **四支 hook 依票檔的版本與波次欄位比對兄弟票**：完成時的同波次提醒、認領快照、檔案所有權警告與票檔寫入後的票號驗證，改以 frontmatter 的 `version`、`wave` 欄位判斷，新格式票號可用；舊格式票號只在欄位缺席時提供值。搬過版本的票因此會與新版本的票互相比對檔案所有權，不再與舊版本的票比對，也不再被誤報版本不一致。新格式票缺 `version` 或 `wave` 時，票號驗證會警告。
+- **驗收稽核、看板與快照接受新格式票號**：`track audit` 對 `<標籤>-<流水號>` 的票能找到同一任務鏈中序號更大的票；`track board --wave` 的篩選與 `track snapshot` 的待處理摘要改以票檔的 `wave` 欄位判斷波次，舊格式票號只在欄位缺席時由票號推得。
+- **票號命名規範加入新格式**：ticket-id-conventions 寫明新舊兩種格式、標籤規則、四碼短號的使用位置，以及版本與波次要讀欄位；命令說明同步改寫。
+- **版本一律讀票的 version 欄位**：判定 patch 從哪裡發版時，commit 改以票的 version 欄位歸屬，不看票號前綴；改掛進 patch 的舊票不再被算成其他版本的改動。方法論、交接檢查步驟與命令說明同步改寫。
+- **撤除 tracking_schema 過期守衛**：`tracking_schema.json` 是否過期改由 doc skill 的 `test_schema_export.py` 在合併時檢查（型別表、票號樣式、匯出程式任一改動而沒重產都會轉紅）；`ticket track commit` 的同一項檢查一併移除，提交過期的 JSON 不再當場擋下。舊註冊不受影響：守衛檔保留為空殼，可自行刪除註冊。舊版 `ticket track commit` 提交 `tracking_schema.py` 時會多印一行檢查無法執行而放行，不影響提交。
+- **`--version` 與票不符時命令不執行**：指定單票或批次票（`ticket track`、`show`、`handoff`、`resume`、`migrate`）時，明示的 `--version` 與票的 `version` 欄位不符即以非 0 結束，並印出票實際所在的版本。以往 `rename` 與 `migrate` 忽略這個參數而照樣改到別版本的票，批次認領與完成（batch）會略過不符的票並繼續執行其餘的票。`--version` 要填票目前所在的版本，或省略。
+- **migrate 遇到同號多檔時拒絕**：來源票或子孫的同一票號有兩個以上票檔時不搬移，不論有沒有給 `--version`，訊息列出全部路徑。
+- **搬過版本的票以票號就能找到**：票搬到其他版本目錄後，以出生版本或目前版本查詢都會回「不存在」（例如 `set-lineage` 指向這類票時被拒）。現在版本只是查找的提示值，票號命中即找到。命令上明示的 `--version` 仍照常比對票的 `version` 欄位。
+- **批次命令可跨版本**：`batch-claim`、`batch-complete` 可在同一批處理不同版本的票，每張的工作日誌進度行寫在該票自己版本的日誌。
+- **結案閘門擋下流水號被 shell 展開截斷的新格式票號**：`ticket track complete` 的票號寫成 `<標籤>-00$i`、`<標籤>-00${i}` 等形式時，閘門以結束碼 2 擋下並提示改用完整票號；修正前直接放行，不檢查驗收。
+- **brief 不再漏掉章節前言與補料請求**：`ticket track brief` 會在章節目錄列出並印出章節前言（第一個 H3 之前的內容）、NeedsContext 各段全部印出、多行註解內的標題不再變成章節、截斷不再留下未關閉的 fence。
+- 欄位為空時 fix-multi-view-status 不再蓋掉下方的標題、內文、清單與分隔線（tarrragon/claude#55）；結案檢查不再把標題當成欄位值，因此空的 conclusion:、reviewers:、reason: 後接標題會改報缺子欄位，前面已有合法行時後面的空欄位不再報值非法。
+
+**Version**: 2.60.0（2026-12-28）— 本版變更：
+
+- **set-what 同步內文 Task Summary**：`ticket track set-what` 改寫 `what` 後，內文 Task Summary 與改寫前的 `what` 相同時一起換成新值。已被人工改寫時不覆寫，印出 WARNING 與補寫命令。
+- **tracking_schema 過期檢查改比對本次提交會寫入的 JSON**：`tracking_schema.json` 已重產但未列入提交時，`git commit`（未 `git add` 該 JSON）與 `ticket track commit`、`commit-files`（清單漏列）原本放行，現在阻擋。升級後依訊息把 JSON 加進同一個提交。
+- **紅燈輸出由程式寫入票面**：代理人第一次跑出失敗的 pytest、flutter、dart、npm 測試時，`post-test-hook` 把測試工具、測試檔路徑、結束碼、結尾統計行與 pytest 失敗的測試名稱寫入該票的 Test Results，不必再執行 `append-log` 才能修改產品碼。命令全文與原始輸出不寫入。綠燈與沒有結尾統計行的輸出不寫，Test Results 已有內容時不覆寫；沒跑出失敗的代理人仍由分析先行檢查點擋下。
+- **沒有紅燈可寫的票有明確做法**：檢查點指引補上只補測試與純重構的票，改寫改前基準（命令、結束碼、通過數）。
+- **結案被擋時看得到理由**：`acceptance-gate` 擋下的六處都把理由寫進 `permissionDecisionReason` 並附共用提醒，首行寫票號與擋下來源；先前只寫 `additionalContext`，模型看到的只有「Blocked by hook」。清單等附加文字組裝失敗時仍維持擋下。
+- **結案提示減量**：`multi_view_status` 值非法的修正命令只印一次；相關 error-pattern 只列最相關的 3 個並附總數，認領時的候選清單仍列 10 個。擋下與放行的判定不變。
+- **派發改寫 hook**：首行 `Ticket: <票號>` 且含認領行的手寫派發 prompt（票為 pending），會換成 `ticket track dispatch` 的骨架，與骨架不同的內容存入票面〈派發日誌〉；改寫失敗時擋下派發。長度守衛在接手範圍內讓位，阻擋訊息改教 `--section "Context Bundle"`。開 auto mode 時，平台可能因 prompt 被改寫而不給判定（`gave no verdict for Agent`）；照訊息印出的內容原樣重送一次，做法見 ticket skill 的 `track-command-dispatch.md`〈派發改寫 hook〉。
+- `ticket track dispatch` 新增 `--no-commit`：寫入票面但不提交。
+- **結案、提交、派發與認領的提醒不再要求發問**：`ask_user_question_reminders` 的提醒各縮成一至三行，寫明由執行者依哪份規則判定並在回覆寫明；只有流程省略與批量變更前備份仍要求以 AskUserQuestion 發問。結案後只輸出一行續做指示，hook 與 CLI 不再逐次提示派 acceptance-auditor。
+- **認領提醒改為陳述**：where.files 含守衛、settings 或代理人定義時，提醒寫明可能被分類器擋下、被擋時停手回報，不要求開工前先問用戶；`tests` 目錄下的檔案不觸發。
+- **可並行的票直接派發**：`parallel-dispatch` 寫明沒有 `blockedBy` 且檔案不重疊的票不詢問先後（tarrragon/claude#180）。
+- **hook 檔頭補上動機、來源與依據規則**：27 支 hook 的模組 docstring 各加三行（為何需要、來源、對應規則或無規則依據），規則改動時可由檔頭反查要連動的 hook。只改說明文字，行為不變。
+- **提交入口**：新增 `ticket track commit-files`（沒有票號的隔離索引提交，須逐檔列出；保護分支上拒絕 `.claude/lib`、`.claude/hooks`、`.claude/skills` 下的 `.py`，清單跨越進行中派發的宣告範圍時也拒絕；專案權限設定允許 `ticket *` 時，執行它不會出現 `git commit` 的權限詢問）；`ticket track commit` 新增 `-F`／`--file` 與 `--version`。提交守衛的阻擋與提醒訊息指向這兩個命令。說明見 `ticket` 的 `references/track-command-commit.md`〈track commit 子命令〉。
+- **依賴壞掉時守衛仍擋下自己管的命令**：`skill-sync push` 殘留守衛、`git commit` 守衛、結案驗收守衛的判定模組缺檔或語法錯誤時，原本以結束碼 1 放行，改為對 `skill-sync push`（無 `--force`）、`git commit`、`ticket track complete`／`close` 回 2；其他命令（含還原依賴的 `git checkout`）不擋。
+- **撤除兩支派發提示 hook 的註冊，檔案保留為直接回 0 的空殼**：`named-agent-delivery-channel-hint-hook` 要求在 prompt 寫 `SendMessage`，但 Claude Code 2.1.319 至 2.1.358 實測沒有任何派發形態的報告不送達，隔離的代理人也沒有這個工具；`dispatch-staging-phrase-guard-hook` 在重放的 232 次派發中提示全為誤報。描述「具名代理人的最終回覆不送達」的條文一併更正。
+- `settings.json` 或 `settings.local.json` 還註冊著這兩支的專案不受影響，這兩筆註冊已無作用，可以刪除。
+- **派發骨架內容定稿**：`ticket track dispatch` 骨架定稿：`.claude/lib`、`hooks`、`skills` 的 `.py` 未帶 `--isolation` 時警告（與主 checkout 寫入守衛同一判定）；`where.files` 全為唯讀的票收尾句不要求 commit；多視角審查改由派發者執行；測試入口行寫明只跑相關測試檔；讀票行改指向 `ticket track brief`，有 `--note` 時指向派發日誌；骨架行判定改為整行比對骨架常數。
+- **接手標記的鎖與清理**：同票並行寫入不再遺失工作日誌行；後續提交成功、路徑已改名或刪除、checkout 已移除的標記自動刪除，損毀的標記改名為 `.bad`，不再每輪回報。
+- **延後提交不帶入他人編輯**：標記後被改動的檔不代為提交，留在標記中等編輯者提交。
+- **建立時間無法解析**：改以標記檔修改時間判斷是否超過 30 分鐘，不再直接視為逾時。
+- **新增檔的共用 index 補同步**：票務提交新增的檔案在共用 index 同步失敗後，補同步會把該檔寫回共用 index；先前會判為他方 stage 而不處理，之後的裸提交會刪掉該檔。
+- **單一檢查模組壞掉不再讓整組結案檢查停擺**：缺檔或語法錯誤時，`complete`／`batch-complete`／`close` 只略過該來源並在 stderr 指出來源名，其餘來源照常阻擋；先前 `acceptance_checkers` 任一模組匯入失敗，六個來源都不執行並放行。先前因此通過的缺項票，現在會被擋下。
+- **`acceptance-gate` 對應放寬一處**：它沒有取用的模組不再因套件整體匯入失敗而連帶擋下；缺 `hook_protection`、`ana_spawn` 或 `experiment_artifact` 檢查模組時，沒有缺項的結案命令由擋下改為放行（略過該來源），有缺項的仍以結束碼 2 擋下。
+- **結案不再讓回合中的代理人從派發紀錄消失**：`ticket track complete`、`batch-complete`、`close` 只移出回合已結束的派發條目，回合中的保留到回合結束（收緊）。原本結案後執行 `worktree cleanup --merged`，會刪掉代理人仍在使用的 worktree 與分支，三支守衛也同時放行。
+- **清理 worktree 前先看會不會刪掉無法還原的檔**：`.env`、憑證、`settings.local.json`、`.claude/plans` 等被忽略的檔若主 checkout 沒有相同內容，`ticket track complete` 的自動清理與 `worktree cleanup` 都不再移除該 worktree，並列出檔名（收緊）。確定不要時以 `worktree cleanup <票號> --discard-ignored` 清除。`scratch/` 照舊刪除，但會列出檔名與數量（其下 `build`、`node_modules` 等目錄以目錄名列為一項）。限制：檢查在移除之前做一次，檢查之後才出現的檔，以及清單以外的被忽略檔，仍會一起刪除。
+- **`worktree cleanup <票號>` 會看派發紀錄**：同票代理人回合未結束時停手，`--unlock` 才略過（收緊）。`worktree cleanup --branch worktree-agent-<id>` 對該隔離代理人回合未結束時同樣停手。
+- **`mark-prepared` 的核對紀錄必填行為關鍵字**：新增 `行為｜<固定字面>`、`行為｜無｜<理由>`、`行為豁免｜<檔或目錄/>｜<理由>` 三種行。命令在基準 commit 查含該字面的受版控文字檔（文件與測試皆查），命中而不在 `where.files` 也沒有豁免的檔逐一列出並拒絕標記。沒有行為行的紀錄自本版起無法標記；先前已標記的票狀態不變。
+- **`ticket track append-log` 代入時刻佔位符**：內容中的 `@now@` 由 CLI 換成執行當下的時間（YYYY-MM-DD HH:MM），反引號與 code fence 內保留原樣。`line-continuity.md` 的段落標題範本與主控接續提示改用此佔位符，並新增〈時刻的寫法〉小節。
+- **接手用的票面摘要**：`ticket track brief <id>` 只印接手需要的票面內容（what、how.strategy、where.files、未勾驗收、各章節最後一段、章節目錄），過長的段截斷並印出讀全文的命令；全文仍用 `full`。
+- **建票的查重清單縮短**：〈查重紀錄〉的命中清單改依命中的不同關鍵字數排序；超過 10 則時註明總數，前 10 則附標題，其餘只列號碼。10 則以內的文字不變。
+- **結案清理以真實路徑執行 `uv`**：經符號連結的專案根結案時，`uv run --project` 原本會建出直譯器指向連結路徑的 `.venv`，該目錄刪除後同一份環境無法啟動。現在傳入解析後的真實路徑。先前已建壞的 `.venv` 不會自動修復，刪除該 `.venv` 後重跑即可重建。
+- **派發驗證與 push 殘留守衛擋下時附上共用提醒**：`agent-ticket-validation` 的 deny 理由、`skill-sync-push-residue-gate` 的 stderr 現在都帶擋下提醒，判定與結束碼不變。
+- **固定條文的依據門檻與審查回報的依據欄**：`pm-quality-baseline.md` 新增規則 8（含數字、固定清單或強制用語的條文須有量測、用戶裁定或外部規格之一；裁定紀錄分用戶原話、主控判讀、代理人建議；轉達與提問的前提標明量測或推論）。`ticket track dispatch --kind review` 骨架的回報格式加依據欄（量測／推論／建議值）。
+- **票務提交訊息送達模型**：Stop 時的「接手標記提交失敗」與「已結案票檔未提交」改由下一則 prompt 併送一次；Stop 本身仍不輸出。
+
+**Version**: 2.59.1（2026-12-26）— 本版變更：
+
+- **並行期票務提交不再輕易放棄**：HEAD 被並行推進（CAS 拒絕）時與鎖競爭分開計次，短暫等待後以新 HEAD 重建，前 3 次必做，其後在 60 秒內至多重試到第 20 次；`track commit` 也在命令內重試。無關分支的過期 ref 鎖不再使 CAS 拒絕第一次就失敗。
+- **重試沿用守衛預驗證**：同一行程內變更內容與提交訊息相同、路徑全屬票務檔（`docs/work-logs/` 下的票檔、版本工作日誌、topic-assignments.txt）且前次結果乾淨時，不重跑內容守衛；其他情形照常重跑，守衛的拒絕條件不變。
+- **鎖競爭退避加隨機量**：等待秒數乘上 0.5 至 1.5 的隨機係數，避免並行者同步重撞。
+- **重試日誌加失敗類別**：`reason=` 之前多一欄 `class=cas|lock|other`。
+- **worktree 文件**：`HEAD 被並行推進` 一列不再宣稱重試預算與 ticket skill 相同，預算本身不變。
+- `complete` 與票面寫入命令的自動提交最終失敗時留下接手標記，由 Stop hook 依標記提交票檔與工作日誌行；`complete` 在此情況加印「尚未入庫」。
+- Stop hook 排除的票檔中，status 為 completed 者改寫 stderr。
+- **complete 檢查同名分支是否已合入 main**：本機分支 `feat/<票號>` 尚未合入 `main` 時，`ticket track complete`／`finish` 以結束碼 1 阻擋，`--force` 不旁路。要在合入前完成時加 `--unmerged-ok <理由>`，理由記入 hook-logs。沒有同名分支或已合入時行為不變；git 查詢失敗時印警告並放行。
+- **completed 票可退回 in_progress**：`ticket track restore <id> --reason <理由>` 除 closed 票外也接受 completed 票，用於 complete 之後合併失敗或誤結案。清除 `completed_at`，body 的 Completion Time 與 Review Status 改回待填值，工作日誌追加還原行並與票檔同一個提交；`blockedBy` 含本票且仍可執行的票會列出提示。
+- `ticket track dispatch-check --release` 不再拒絕綁票條目：本 session、非 isolation=worktree、回合已結束即可釋放。新增 `--release-ticket <ticket_id>` 一次釋放該票的條目；宣告檔案有未提交變更時列出 `[WARN]`。
+- 主線程編輯守衛的「檔案正在被代理人處理」提醒，不再計入回合已結束的派發條目。
+- `claim --as`：進行中的票由最近一筆派發指名的代理人接手 `who.current`；派發日誌新增 `對象=<代理人>` 欄。
+- **hook 逾時與代理人內的 hook 失敗會轉告模型**：轉告 hook 增收逾時紀錄（`hook_cancelled` 且 `timedOut`），主 session 另讀代理人 transcript；`ticket track hook-liveness` 以 uuid 去重並分列逾時筆數。
+- **`multi_view_status` 接受清單項寫法**：`- multi_view_status: skipped` 不再被判為缺標註；gate、`complete` 警告與 `fix-multi-view-status` 共用同一定位，多行並存時以最後一行為準，code fence 與 HTML 註解內的行不計。
+- **`fix-multi-view-status` 遇多行改寫最後一行**：不再要求 `--match`，其餘行印出「未改寫」。
+- **非法值警告列出命中原文與修正命令**：仍不阻擋。
+- **搬移 blocked 票時重算解鎖**：`ticket migrate` 搬移時，前驅皆已結案的 `blocked` 票改為 `pending`（`--dry-run` 一併列出），查不到前驅時維持 `blocked` 並印出票號。`ticket track audit-version` 新增檢查，列出前驅皆已結案仍為 `blocked` 的票，有命中時結束碼 1，`--fix` 不處理。
+- **IMP 票結案時提示審查者身份**：Solution 沒有 `審查者：<名稱>` 行，或名稱只有執行者本人時，`complete`／`finish`／`batch-complete` 與 acceptance-gate 清單第 9 項輸出警告，不阻擋、結束碼不變。
+- **`batch-complete` 補上執行期警告**：通過阻擋檢查的票與單張 `complete` 輸出同一組警告（含 ANA `multi_view_status`）。
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+- **where 的錯誤輸入改為拒絕**：`set-where` 的位置參數含 `/` 或副檔名而無法判定為路徑清單、或是路徑清單又另給 `--files` 而沒有 `--layer` 時，結束碼 1 且票檔不寫，提示改用 `--files` 或 `--layer`。`set-where` 與 `create --where-files` 以直線分隔時拒絕，並附改用逗號的命令。原本以位置參數寫入含 `/` 的層級描述（例如 `Presentation/UI`）改用 `--layer`。`Node.js`、`.claude` 這類以副檔名樣式結尾的層級名稱以位置參數給時同樣會被擋，改用 `--layer`（tarrragon/claude#55）。
+- **根票自動選版沿用來源票版本**：帶 `--source-ticket` 時取來源票的現行版本；該版本已凍結或完成時取其溢出目標。
+- **新功能歸最近的未凍結 minor**：不再跳過規劃中的 minor；新功能的凍結溢出與發版前移只取 patch 為 0 的後繼。只登記了 patch 後繼時目標改為 minor+1，須先登記該版本。
+- **根票輸出選定版本與依據**：`[版本] 選定 <版本>（<依據>）`，取代原「建議版本」一行。
+- **協調票免版本凍結檢查，未凍結版本帶 `--scope-blocker` 有警告**：`ticket create --coordination` 建到已凍結版本不再被擋（協調票不計入版本範圍）。版本未凍結而帶 `--scope-blocker` 時照常建票並提示這個阻擋只在發該版本時檢查（tarrragon/claude#55）。
+- `batch-complete` 與 `close` 執行與單張 `complete` 相同的結案後處理：解鎖 blocked children 與 blockedBy 引用者（併入同一筆提交）、清除該票的派發紀錄。
+- `dispatch-check` 新增 `--release-idle`：批次釋放本 session 沒有票號、回合已結束、非隔離派發的條目。
+- `ticket track append-log` 的位置參數內容為空或僅空白時拒絕寫入（結束碼 1，原為 0）。
+- `ticket track commit` 的 `-m` 任一段為空或僅空白時拒絕提交（結束碼 1）；給多個 `-m` 時各段以一個空行相接，不再只留最後一段。
+- 票務命令與 Stop hook 自動提交成功時，轉印 reference-transaction 守衛寫到 stderr 的提醒與「內部錯誤已放行」訊息（原本只有 `ticket track commit` 轉印）。
+- 票務提交失敗的補救指令依成因區分：形似字檢查擋下時附核對說明與 `[skip homoglyph]`，其他內容守衛要求先修正內容；守衛與 CAS 失敗的多票寫入改為每票一條 `ticket track commit`；指令不再列出工作區與 HEAD 皆不存在的路徑。
+- `migrate` 未入庫的來源票時只提交新檔，不再以結束碼 75 結束。
+- CAS 失敗訊息不再引導手動完成；派發寫入票面的 Commit 規範新增鎖檔與 `update-ref` 禁令。
+- `index.lock` 診斷條文與 system-misjudgment GW-1 判讀標準改為：代理人不刪鎖檔、停手回報，殘留由主線程清除。
+- **結案後自動清理已交付的 worktree**：`ticket track complete`／`finish`／`batch-complete` 在票面提交成功後，移除該票可清的 `feat/<票號>` worktree 與分支（判定沿用 `worktree cleanup --if-removable`）；不可清時印理由。票面提交失敗、`--no-stage` 與 `close` 只印出仍存在的 worktree 路徑。清理失敗不改變結案結果與結束碼。派發紀錄改在清理判定之後清除。票已 completed 而重跑 `complete` 時會清掉該票殘留的派發紀錄。`.gitignore` 排除的檔案（例如 `.env`、`scratch/`）不擋清理，會隨 worktree 一起刪除且不列出；不想自動清理時，結案前以 `git worktree lock <路徑>` 鎖住該 worktree，或把要留的檔案移到 worktree 以外。
+- `ticket create` 的 issue 查重移到取得配號鎖之前執行，各 session 建票只在配號與寫檔時互相等待；撞號換號共用同一次查重結果。
+- **`ticket track conflicts --for`／`--among` 對未比對的票不再印無衝突**：指名的票不受版本範圍限制，依票檔載入。查無此票、票檔讀取失敗或狀態不是 pending／in_progress 時，stderr 指名並以結束碼 2 結束（原為 0），json 帶 `unresolved`。全量模式不變。〈開線與分線〉改以 `ticket track runqueue --format=dag` 與 `ticket track conflicts --among` 產生前驅與同檔關係。
+- `ticket create` 的重複偵測不再把 `--source-ticket` 指定的來源票列為重複。衍生票標題為來源票標題加編號時可直接建立，不需 `--allow-duplicate`。同一來源的其他衍生票、無關聯的相似票、`--discovered-during` 指定的票仍照常比對。
+- **`ticket track hook-liveness` 查得到 skill 內的 hook**：以檔名查詢時會找各 skill 的 hooks 目錄（多個同名時不擇一，列出候選），`HOOK_NAME` 由其他模組匯入時也能解析。
+- **`--since` 接受時區**：`Z` 與 `+08:00` 等寫法換算為本地時間；晚於現在時在 stderr 警告，不再判定 hook 未觸發。
+- **python-environment-guard 的未預期例外不再以結束碼 0 結束**：改為結束碼 1，stderr 與日誌留紀錄。
+- **uv-tool-staleness-check 只產生一個日誌目錄**：日誌名稱與執行紀錄名稱一致。
+- 防護類 hook 票的觸發驗證範本、閘門缺證據訊息與 `.claude/references/hook-system-operations.md` 增列行為不變重構的證據寫法：同一組輸入（至少含一個會觸發判定的輸入）跑修改前後版本、輸出相同，並附修改後版本的檔案路徑與 `git hash-object` 值。hook-logs 日誌行仍為必要，閘門判定不變。
+- 結案檢查（必填章節、自檢結果、Phase 4 審查、spawn 一致性、multi_view_status、防護類 hook 證據）的章節擷取認得 code fence：fence 內的 `## ` 行不再截斷章節。共用定義在 `.claude/lib/markdown_sections.py`。
+- **五個漏收的測試檔搬到所屬套件的 tests/ 目錄**：原位置不屬任何套件的收集範圍，測試不會被執行。branch-worktree-guardian 同時補上 dev 依賴群組，讓套件環境有 pytest。
+- **complete 在 CLI 內執行全部阻擋檢查並一次列出**：`ticket track complete`／`finish`／`batch-complete` 原本只由 PreToolUse hook 執行的檢查（防護類 hook 票必含項、協調票用戶待辦、ANA／DOC spawn 落地、Phase 4 審查證據、實驗器材殘留、技術債務未附票號）改由 CLI 也執行。任一未滿足即結束碼 1、票不變，並連同同名分支合入、驗收、必填章節與自檢、未完成 children 一次列出。腳本呼叫、同鏈串接與批次不再略過。
+- **close --reason goal_achieved 的曾開工 IMP 票須有 Phase 4 審查證據**：`started_at` 非空且缺證據時結束碼 1；未開工的票與其他 reason 不變。
+- **判定行記錄旁路旗標與未執行**：`ticket-complete-gate` 判定行末尾加 `bypass=`；收集器整體沒有執行（套件匯入失敗或票檔讀不到，放行）時加 `collector=not_run`，無其他未滿足項時 `result=not_run`。
+- **ANA spawned 確認移到全部檢查通過之後**。
+- **誤擋量測**：受檢 457 張（v3.9 至 v3.11 已完成票），命中 14 張，現行 hook 單獨執行時也全部擋下，誤擋 0 張。
+- 票務提交成功但共用 index 同步失敗時留下待補標記，由下一次成功的票務提交或 Stop hook 重做同步。
+- **認領拒絕目錄級寫入宣告**：`ticket track claim` 與 `batch-claim` 對 `where.files` 的目錄級寫入宣告拒絕認領，判定與 `dispatch` 相同；`dispatch` 被擋時不再寫派發日誌。處置：改列精確檔案，或在目錄後加 `::read`。
+- `ticket track append-log --replace` 會移除有內容的人寫 H3 子節時，結束碼 1、列出子節且不寫入；加 `--confirm-drop <理由>` 才寫入。
+- `ticket track set-how`（位置參數與 `--strategy`）會刪除進行中票的既有句子時，同樣要求 `--confirm-drop <理由>`。
+- 確認刪除時，理由與被刪項目記入票面 Problem Analysis〈契約變更紀錄〉，並寫一行到 `hook-logs/ticket-overwrite/ticket-overwrite.jsonl`。
+- `ticket track complete` 與 `batch-complete` 結案時，於 stderr 列出仍有未提交修改（含未追蹤）的寫入宣告檔；只警告，結束碼與票的寫入不變。
+- hook 票的驗收範本不再對已有同義條目的類別重複追加（觸發驗證、載入確認、載入與執行確認、異常時放行、異常時阻擋）；第四條只看 how.strategy 是否有盤點表。
+- `set-where` 移除 hook 路徑（或票型不適用）時撤回仍未填寫的範本條目並印出條數；已改寫的條目保留。
+- `create`、`set-where` 與結案閘門共用 `requires_hook_evidence` 判定「要不要四項證據」，非 IMP 票經 `set-where` 不再被追加範本。
+- `set-how` 以位置參數寫入格式不符的盤點表時，輸出與 `--strategy` 相同的警告。
+- `create --blocked-by` 與 `track set-blocked-by` 拒絕依賴自己的祖先票（`BLOCKED_BY_ANCESTOR`）；循環檢查把父票等未完成子票的關係一併納入。
+- `set-blocked-by` 覆寫與 `--remove` 列出被移除的項目；寫入後會清空既有依賴時須加 `--confirm-empty`，否則拒絕寫入。
+- **巢狀子 repo 的實作票可以派發**：prompt 的絕對路徑全部位於同一個子 repo（在根 repo 目錄下、有自己的 `.git`）的非保護分支 linked worktree 時，不帶 isolation 的派發改為放行，票號先查子 repo 票庫。帶 isolation 時照舊放行並提示改為不帶 isolation。子 repo 主工作樹、保護分支、與根 repo 產品碼混合的目標仍擋下。子 repo 派發的目標須全部寫成該 worktree 內的絕對路徑：prompt 另含相對路徑、`~`、環境變數、`file://` 等寫法時擋下。
+- 同一命令先寫票面再 `complete`：CLI 所在 checkout 含結案檢查時，acceptance-gate 與 phase4-decision 兩支 hook 改由 CLI 於執行當下判定，不再以寫入前的票面阻擋。結案命令帶 `--project`／`--directory` 或以路徑呼叫 `ticket` 時不交接。
+- acceptance-gate 匯入收集器失敗時以非 0 結束，不再視為檢查通過。
+- 單獨執行 `complete`：acceptance-gate 一次列出全部未滿足的阻擋項。
+- **建票提交失敗時的補救指令逐行列出**：新票、被回填的來源票或父票各一行 `ticket track commit`，本次追加的主題對照併入新票那一行，新增的主題名另列一行；修正前只列新票，照抄執行後其餘檔案留在工作區未提交。
+- **Windows 上逾時終止改為結束行程樹並回報逾時**（tarrragon/claude#223）：沒有 `os.killpg` 的平台，逾時原本拋 `AttributeError` 且子程序未終止；現在以 `taskkill /T /F` 結束行程樹（失敗時退回只終止直接子行程）後回報逾時。該路徑沒有寬限期，git 可能留下 `index.lock`。有 `os.killpg` 的平台行為不變。
+- `ticket create` 在寫檔前輸出一份最相近既有票清單（最多 5 張，跨未完成版本），取代原本的同版本相似度警告與建票後的 where.files 重疊提示；`--dry-run` 輸出相同清單。
+- 查重紀錄的 issue 命中行改以「- 僅列出：#N」開頭。
+
+**Version**: 2.59.0（2026-12-24）— 收緊：`ticket track mark-prepared` 核對移除或改名符號的引用檔。
+- 紀錄文法新增 `移除｜<符號>`（可多行）與 `移除｜無`，`--record` 的 help 同步列出。
+- 每個符號在基準 commit 的程式與設定檔查引用；有引用檔未列入 `where.files`（含 `::read`）、符號查無、或查詢失敗時拒絕標記。
+- 移除行只收名稱，含空白或括號即格式錯誤；`.txt`、`.mdx` 照查；`git grep` 有 stderr 輸出視為查詢失敗。
+- 缺移除行不拒絕；`how.strategy` 提到刪除、移除、改名時在 stderr 提示。已標記的票不受影響。
+
+測試：`tests/test_track_mark_prepared.py`、`tests/test_prepared_record.py`。
+
+**Version**: 2.58.4（2026-12-24）— 文件：縮減 `SKILL.md`，命令行為不變。
+- 子命令路由表不再重列 `track-command.md` 的章節名，改指向該檔檔頭的「本檔章節」；路由表前言寫明這個例外。
+- `track mark-prepared`／`track prepared-status` 列補上用途與範例，沒有值的欄位一律寫「—」。
+- `track rename`、`track dispatch-validate`、`track dispatch-readiness`、`migrate`、`batch-create` 各列與命令層級慣例段，刪去 references 已有的細節。
+
+**Version**: 2.58.3（2026-12-23）— 收緊：`ticket track mark-prepared` 在核對紀錄通過後另執行派發前置檢查，fail 項沒有逐項豁免時拒絕標記，結束碼 1。
+- 紀錄文法新增 `豁免｜<檢查項 id>｜<理由>`；理由空白或仍是 `<…>` 佔位字、id 重複、id 當次不是 fail 都會被拒，目錄級宣告不可豁免。拒絕訊息帶出 id 與整行格式。
+- 檢查拋出例外時拒絕標記。warn、info 項不影響標記；派發、認領、提交與已標記的票不受影響。
+- `--dry-run` 另在 stdout 列出全部非 pass 項；`cli-prepared-decisions.jsonl` 的 mark-prepared 紀錄多 `exempted` 欄位。
+
+測試：`tests/test_track_mark_prepared.py`、`tests/test_prepared_record.py`、`tests/test_prepared_state.py`。
+
+**Version**: 2.58.2（2026-12-23）— 收緊（tarrragon/claude#77）：`ticket track commit` 提交 hook 檔或 `tracking_schema.py` 前，執行與 `git commit` 路徑相同的檢查。
+- 清單含 `.claude/hooks/` 直接子層的 `*.py` 時跑對應測試，紅燈或逾時即拒絕提交；判定無法執行時同樣拒絕。
+- 清單含 `tracking_schema.py` 而磁碟上的 JSON 過期時拒絕提交；預期內容無法計算時放行並印原因。JSON 重產後漏列入提交清單時不會被擋。
+- 擋下時結束碼 1，指引為修正後重新提交，不引導改走裸 `git commit`。清單不含這兩類檔時行為不變。
+
+測試：新增 `tests/test_track_commit_hook_file_gates.py`。
+
+**Version**: 2.58.1（2026-12-23）— 文件：補寫備妥機制的說明，命令行為不變。
+- `track-command-dispatch.md` 新增 `mark-prepared`、`prepared-status` 兩個子命令的章節與〈備妥狀態提示〉，派發日誌格式補上 `prepared=<代號>`。
+- `field-semantics.md` 新增〈prepared_commit 與 prepared_fingerprint 欄位語意〉；`track-command.md` 的子命令總覽與 `SKILL.md` 路由表加上兩個子命令。
+
+**Version**: 2.58.0（2026-12-23）— 新增：`ticket track rename <舊號> <新號>`，只換序號的改號（版本前綴、波次、層級不變）。
+- 連帶改子孫票號，改寫 `children`、`parent_id`、`blockedBy`、`spawned_tickets`、`source_ticket`、`relatedTo`、`closed_by`，舊號記入 `previous_ids`，以單一 commit 入庫。
+- 內文、`discovered_during`、`chain`、附屬文件的舊號只列位置；`dispatch-active.json` 與 pending handoff 只警告。
+- 下列情況拒絕，結束碼 1、不改任何檔：in_progress、已有 `feat/<票號>` 分支、新號已用過、同號有多個票檔、將被改寫的票檔有未提交內容、票檔壞掉或讀不到。`--dry-run` 只列預計改動。
+- 寫入途中失敗或按 Ctrl-C 會回復；提交失敗為結束碼 75，改動留在工作區。
+
+測試：`tests/test_track_rename.py`。
+
+**Version**: 2.57.5（2026-12-23）— 新增：`ticket track dispatch` 對已選入（`scope_blocker` 非空）或已標記備妥的 pending 實作票，在 stderr 提示未備妥、過期、格式錯誤或無法判定。只提示，不阻擋派發。
+- 每張票至多一行，`--dry-run` 也會提示；備妥與有變動不提示，有變動只在 `prepared-status` 看得到。
+- 派發日誌的 entry 對這些票改為 `readiness=N validate=N prepared=<代號>`；每次判定另寫一筆到 hook 日誌目錄的 `cli-prepared-decisions.jsonl`。`--dry-run` 兩者都不寫。
+- 其他票的輸出與派發日誌不變；骨架與結束碼對所有票不變。
+
+測試：`ticket_system/tests/test_track_dispatch.py`。
+
+**Version**: 2.57.4（2026-12-23）— 修正：`ticket track close --resolved-by` 與 `set-closed-by --value` 接受搬到其他版本目錄、保留原 ID 的票。
+- 先查 ID 前綴的版本，查無再全域找票檔，並核對檔案能解析、檔內 id 相符。
+- 指向不存在的票仍拒絕；找到同名檔但讀不出內容或 id 不符、全域查找的模組載不進來時也拒絕，並在 stderr 說明原因。
+
+測試：`ticket_system/tests/test_close_resolution_domain.py`、`ticket_system/tests/test_set_closed_by.py`。
+
+**Version**: 2.57.3（2026-12-23）— 修正：`ticket track runqueue` 的 list、`--groups`、`--format=dag` 依選票判準排序，次序見 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉。
+- 帶 `scope_blocker` 的票與擋住較多票的前置排在前面；type 不再影響次序。列出的票與結束碼不變。
+- 以 `--wave`、`--topic` 篩選時，擋住的票數只計入篩選範圍內的票。
+- 共用排序模組載入不到時，改依 priority 與票號排序，並在 stderr 提示。
+
+測試：`tests/test_track_runqueue.py`、`ticket_system/tests/test_type_rank_sorting.py`。
+
+**Version**: 2.57.2（2026-12-23）— 新增：`ticket track dispatch` 對 hook 類 IMP 票，在票面 Problem Analysis 下冪等寫入「結案前提」子節。
+- 內容為盤點表三欄欄名與一列範例、Test Results 要附的證據形式（`dispatch_skeleton.HOOK_CLOSING_PREREQ_CONTENT`）。適用條件與骨架的 hook 提醒行相同；`--dry-run` 不寫入。
+- 子節登記進 `CLI_MANAGED_H3_HEADINGS`，不計入分析先行檢查，`append-log` 補寫會插在它之前。
+- 派發骨架逐字不變，結案閘門的判定不變。
+
+測試：`ticket_system/tests/test_track_dispatch.py`。
+
+**Version**: 2.57.1（2026-12-23）— 新增：`complete`／`finish` 以 `--as rosemary-project-manager` 執行，而 `who.current` 是其他具名執行者時，自動把 `who.current` 交接給 PM。
+- 票面與先手動 `set-who` 再 complete 相同：原執行者與交接時間記入 `who.history`，Executing Agent 仍是實作者。手動 `set-who` 後再 complete 照舊可用。
+- 不傳 `--as`、`--as` 為執行者自己、`who.current` 已是 PM 或為佔位值時不變。非 PM 的 `--as` 與 `who.current` 不符仍拒絕。complete 被驗證擋下時不改 who。
+- 測試：`ticket_system/tests/test_complete_metadata_sync.py`。
+
+**Version**: 2.57.0（2026-12-23）— 新增：`ticket track prepared-status` 子命令，列出 pending 實作票的備妥狀態、原因、變動檔數與基準。唯讀，參數合法時結束碼恆為 0。
+- 預設只列已選入（`scope_blocker` 非空）或已標記的票；`--all` 列出版本內所有 pending 的 IMP 票；`--ids` 只列指定的票，可重複給或以逗號分隔，與 `--all` 互斥。
+- `--format table|ids|yaml`，預設 table，末列為各狀態張數。找不到或無法解析的票在 stderr 警告，不列入。
+
+測試：新檔 `tests/test_track_prepared_status.py`。
+
+**Version**: 2.56.2（2026-12-23）— 新增：派發驗證 hook 在目標 IMP 票的分析章節仍為 placeholder 時提示 PM，只提示、不阻擋。
+- 對象是 prompt 的第一個票號；acceptance 含測試字樣的票看 Test Results，其餘看 Problem Analysis。唯讀派發不提示。
+- prompt 含「不要呼叫 ticket」「禁用 ticket CLI」等字樣時，改為明示兩者互斥的提示。
+- 判定搬到新檔 `ticket_system/lib/analysis_section.py`，與 `analysis-before-edit-checkpoint` 共用；`ticket_system` 匯入失敗時只少這則提示，派發驗證的其他檢查照常。
+
+測試：新檔 `tests/test_analysis_section.py`，以及 `.claude/hooks/tests/test_agent_dispatch_validation_hook.py`。
+
+**Version**: 2.56.1（2026-12-23）— 文件：派發前檢查的說明對齊現行行為，命令行為不變。
+- `track-command-dispatch.md` 新增〈級別的進入條件〉；補上 `dispatch-readiness` 的檢查 7、8，閾值與檢查 4、5、6 改述為不產生結束碼 2，並為結束碼 1、2 各列處置表。
+- `dispatch-validate` 的規則表改為：1、2、4a 不計入結束碼，4b 為硬性失敗，5 為軟性警告；移除已不存在的規則 3。
+- `SKILL.md` 路由表與 `field-semantics.md` 的消費端表同步。
+
+**Version**: 2.56.0（2026-12-23）— 新增：`ticket track mark-prepared` 子命令，驗證實作票的核對紀錄，通過後標記備妥。
+- 用法：`mark-prepared <id> --as <核對者> --at-commit <sha> --record "<多行紀錄>" [--dry-run]`；移除狀態用 `--clear`。只接受 pending 的 IMP 票，須在主 checkout 執行。
+- 全部通過才寫入 `prepared_commit`、`prepared_fingerprint` 與 Problem Analysis 下的〈備妥核對〉子節，並自動提交一次；任一項未過即結束碼 1、票檔不變，stderr 一次列出全部未過的項目。
+- 每次嘗試寫一筆到 hook 日誌目錄的 `cli-prepared-decisions.jsonl`；參數用法錯誤與找不到票時不寫。
+- 〈備妥核對〉登記為 CLI 管理的 H3 子節：分析先行檢查點不把它當成執行者的分析，`append-log --replace` 會保留它。
+
+測試：新檔 `tests/test_track_mark_prepared.py`；`test_analysis_before_edit_checkpoint_hook.py` 加一組標題對照。
+
+**Version**: 2.55.19（2026-12-23）— 新增：`ticket track dispatch` 在 stderr 轉述前置檢查的 FAIL、WARN 項。
+- 首行為 `[派發前檢查] <票號>：FAIL <n>、WARN <m>（完整輸出：<命令>）`，其後每項一行，FAIL 在前；INFO 與通過項不轉述。
+- 派發日誌的 `readiness=N validate=N` 改由同一份結構化結果計算；stdout 骨架與派發結束碼不變。
+- 行為變化：檢查 4 的 `[WARNING] …無測試路徑…` 改由轉述輸出；`--dry-run` 不執行前置檢查，stderr 不再有該警告。
+
+測試：`ticket_system/tests/test_track_dispatch.py`。
+
+**Version**: 2.55.18（2026-12-23）— 修正：票面沒有 Context Bundle（章節不存在或全空白）時，`ticket track dispatch` 的 normal 骨架改用不依賴它的指示句。
+- 指示句改為「依票面 what、how.strategy 與 acceptance 執行流程；認領後票面若出現 Context Bundle，作為補充資料閱讀。」
+- 判定與 `dispatch-validate` 的 Context Bundle 存在性檢查共用同一個函式，`--dry-run` 與正式派發一致。
+- 骨架行數、結束碼、stderr 不變；有 Context Bundle 的票與 review 骨架逐字不變。
+
+測試：`ticket_system/tests/test_track_dispatch.py`。
+
+**Version**: 2.55.17（2026-12-23）— 新增：`ticket track dispatch` 的收尾模式旗標 `--closing {complete,report}`。
+- `report` 讓 normal 骨架的收尾止於 commit 並回報 PM，供須合併後才 complete 的票使用。
+- 不帶旗標時骨架與行為逐字不變。
+- `--closing complete` 與 `--isolation worktree` 併用時以結束碼 1 拒絕，不寫入票面。
+
+測試：`ticket_system/tests/test_track_dispatch.py`。
+
+**Version**: 2.55.16（2026-12-23）— 新增：備妥狀態的判定函式 `lib/prepared_state.py`。尚無呼叫端，不改變任何命令的行為。
+- `evaluate_prepared_state` 由票面與主線 HEAD 算出狀態代號：`na`、`none`、`invalid`、`unknown`、`outdated`、`changed`、`ok`。讀取時計算，不回寫票面。
+- 寫入檔在核對後有內容差異為 `changed`；票面被修改、錨點消失、宣告新建的路徑已存在、依賴在核對後完成為 `outdated`，原因的說明文字在 `OUTDATED_REASON_TEXT`。
+- git 執行失敗時回報 `unknown`，不當成沒有變動。
+
+測試：新檔 `tests/test_prepared_state.py`。
+
+**Version**: 2.55.15（2026-12-23）— 修正（放寬）：`dispatch-validate` 的規則 1、2、4a 改為資訊項，不計入結束碼；規則 3 移除，路徑存在性由 `dispatch-readiness` 檢查 5 單獨負責。派發、提交、complete 的放行結果不變。
+- 結束碼改為 0 的輸入：Context Bundle 章節不存在或為空（原 2）、內容少於 50 字元（原 1）、where.files 含不存在的路徑（原 1）、acceptance 少於 3 條（原 1）。章節不存在時規則 2 為通過，不與規則 1 重複回報。
+- 規則 4b（未填樣板，結束碼 2）與規則 5（UC 對齊，結束碼 1）不變。每項前綴依級別為 `[PASS]`、`[INFO]`、`[WARN]`、`[FAIL]`，總結行只列造成該結束碼的規則。
+- `ticket track dispatch` 寫入派發日誌的 `validate=N` 數值隨之改變。
+
+測試：`tests/test_track_dispatch_validate.py` 移除規則 3 的測試，新增多級別並存與門檻邊界的測試；`tests/test_dispatch_precheck.py`、`ticket_system/tests/test_track_dispatch.py` 改寫受影響的斷言。
+
+**Version**: 2.55.14（2026-12-23）— 行為變更：`dispatch-readiness` 的結束碼 2 只留確定性項目（IMP 沒有寫入宣告、寫入集含目錄級宣告、票不存在或無法解析）。派發、提交、complete 的放行結果不變。
+- 修正：閾值 1 軟上限改為大於 4 且只產生 warn；閾值 2 改計寫入集（`::read` 不計）且大於 5 為 warn；閾值 3 大於 5000 tokens 改 warn；檢查 7 的 ANA 沒有 `::write` 改 info，提示需要提交檔案時 `ticket track commit` 會拒絕。
+- 收緊：新增檢查 8「目錄級寫入宣告」（`readiness.directory-declaration`）。寫入集含結尾 `/` 的路徑或既有目錄時 fail、結束碼 2；同一路徑加 `::read` 為 pass。判準與 `ticket track dispatch` 的硬擋同源。
+- 總結行改由 fail／warn 項目清單產生（`_summary_line`），不再輸出「建議拆 ticket 後重新派發」。
+
+測試：`tests/test_track_dispatch_readiness.py` 新增結束碼語意、檢查 8 與總結行的測試，並改寫受影響的既有測試；`tests/test_dispatch_precheck.py` 的 id 清單加入檢查 8。
+
+**Version**: 2.55.13（2026-12-23）— 修正：
+- `dispatch-readiness` 檢查 4、5、6 的判準修正，比對 acceptance 前先去掉 hook 驗收模板的 `<待填` 之後文字（`_strip_placeholder`）。
+- 檢查 4（`readiness.test-path`）改看寫入集（`::read` 條目不計）：寫入集無測試路徑，且含程式檔（`.py`/`.dart`/`.sh`/`.js`/`.ts`/`.go`）或 acceptance 含測試類關鍵詞即 warn；details 先列命中的程式檔（最多 3 個）。測試路徑只以 `::read` 列出時由 pass 改 warn；寫入集全為文件、只有模板佔位命中關鍵詞時由 warn 改 pass。
+- 檢查 5（`readiness.where-path-exists`）改依版控歷史分級：曾受版控而現已不在為 warn（details 含最後變更短雜湊），從未存在為 info（視為新建，不影響結束碼）；移除新建關鍵詞豁免。`_STATUS_TAG` 新增 `[INFO]`。
+- 檢查 6（`readiness.acceptance-path-coverage`）只列解析得到既有受版控檔且未列入 where.files 者，status 由 fail 改 warn（結束碼 2 改 1），label 改「（啟發式）」；解析不到既有檔與只在模板佔位內的字樣不再列出。`check_acceptance_path_coverage` 新增選填參數 `project_root`。
+- `dispatch` 的「無測試路徑」WARNING 沿用檢查 4，對寫入集含程式檔而無測試路徑的票會多出該 WARNING（派發放行結果不變）。
+
+測試：`tests/test_track_dispatch_readiness.py` 新增檢查 4/5/6 對照與去佔位測試，並改寫 19 個受影響的既有測試；`ticket_system/tests/test_track_dispatch.py` 改寫 2 個。
+
+**Version**: 2.55.12（2026-12-23）— 新增：備妥核對紀錄模組 `lib/prepared_record.py`。尚無呼叫端，不改變任何命令的行為。
+- `parse_record` 解析核對紀錄；`validate_record` 驗證核對項齊備、錨點存在於基準 commit、新建與聚合檔宣告，並拒絕目錄宣告與非正規路徑寫法；未宣告的缺檔附 repo 內的同名檔。
+- `compute_fingerprint` 計算票面段與紀錄段的指紋，不受驗收勾選與 where.files 順序影響。
+
+測試：新增 `tests/test_prepared_record.py`，含核對項代號與 `implementation-ticket-readiness.md` 相等的檢查。
+
+**Version**: 2.55.11（2026-12-23）— 新增（tarrragon/claude#55）：`ticket create --type ANA` 建票後，Problem Analysis 仍是佔位內容時輸出 `[提醒]` 與帶票號的 `append-log` 命令。只提示，不改結束碼、不寫票。
+- 判定先移除 CLI 寫入的子節（如〈查重紀錄〉），再以 `ticket_validator._is_placeholder` 判斷（`lib/create_reporter.py`）；提示文字在 `CreateMessages`。IMP、DOC 與 `bulk-create` 不提示。
+
+測試：`tests/test_create_integration.py` 補案例，票內容取自 `create_ticket_body`。
+
+**Version**: 2.55.10（2026-12-23）— 新增：`ticket track set-how --strategy` 檢查產生路徑盤點表格式。只寫 stderr 警告，結束碼與放行結果不變。
+- hook 類 IMP 票寫入的盤點表不被 acceptance-gate 接受時，輸出 `[WARNING] 產生路徑盤點表` 與正確格式。適用條件與建票端相同；只以位置參數寫入的形式不檢查（`commands/fields.py`）。
+- 建票自動附加的第四條驗收佔位帶出三欄表頭與一列範例（`commands/create.py`）。表頭字面與 gate 訊息共用 checker 的 `_INVENTORY_TABLE_HEADER`，由測試鎖定相等。
+
+測試：`tests/test_fields_subfield_write.py`、`tests/test_create_hook_acceptance_template.py` 補案例，含合格表、非 hook 票、唯讀宣告與 checker 無法匯入的對照。
+
+**Version**: 2.55.9（2026-12-23）— 修正（tarrragon/claude#180）：`ticket track commit` 對 reference-transaction 輸出的處理。放行結果與結束碼不變。
+- 守衛中止提交時，不再歸為環境性失敗。原本輸出「請先重跑本命令」與「可據此手動完成 CAS」，照做等於繞過守衛；改為輸出守衛訊息原文與專用指引（`lib/git_ops.py` 新增 `FAILURE_HOOK_REJECTED`，`commands/track_commit.py` 新增 `HOOK_REJECTION_GUIDANCE`）。CAS 被拒與鎖競爭的分類不變。
+- 守衛訊息列出 `*.lock` 檔（如 `uv.lock`）時，不再被當成鎖競爭。原本會重試，或附上把該檔說成鎖殘骸的診斷（`_is_lock_contention`）。
+- 提交成功而守衛寫了 stderr 時，全文轉印到 CLI 的 stderr。原本這段輸出被丟棄，提醒與守衛內部錯誤都看不到（`commit_files_isolated` 成功時的回傳新增 `guard_stderr`）。
+
+測試：新增 `tests/test_track_commit_guard_warn_relay.py`（真實 git hook，含 CAS 失敗與 hook 無輸出的對照）；`tests/test_track_commit_rejection_guidance.py`、`ticket_system/tests/test_git_ops.py` 補斷言。
+
+**Version**: 2.55.8（2026-12-23）— 重構（零行為變更）：
+- `dispatch-readiness`、`dispatch-validate` 的檢查結果收斂為帶穩定字串 id 的 `PrecheckItem` 清單（`lib/dispatch_common.py`，status 含 `info`），並新增 `exit_code_for`。新增純函式 `collect_readiness_items`（7 項）、`collect_validate_items`（6 項）與彙整入口 `commands/dispatch_precheck.py` 的 `collect_precheck_items`。兩個命令的 stdout、stderr、結束碼逐字不變。
+
+測試：新增 `tests/test_dispatch_precheck.py`（13 個 id 的值與順序、各 id 的 status、collect 不印出、`exit_code_for`）。
+
+**Version**: 2.55.7（2026-12-22）— 行為變更（tarrragon/claude#192）：
+- complete 前後的下一張票建議改依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉：先排除仍有未完成前置的票，再依 P0、`scope_blocker`、priority、擋住的未完成票數、票號排序。acceptance-gate 場景 #9 與 CLI 同 Wave 建議共用 `.claude/lib/work_selection_order.py`（`hooks/acceptance-gate-hook.py`、`ticket_system/commands/lifecycle.py`）。
+- 場景 #9 提示只列前幾張並附 pending 總數；complete 相關提示不再要求用 AskUserQuestion 讓用戶選票。complete 的放行與阻擋結果不變；排序失敗時略過該建議並寫 stderr 與日誌。
+- CLI 印「任務鏈全部完成」時，仍有建議即一併印出。原本提早返回，沒有 `chain` 欄位的票看不到建議。
+- 自動 handoff 取同 Wave 建議時，對象改為排序第一張；同 Wave 票全部被擋時不建 handoff。
+- 文件：`SKILL.md` 無參數啟動流程改由 PM 依同一判準選票，不列選項問用戶；`references/track-command-query.md` 註明 runqueue 的輸出順序不等於選票順序，並移除衍生票優先的說法。
+
+測試：新增 `tests/test_complete_next_step_order.py`（含 P0、`scope_blocker`、被擋票與跨版本前置的對照）。
+
+**Version**: 2.55.6（2026-12-22）— 修正（tarrragon/claude#55）：
+- `ticket show` 以完整 ID 內的版本查票。原本一律用活躍版本，非活躍版本的票回報找不到；版本來源改為依序取 `--version`、ID 內版本、活躍版本，與 `ticket track` 一致（`ticket_system/commands/show.py`）。
+- 提交後的共用 index 同步改用 NUL 分隔輸入。原本以換行分隔，Windows 將換行寫成 CRLF，git 略過該路徑卻回報成功；`update-index` 印出 `Ignoring path` 而結束碼為 0 時改視為同步失敗並輸出既有警告（`ticket_system/lib/git_ops.py`）。Windows 行為只在 macOS 以替身模擬驗證。
+
+測試：補完整 ID 版本解析與 NUL 分隔、`Ignoring path` 判定的案例。
+
+**Version**: 2.55.5（2026-12-09）— 修正：`docs/todolist.yaml` 為空檔或只有註解時，`ticket create` 等讀取 todolist 的路徑不再因 `yaml.safe_load` 回傳 None 拋 AttributeError（`lib/version.py` 讀檔處一律以空 dict 續行，沒有版本時走既有的版本未偵測提示；tarrragon/claude#55 的觀測）。`lib/git_ops.py` 只更新註解：送給 reference-transaction 守衛的預驗證值仍為單行，git 2.39 在 update-ref 時多送的 HEAD 行由守衛 shim 略過（tarrragon/claude#135）。測試：新增 `tests/test_create_empty_todolist.py`（0 byte、只有註解兩種 fixture，加有版本的對照）；`tests/test_git_ops.py` 補 shim 兩行 stdin 的案例。
+
+**Version**: 2.55.4（2026-12-04）— 修正：acceptance-gate 多票 complete 命令（如 `complete 子 ; complete 父 --force`）皆放行時，任一張的 `--force` 旁路清單併入輸出（行首標票號），不再被首張結果遮蔽；有擋取擋的行為不變。測試：新增 `tests/test_acceptance_gate_hook_multi_ticket_force_bypass.py`（含單張父 --force 與無 --force 多票的正向對照）。
+
+**Version**: 2.55.3（2026-12-04）— 修正：`needs-context-listener-hook` 改依 argparse 語意解析 `append-log` 參數，補認 `--section=NeedsContext` 與 `--section` 旗標在 ticket ID 之前的寫法（原固定六 token 視窗漏認，PM 收不到通知）；既有寫法、其他 section、寫入失敗、佔位符 ID 判定不變。測試：`tests/test_needs_context_listener_hook.py` 新增 `TestSectionFlagForms`（含新寫法必須被認出的正向對照與既有寫法不變對照）。
+
+**Version**: 2.55.2（2026-12-04）— 文件：`SKILL.md` 體量由約 6088 收斂至4958 tokens（skill-body-size-check-hook 估算式，門檻 5000）。外移並逐字搬入 `references/skill-body-reference.md`：batch-create 與 show 補充、PM 先 claim 再派發時的身份死結（已修復）、整版改號提示、worktree 票務寫入提醒；`SKILL.md` 留路由，子命令路由表新增該檔一列。程式行為不變。
+
+**Version**: 2.55.1（2026-12-04）— 行為變更：`batch-complete` 補上未完成 children 檢查（比照單張 `complete` 的 Step 3.7）。父票有非 terminal children 時該張失敗、其餘照常處理；批次清單中排在父票之前且成功的子票已存檔，計入判定；批次無 `--force`，不提供旁路。測試：新增 `tests/test_batch_complete_children.py`（含子票在批次中失敗時父票被擋，與子票成功時父票通過的正向對照）。`references/track-command-update.md` 的批量操作說明已同步。
+
+**Version**: 2.55.0（2026-12-04）— 新增 `ticket track set-lineage <id>`：事後設定或清除 `source_ticket`、`discovered_during`、`dispatch_reason`（旗標 `--source-ticket`／`--discovered-during`／`--dispatch-reason` 與各自的 `--clear-*`，設定與清除互斥，至少給一個，可同次併用）。`source_ticket`、`discovered_during` 的值須指向存在的票，不存在即拒絕且不寫入；`dispatch_reason` 為非空自由文字，清除寫回空字串。動機：ticket-file-access-guard 依位置判定後 Edit 改不到 frontmatter，三欄填錯只能 close 重建。實作 `commands/track_set_lineage.py`，`track.py` 註冊。文件：`references/track-command-update.md` 欄位對照表與命令區塊同步，dispatch_reason 列不再寫「無 CLI 命令」。測試：`tests/test_track_set_lineage.py`（含指向不存在票被拒、同形輸入指向存在票通過的正向對照）。
+
+**Version**: 2.54.6（2026-12-04）— 行為變更：`migrate` 單張與批次模式遇到 `scope_blocker` 有值的票拒絕搬移，印票號與 scope_blocker 理由，rc 1；新增 `--allow-scope-blocker` 明示放行；`--dry-run` 同樣列出被擋的票。批次中被擋的票計為失敗，其餘照常搬移。有子孫的票只檢查根票。測試：新增 `tests/test_migrate_scope_blocker.py`（含帶標記的正向對照票與無標記對照票）。`references/migrate-command.md` 已同步新旗標與拒絕行為。
+
+**Version**: 2.54.5（2026-12-04）— 文件：`references/field-semantics.md` 的 `parent_id` 一節新增〈跨版本遷移後與 chain.parent 不同源〉：跨版本遷移成根票形式時 `parent_id` 保留原父票、`chain.parent` 為 `null`，血緣判定以 `parent_id` 為準；附三種遷移情境的對照表。`references/migrate-command.md` 遷移邏輯表的 `parent_id` 列同步。程式行為不變（2.54.4 已實作）。
+
+**Version**: 2.54.4（2026-11-26）— 修正：`migrate` 跨版本遷移子票時保留 `parent_id` 與父票 `children` 血緣；`track_hook_liveness` 的 `git rev-parse` 不再依賴 `--path-format=absolute`（git 2.31+），相對輸出以 `-C` 目錄為基準 resolve；dispatch skeleton 前景執行句明寫 timeout 指 Bash 工具參數。測試：`test_migrate_cross_version_lineage.py`、`test_track_hook_liveness.py` 新增，`test_create_*` 兩檔 mock 自動提交隔離 git。
 
 **Version**: 2.54.3（2026-11-20）— 文件：`references/field-semantics.md` 新增〈where.layer 的可信度〉一節，〈適用範圍〉的不涵蓋表補一列。`where.layer` 是自由文字選填欄位：CLI 不驗證值域，填入值與 `where.files` 不保證一致，`parallel-suggestion-hook` 的讀取分支讀的是不存在的扁平鍵而不會執行；hook、checker 與 PM 不得依其值判定，架構層資訊改由 `where.files` 判讀。CLI 行為不變。
 

@@ -249,9 +249,7 @@ class TestGenerateHookOutputSubagentSuppressesOnlyInteractivePrompts:
         )
         context = output["hookSpecificOutput"].get("additionalContext", "")
 
-        assert "AskUserQuestion" not in context, (
-            "subagent 環境不應輸出任何要求「PM 必須使用 AskUserQuestion」的互動提醒文字"
-        )
+        assert "場景 #" not in context, "subagent 環境不應輸出給 PM 的場景提醒"
 
     def test_pm_output_still_has_askuserquestion_text(self, tmp_path):
         """對照組：PM（is_subagent=False）維持原有互動提醒，確認未被本次修復連帶移除。"""
@@ -263,7 +261,7 @@ class TestGenerateHookOutputSubagentSuppressesOnlyInteractivePrompts:
         )
         context = output["hookSpecificOutput"].get("additionalContext", "")
 
-        assert "AskUserQuestion" in context, "PM 環境（is_subagent=False）必須維持原有互動提醒"
+        assert "場景 #17" in context, "PM 環境（is_subagent=False）必須維持場景提醒"
 
     def test_default_is_subagent_false_backward_compatible(self, tmp_path):
         """未傳 is_subagent 參數時預設 False，維持既有呼叫端（如測試）行為不變。"""
@@ -275,7 +273,7 @@ class TestGenerateHookOutputSubagentSuppressesOnlyInteractivePrompts:
         )
         context = output["hookSpecificOutput"].get("additionalContext", "")
 
-        assert "AskUserQuestion" in context
+        assert "場景 #17" in context
 
     def test_subagent_should_block_semantics_unaffected(self, tmp_path):
         """is_subagent 僅影響提醒文字，should_block 的 permissionDecision 不受影響。"""

@@ -149,7 +149,7 @@ def test_run_audit_base_reachable_splits_will_delete_and_will_keep(
 
     # base：曾有 will_be_deleted.md 與 shared.md
     base_sha = _make_base_repo(
-        upstream, {"shared.md": "x", "will_be_deleted.md": "y"}
+        upstream, {"shared.md": "x", "will_be_deleted.md": "y", "VERSION": "1\n"}
     )
     # 上游目前 HEAD（工作區，不 commit）：will_be_deleted.md 已被上游刪除，
     # shared.md 仍在（非孤兒，本地上游皆有）
@@ -160,6 +160,7 @@ def test_run_audit_base_reachable_splits_will_delete_and_will_keep(
         "shared.md": "x",
         "will_be_deleted.md": "y",       # 曾在 base → 應歸將被刪除
         "local_only_new.md": "z",        # 從未在 base → 應歸將保留
+        "VERSION": "1\n",
     })
     (claude_dir / ".sync-state.json").write_text(
         json.dumps({"last_synced_base_sha": base_sha}), encoding="utf-8"
@@ -179,8 +180,8 @@ def test_run_audit_base_reachable_splits_will_delete_and_will_keep(
         import shutil as _shutil
         _shutil.copytree(upstream / ".git", temp_dir / ".git")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -206,14 +207,14 @@ def test_run_audit_base_sha_missing_downgrades_with_message(
     project_root = tmp_path / "proj"
     claude_dir = project_root / ".claude"
     claude_dir.mkdir(parents=True)
-    _write_tree(claude_dir, {"orphan.md": "x"})
+    _write_tree(claude_dir, {"orphan.md": "x", "VERSION": "1\n"})
 
     def _fake_clone(temp_dir: Path) -> None:
         temp_dir.mkdir(parents=True, exist_ok=True)
         # 上游無 orphan.md
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -235,7 +236,7 @@ def test_run_audit_base_sha_unreachable_downgrades_with_message(
     project_root = tmp_path / "proj"
     claude_dir = project_root / ".claude"
     claude_dir.mkdir(parents=True)
-    _write_tree(claude_dir, {"orphan.md": "x"})
+    _write_tree(claude_dir, {"orphan.md": "x", "VERSION": "1\n"})
     (claude_dir / ".sync-state.json").write_text(
         json.dumps({"last_synced_base_sha": "deadbeef" * 5}), encoding="utf-8"
     )
@@ -246,8 +247,8 @@ def test_run_audit_base_sha_unreachable_downgrades_with_message(
         _write_tree(temp_dir, {"unrelated.txt": "x"})
         _commit_all(temp_dir, "unrelated head")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -266,14 +267,15 @@ def test_run_audit_no_orphans_skips_base_classification(monkeypatch, tmp_path, c
     project_root = tmp_path / "proj"
     claude_dir = project_root / ".claude"
     claude_dir.mkdir(parents=True)
-    _write_tree(claude_dir, {"a.md": "a"})
+    _write_tree(claude_dir, {"a.md": "a", "VERSION": "1\n"})
 
     def _fake_clone(temp_dir: Path) -> None:
         temp_dir.mkdir(parents=True, exist_ok=True)
         (temp_dir / "a.md").write_text("a", encoding="utf-8")
+        (temp_dir / "VERSION").write_text("1\n", encoding="utf-8")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -328,7 +330,7 @@ def test_run_audit_monitor_canary_regression_3_deleted_10_kept(
     assert len(will_be_kept) == 5
 
     base_sha = _make_base_repo(
-        upstream, {rel: "content" for rel in will_be_deleted}
+        upstream, {**{rel: "content" for rel in will_be_deleted}, "VERSION": "1\n"}
     )
     for rel in will_be_deleted:
         (upstream / rel).unlink()
@@ -338,6 +340,7 @@ def test_run_audit_monitor_canary_regression_3_deleted_10_kept(
         claude_dir,
         {rel: "content" for rel in will_be_deleted + will_be_kept + excluded_tool_artifacts},
     )
+    _write_tree(claude_dir, {"VERSION": "1\n"})
     (claude_dir / ".sync-state.json").write_text(
         json.dumps({"last_synced_base_sha": base_sha}), encoding="utf-8"
     )
@@ -355,8 +358,8 @@ def test_run_audit_monitor_canary_regression_3_deleted_10_kept(
                 dst.write_text(item.read_text(encoding="utf-8"), encoding="utf-8")
         _shutil.copytree(upstream / ".git", temp_dir / ".git")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     orphans = pull.compute_orphan_candidates(
         claude_dir, upstream, pull.load_preserve_list(claude_dir)

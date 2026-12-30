@@ -8,7 +8,9 @@ from unittest.mock import patch
 from pathlib import Path
 
 from project_init.commands.check import run_check
+from project_init.scripts.main import main
 from project_init.lib import (
+    INDEX_MISSING,
     PythonInfo,
     UvInfo,
     RipgrepInfo,
@@ -120,6 +122,53 @@ class TestCheckCommandOutput:
             # 驗證輸出格式
             assert "project-init check" in captured.out
             assert "8/8 項目正常" in captured.out
+
+
+class TestCheckProblemsOnly:
+    """--problems-only：只列非 [OK] 區段與總結，結束碼不變。"""
+
+    def _run_cli(self, capsys, tmp_path: Path, *flags: str) -> tuple[int, str]:
+        with (
+            patch("project_init.commands.check.detect_python") as mock_python,
+            patch("project_init.commands.check.detect_os") as mock_os,
+            patch("project_init.commands.check.detect_uv") as mock_uv,
+            patch("project_init.commands.check.detect_ripgrep") as mock_rg,
+            patch("project_init.commands.check.detect_codebase_memory_mcp") as mock_cbm,
+            patch("project_init.commands.check.detect_codegraph") as mock_codegraph,
+            patch("project_init.commands.check.verify_hooks_system") as mock_hooks,
+            patch("project_init.commands.check.verify_pep723_execution") as mock_pep723,
+            patch("project_init.commands.check.scan_custom_packages", return_value=[]),
+            patch("project_init.scripts.main._resolve_project_root", return_value=tmp_path),
+            patch("sys.argv", ["project-init", "check", *flags]),
+        ):
+            mock_python.return_value = PythonInfo(
+                version="Python 3.14.13", path="/usr/bin/python3", is_available=True
+            )
+            mock_os.return_value = OsInfo(system="Darwin", version="24.3.0", is_available=True)
+            mock_uv.return_value = UvInfo(
+                version="uv 0.4.0", path="/usr/local/bin/uv", is_available=True
+            )
+            mock_rg.return_value = RipgrepInfo(
+                version="ripgrep 13.0.0", path="/usr/local/bin/rg", is_available=True
+            )
+            mock_cbm.return_value.is_available = True
+            mock_codegraph.return_value.is_available = True
+            mock_codegraph.return_value.index_status = INDEX_MISSING
+            mock_hooks.return_value.all_compilable = True
+            mock_hooks.return_value.hook_count = 0
+            mock_pep723.return_value.available = True
+            code = main()
+        return code, capsys.readouterr().out
+
+    def test_flag_lists_only_problem_sections(self, capsys, tmp_path: Path) -> None:
+        full_code, full = self._run_cli(capsys, tmp_path)
+        code, filtered = self._run_cli(capsys, tmp_path, "--problems-only")
+
+        assert code == full_code == 1
+        assert filtered != full
+        assert "[OS]" in full and "[codegraph]" in full
+        assert [line for line in filtered.splitlines() if line.startswith("[")] == ["[codegraph]"]
+        assert "7/8 項目正常" in filtered
 
 
 class TestExceptionUsageExample:

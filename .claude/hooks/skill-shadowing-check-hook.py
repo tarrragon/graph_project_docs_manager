@@ -74,6 +74,8 @@ Noise exclusion:
     project 端常有而 personal 端沒有（如 wrap-decision/hooks/__pycache__、
     多個 skill 各帶的 .venv 達 500+ 檔），若不排除會在完全同步的兩側之間
     造成 false positive，且 .venv 檔案量會把差異清單的截斷額度吃光。
+    `.skill-sync-base`（skill-sync 的本機同步基準標記）同樣排除；只差換行
+    （一側全部 CRLF）的檔案視為相同，見 `_differs_only_in_newlines`。
 
 Directory-level read errors:
     遞迴列檔改用 `os.walk(..., onerror=raise)`（非 `Path.rglob`）：rglob
@@ -97,6 +99,7 @@ Exit codes:
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
@@ -131,7 +134,9 @@ _VERSION_PATTERN = re.compile(r"^\*\*Version\*\*:\s*(\S+)", re.MULTILINE)
 # 跨機必然不同（bin/activate、pyvenv.cfg 內嵌絕對路徑），比照
 # hook-registration-coverage-check.py 的既有排除慣例補齊。
 _NOISE_DIR_NAMES = {"__pycache__", ".venv", "venv", ".git", "node_modules"}
-_NOISE_FILE_NAMES = {".DS_Store"}
+# .skill-sync-base：名稱出處為 lib/sync_exclude_manifest.py 的
+# LOCAL_ONLY_PATTERNS（依設計只留本機，兩側必然不同）。
+_NOISE_FILE_NAMES = {".DS_Store", ".skill-sync-base"}
 _NOISE_FILE_SUFFIXES = (".pyc",)
 
 _MAX_DIFF_LINES_PER_SKILL = 10  # 差異檔案清單過長時截斷，避免 WARNING 洗版
@@ -157,6 +162,7 @@ class Divergence(NamedTuple):
     project_version: str
     personal_version: str
     diffs: List[FileDiff]
+    personal_dir: Path
 
 
 class ScanResult(NamedTuple):
@@ -307,20 +313,30 @@ def _extract_version_safe(entry_file: Path, logger) -> str:
     return _extract_version(raw.decode("utf-8", errors="replace"))
 
 
-def _files_differ(project_path: Path, personal_path: Path) -> bool:
-    """比對兩個檔案內容是否不同。
+def _differs_only_in_newlines(crlf_side: bytes, other: bytes) -> bool:
+    """crlf_side 的換行全部是 CRLF（非混用、非 binary）且轉 LF 後等於 other。"""
+    crlf_count = crlf_side.count(b"\r\n")
+    all_crlf = crlf_side.count(b"\n") == crlf_count == crlf_side.count(b"\r")
+    if not all_crlf or b"\0" in crlf_side:
+        return False
+    return crlf_side.replace(b"\r\n", b"\n") == other
 
-    決定（部分採用審查建議）：先比 `stat().st_size`，大小不同即
-    短路回傳 True，避免讀完整個大檔案才發現大小已經不同。未採用審查建議的
-    `filecmp.cmp(shallow=False)` 分塊比對與單檔大小上限（超過即記 skipped）
-    ——理由：(1) 本專案 skill 目錄現況檔案皆為 KB 級文字檔（以
-    du 量測），效能非現行問題；(2) 加大小上限會讓超限的大檔案退化為
-    skipped、內容分歧無法偵測，等於為了尚未發生的效能問題主動引入新的
-    偵測盲區，與本 hook 持續在消滅的失效模式方向相反。
+
+def _files_differ(project_path: Path, personal_path: Path) -> bool:
+    """比對兩個檔案內容是否不同；只差換行視為相同。
+
+    任一側都可能是 CRLF 那一側（Windows checkout），故兩個方向都試。
+    整檔讀入、不設大小上限：skill 目錄皆為 KB 級文字檔，而超限即略過會讓
+    大檔案的分歧無法偵測。
     """
-    if project_path.stat().st_size != personal_path.stat().st_size:
-        return True
-    return project_path.read_bytes() != personal_path.read_bytes()
+    project_data = project_path.read_bytes()
+    personal_data = personal_path.read_bytes()
+    if project_data == personal_data:
+        return False
+    return not (
+        _differs_only_in_newlines(project_data, personal_data)
+        or _differs_only_in_newlines(personal_data, project_data)
+    )
 
 
 def _diff_skill_dirs(
@@ -422,6 +438,7 @@ def scan_skills(
                 _extract_version_safe(project_entry, logger),
                 _extract_version_safe(personal_entry, logger),
                 diffs,
+                personal_entry.parent,
             )
         )
 
@@ -465,14 +482,34 @@ def _divergence_text_lines(divergences: List[Divergence]) -> List[str]:
             f"personal={divergence.personal_version}（{len(divergence.diffs)} 個檔案差異）"
         )
         lines.extend(_format_diff_lines(divergence.diffs))
-    lines.append(
-        "建議: 確認分歧是否為刻意的 personal 專屬客製"
-        f"（可於 {EXCLUDE_LIST_LOCATION} 的 get_exclude_list() 標記，"
-        "格式為 'skill-name/相對路徑'）；若非刻意，以 project 版（權威內容）"
-        "整個目錄覆寫 personal 版——存在新增/缺少檔案時，"
-        "單獨複製入口檔不足以消除分歧"
-    )
+    lines.extend(_advice_text_lines(divergences))
     return lines
+
+
+def _move_aside_command(personal_dir: Path) -> str:
+    """把 personal 的 skill 目錄移到同層 skills-disabled 的 shell 命令（只印不執行）。"""
+    personal_root = personal_dir.parent
+    if personal_root == Path.home() / ".claude" / "skills":
+        # ~ 不可被引號包住，否則 shell 不展開
+        source = f"~/.claude/skills/{shlex.quote(personal_dir.name)}"
+        disabled = "~/.claude/skills-disabled"
+    else:
+        source = shlex.quote(str(personal_dir))
+        disabled = shlex.quote(str(personal_root.parent / "skills-disabled"))
+    return f"mkdir -p {disabled} && mv {source} {disabled}/"
+
+
+def _advice_text_lines(divergences: List[Divergence]) -> List[str]:
+    """分歧的處置說明。依據：sync-mechanism-guide.md §6.1（禁止複製到全域）。"""
+    return [
+        "處置: personal 目錄由這台機器的全部專案共用，不要把 project 版複製過去。",
+        "  1. 先看上列標示 - 的檔（只在 personal）與內容不同的檔，要保留的內容先移出。",
+        "  2. 移開 personal 的同名副本（可還原）:",
+        *(f"     {_move_aside_command(d.personal_dir)}" for d in divergences),
+        "  3. 重開 session 後，專案版才會載入。",
+        f"  刻意保留的 personal 客製，於 {EXCLUDE_LIST_LOCATION} 的 get_exclude_list() "
+        "標記，格式為 'skill-name/相對路徑'。",
+    ]
 
 
 def _personal_policy_text_lines(names: List[str]) -> List[str]:

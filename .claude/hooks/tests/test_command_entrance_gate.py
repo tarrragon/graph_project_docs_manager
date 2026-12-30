@@ -1,10 +1,11 @@
 """
 Tests for command-entrance-gate-hook.py
 
-測試命令入口驗證閘門 Hook 的阻塞式驗證功能。
+測試命令入口驗證閘門 Hook 的引導式提醒功能。
 涵蓋邊界情境、錯誤路徑和所有主要分支。
 """
 
+import ast
 import json
 import sys
 import io
@@ -447,21 +448,6 @@ class TestCheckTicketStatus:
         assert warning is not None
         assert "警告" in warning or len(warning) > 0
 
-    def test_unknown_ticket_status(self):
-        """測試未知 Ticket 狀態"""
-        hook_module = load_hook_module()
-        logger = MagicMock()
-
-        with patch.object(hook_module, 'get_latest_pending_ticket',
-                         return_value=("0.1.0-W39-003", "unknown_status", "content")):
-            is_valid, error_msg, ticket_id, _ = hook_module.check_ticket_status(
-                prompt="實作功能", logger=logger
-            )
-
-        assert is_valid is False
-        assert "unknown_status" in error_msg
-
-
 class TestGenerateHookOutput:
     """generate_hook_output() 的輸出生成測試"""
 
@@ -482,8 +468,8 @@ class TestGenerateHookOutput:
         assert output["check_result"]["should_block"] is False
         assert output["check_result"]["exit_code"] == "EXIT_SUCCESS"
 
-    def test_blocked_dev_command_without_ticket(self):
-        """測試阻擋無 Ticket 的開發命令"""
+    def test_dev_command_without_ticket_is_not_blocked(self):
+        """無 Ticket 的開發命令不阻擋"""
         hook_module = load_hook_module()
 
         output = hook_module.generate_hook_output(
@@ -495,8 +481,8 @@ class TestGenerateHookOutput:
             relevance_warning=None
         )
 
-        assert output["check_result"]["should_block"] is True
-        assert output["check_result"]["exit_code"] == "EXIT_BLOCK"
+        assert output["check_result"]["should_block"] is False
+        assert output["check_result"]["exit_code"] == "EXIT_SUCCESS"
         assert "未找到 Ticket" in output["hookSpecificOutput"].get("additionalContext", "")
 
     def test_output_with_both_errors_and_warning(self):
@@ -573,25 +559,6 @@ class TestMainFunction:
         # 應允許執行（預設安全行為）
         assert result == 0
 
-    def test_dev_command_blocked(self):
-        """測試開發命令被阻擋（Ticket 存在但畸形 / 未認領，ticket_id 非 None）
-
-        W1-036 後：硬阻擋僅適用「Ticket 存在但驗證失敗」情境（ticket_id 非 None）。
-        「無 Ticket」情境改為引導式放行，見 TestW1036GuidedNoTicket。
-        """
-        hook_module = load_hook_module()
-
-        with patch.object(hook_module, 'read_json_from_stdin',
-                         return_value={"prompt": "實作新功能"}):
-            with patch.object(hook_module, 'is_development_command', return_value=True):
-                with patch.object(hook_module, 'check_ticket_status',
-                                 return_value=(False, "Ticket 決策樹缺失", "0.19.1-W1-099", None)):
-                    with patch('sys.stdout', new_callable=io.StringIO):
-                        with patch('sys.stderr', new_callable=io.StringIO):
-                            result = hook_module.main()
-
-        assert result == 2  # EXIT_BLOCK
-
     def test_dev_command_allowed(self):
         """測試開發命令被允許（Ticket 驗證通過）"""
         hook_module = load_hook_module()
@@ -639,7 +606,7 @@ class TestBoundaryScenarios:
                         with patch('sys.stderr', new_callable=io.StringIO):
                             result = hook_module.main()
 
-        assert result == 2
+        assert result == 0
 
     def test_exempted_scenario_analysis_command(self):
         """測試豁免情境 — 分析命令不進行驗證"""
@@ -1036,21 +1003,6 @@ class TestW1036GuidedNoTicket:
         assert result == 0  # EXIT_SUCCESS（引導式放行）
         assert "AskUserQuestion" in captured.getvalue()
 
-    def test_main_dev_command_malformed_ticket_still_blocked(self):
-        """main：開發命令 + Ticket 存在但畸形（ticket_id 非 None）→ 仍 exit 2（阻擋不退化）"""
-        hook_module = load_hook_module()
-
-        with patch.object(hook_module, 'read_json_from_stdin',
-                         return_value={"prompt": "實作新功能"}):
-            with patch.object(hook_module, 'is_development_command', return_value=True):
-                with patch.object(hook_module, 'check_ticket_status',
-                                 return_value=(False, "決策樹缺失", "0.19.1-W1-099", None)):
-                    with patch('sys.stdout', new_callable=io.StringIO):
-                        with patch('sys.stderr', new_callable=io.StringIO):
-                            result = hook_module.main()
-
-        assert result == 2  # EXIT_BLOCK
-
     def test_full_repro_already_fixed_can_merge_not_blocked(self):
         """完整重現：『這個分支現在已經修復，可以合併』→ 不阻擋（exit 0）
 
@@ -1066,3 +1018,64 @@ class TestW1036GuidedNoTicket:
                     result = hook_module.main()
 
         assert result == 0
+
+
+# ============================================================================
+# 3.12.0-W1-901：本 hook 一律放行，沒有擋下分支
+# ============================================================================
+
+def _blocking_returns(source):
+    """回傳原始碼中 return 敘述含整數 2 或名稱 EXIT_BLOCK 的行號"""
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Return) or node.value is None:
+            continue
+        for child in ast.walk(node.value):
+            is_two = (isinstance(child, ast.Constant)
+                      and type(child.value) is int and child.value == 2)
+            is_block = isinstance(child, ast.Name) and child.id == "EXIT_BLOCK"
+            if is_two or is_block:
+                lines.append(node.lineno)
+    return lines
+
+
+class TestNeverBlocks:
+    """取票函式不回傳的狀態一律落入「沒有票」的引導；原始碼不回傳擋下結束碼"""
+
+    @pytest.mark.parametrize("status_line", [
+        "status: weird\n",
+        "status: closed\n",
+        "status: blocked\n",
+        "",
+    ], ids=["weird", "closed", "blocked", "missing_status"])
+    def test_other_status_is_guided_not_blocked(self, tmp_path, status_line):
+        hook_module = load_hook_module()
+        ticket = tmp_path / "0.1.0-W1-001.md"
+        ticket.write_text(
+            f"---\nid: 0.1.0-W1-001\ntitle: 實作 登入 功能\n{status_line}---\n",
+            encoding="utf-8",
+        )
+        captured = io.StringIO()
+
+        with patch.object(hook_module, 'read_json_from_stdin',
+                          return_value={"prompt": "實作 登入 功能 0.1.0-W1-001"}):
+            with patch.object(hook_module, 'get_project_root', return_value=tmp_path):
+                with patch.object(hook_module, 'find_ticket_files', return_value=[ticket]):
+                    with patch.object(hook_module, 'save_check_log'):
+                        with patch('sys.stdout', captured):
+                            result = hook_module.main()
+
+        assert result == 0
+        assert json.loads(captured.getvalue())["check_result"]["is_guidance"] is True
+
+    @pytest.mark.parametrize("source", [
+        "def f():\n    return 2\n",
+        "def f(a):\n    return EXIT_BLOCK if a else 0\n",
+    ])
+    def test_checker_catches_blocking_return(self, source):
+        """正向對照：檢查函式對擋下寫法必須翻紅"""
+        assert _blocking_returns(source)
+
+    def test_hook_source_has_no_blocking_return(self):
+        hook_path = Path(__file__).parent.parent / "command-entrance-gate-hook.py"
+        assert _blocking_returns(hook_path.read_text(encoding="utf-8")) == []

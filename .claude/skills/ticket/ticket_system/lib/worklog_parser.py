@@ -22,7 +22,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .claude_lib_loader import load_claude_lib
 from .worklog_appender import _build_worklog_path
+
+_TICKET_ID_SSOT = load_claude_lib("ticket_id_pattern")
+if _TICKET_ID_SSOT is None:
+    raise ImportError("找不到 .claude/lib/ticket_id_pattern.py（ticket ID SSOT）")
 
 # ---------------------------------------------------------------------------
 # 模組級常數（SOT — Single Source of Truth）
@@ -61,15 +66,14 @@ HANDOFF_KEYWORDS: tuple[str, ...] = (
 
 #: 完整 ticket ID regex：<version>-W<wave>-<seq>[.<sub>]
 #: 例：<完整 ID>、<完整 ID>.1
-TICKET_ID_FULL_PATTERN: re.Pattern = re.compile(
-    r"\b(\d+\.\d+\.\d+)-(W\d+-[\d\w]+(?:\.\d+)?)\b"
-)
+TICKET_ID_FULL_PATTERN: re.Pattern = _TICKET_ID_SSOT.LOOSE_SEQ_VERSIONED_RE
+
+#: 完整票號（新舊格式）regex，group 1 為整段；本模組只取其中的新格式（<標籤>-<流水號>）命中
+TICKET_ID_ANY_PATTERN: re.Pattern = _TICKET_ID_SSOT.SEARCH_WITH_SUFFIX_RE
 
 #: 短 ticket ID regex：W<wave>-<seq>[.<sub>]（不含版本前綴）
 #: 例：<短 ID>、<短 ID>.1
-TICKET_ID_SHORT_PATTERN: re.Pattern = re.compile(
-    r"\b(W\d+-[\d\w]+(?:\.\d+)?)\b"
-)
+TICKET_ID_SHORT_PATTERN: re.Pattern = _TICKET_ID_SSOT.LOOSE_SEQ_BARE_RE
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +109,8 @@ def extract_ticket_ids(
     從內容提取 ticket ID 清單（去重、保序）。
 
     處理規則：
-    1. 先掃 TICKET_ID_FULL_PATTERN（完整 ID），結果加入清單並標記已見
+    1. 先掃完整 ID（舊格式 TICKET_ID_FULL_PATTERN 與新格式），依出現位置加入清單並標記已見；
+       新格式的四碼短號不補全：worklog 沒有協調票可推得標籤
     2. 若 active_version 提供，再掃 TICKET_ID_SHORT_PATTERN，用 active_version 補全為完整 ID
        （已見的 ID 不重複加入）
     3. 不過濾 code block（方案 D 接受此誤報邊界）
@@ -130,10 +135,7 @@ def extract_ticket_ids(
     seen_set: set[str] = set()
 
     # Step 1: 完整 ID 先掃（避免短 pattern 重複命中已被完整 pattern 涵蓋的 ID）
-    for match in TICKET_ID_FULL_PATTERN.finditer(content):
-        version_part = match.group(1)
-        wave_part = match.group(2)
-        full_id = f"{version_part}-{wave_part}"
+    for full_id in _full_ids_in_order(content):
         if full_id not in seen_set:
             seen.append(full_id)
             seen_set.add(full_id)
@@ -157,6 +159,13 @@ def extract_ticket_ids(
                 seen_set.add(full_id)
 
     return seen
+
+
+def _full_ids_in_order(content: str) -> list[str]:
+    """完整票號，依出現位置（未去重）：舊格式沿用寬鬆序號樣式，新格式取完整形中以標籤（字母）開頭的命中。"""
+    hits = [(m.start(), f"{m.group(1)}-{m.group(2)}") for m in TICKET_ID_FULL_PATTERN.finditer(content)]
+    hits += [(m.start(), m.group(1)) for m in TICKET_ID_ANY_PATTERN.finditer(content) if m.group(1)[0].isalpha()]
+    return [ticket_id for _, ticket_id in sorted(hits)]
 
 
 def _preceded_by_version_prefix(content: str, start: int) -> bool:

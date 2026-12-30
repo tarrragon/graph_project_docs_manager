@@ -1,6 +1,36 @@
 # framework-issue 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 2.15.0（2026-12-28）— 本版變更：
+
+- **驗證請求留言的寫法**：`framework-issue` 新增〈向 consumer 發驗證請求〉。讀者是 consumer 端使用同一框架的 session，每步附可執行的命令與固定值預期，並逐項涵蓋本版同平台的修補。只含驗證步驟的留言不逐則給用戶確認；發版通知、更正與關閉 issue 仍先給用戶看。
+- **framework-issue 查重改為批次取留言**：`dedup`／`init` 的查重原本對每張命中的 issue 依序各呼叫一次留言 API，命中張數多時耗時過長；改以 GraphQL 每次最多 20 張批次取回。批次查詢失敗、缺資料或留言超過 100 則的 issue 退回逐張抓取，命中清單、排序與命中位置不變。
+- **四份條文不再指名把證據可決定的事交給用戶**：`work-selection-priority`〈決策權〉、`version-progression`〈凍結前核對〉、`framework-issue` 的規劃期輸入清單、`cc-release-impact-review` 的張力項，改為先依 `askuserquestion-rules`〈前置關卡〉判定。open issue 由規劃方依兩軸判準選入，結果列在規劃文件。
+- **框架問題依角色記錄**：主控方建票，使用框架的專案回報 framework issue、不在本地建票。路徑 A 不再要求 consumer 建驗證票，拉到含 fix-version 的版本後在同一則 issue 以 `observe` 回報實測結果。
+- **開發上游的宣告放寬**：框架檔不進版控的專案以 `--track-skill` 把 skill 改為專案追蹤，即視為宣告為該 skill 的開發上游。
+- **consumer 的框架寫入範圍**：`pm-quality-baseline` 規則 7 註明框架目的地由主控方寫入，consumer 只在本地新增 error-pattern，其餘寫進 framework issue。
+- **凍結分流表同步**：`version-progression` 的「框架問題」列改為 consumer 不建修改 `.claude/` 的本地票，本專案自己的檔照一般專案票建。
+- **主控接續提示查框架 issue 的新回報**：做過正式回饋檢查的專案在有 active 版本時，`/clear`、`/compact` 後的提示由 hook 直接查詢，有新回報才列出編號與類別（最多 5 項），查不成時寫「未查」與原因。`feedback.py --json` 每筆另含觀測署名 `observers`。
+
+**Version**: 2.14.3（2026-12-26）— 本版變更：
+
+- SessionStart 的 sync 排除檢查與 todo 待處理通報，讀取或掃描失敗時改以 stderr 與 additionalContext 說明「這次沒有完成檢查」，不再與「沒有問題」同樣沉默；結束碼維持 0。
+- `section_comment.py todo` 新增 `--rebuild-pending`：由擁有 issue 的待辦區段重建本機待處理登記檔，損毀檔保留為 `.corrupt`。
+- **framework-issue 拒絕空內容寫入、不再把已註冊旗標當關鍵字**：`update` 的內容檔、`init` 任一區段內容為空或只有空白時以 3 結束，不呼叫 GitHub（`init` 一則都不建立）。`--keywords`／`--dedup-keywords` 後接本 CLI 任一已註冊旗標時不再當成關鍵字搜尋，由 argparse 判定（`dedup` 後接 `todo` 的旗標以 2 結束）。
+- 修正：同一 owner 的第二個區段寫入後，第一個區段的待裁列不再從本機登記檔消失；登記檔項目新增 `comment_id`，`schema_version` 不變。
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+- **framework-issue 在 Git Bash 下拒絕被改寫的參數（Windows 未驗證）**：參數以含 `git` 目錄的 Windows 路徑開頭（以 `/` 開頭的文字被 Git Bash 改寫後的形狀）時，CLI 以 1 結束、不呼叫 `gh`。`--content-file`、`--sections-file`、`--todolist`、`--state` 的值不比對；沒有 `MSYSTEM` 的環境不受影響。文字本身就以這類路徑開頭時，在命令前加 `MSYS_NO_PATHCONV=1` 重跑。成因與缺口見 `.claude/scripts/WINDOWS-NOTES.md`（tarrragon/claude#184）。
+
+**Version**: 2.14.2（2026-12-23）— `references/escalation-flow.md`〈角色：主控方與 consumer〉的判定改為 `CLAUDE.md` 第一行的機器標記（常數 `MASTER_ROLE_MARKER`，定義在 `.claude/lib/framework_role.py`），散文宣告不再決定角色。
+
+**Version**: 2.14.1（2026-12-22）— `scripts/owned_issues_registry.py` 與 `scripts/todo_pending_registry.py` 寫入登記檔前，先把檔名與寫入前後雜湊記到 `.claude/logs/state-writes.jsonl`，供合併閘門判定變動來源（tarrragon/claude#54）。登記失敗只寫 stderr，不影響原寫入；命令與輸出不變。需要同版框架 lib（`state_write_ledger`），只同步本 skill 而 lib 較舊時匯入會失敗。
+
+**Version**: 2.14.0（2026-12-04）— `feedback` 界線補上一次回饋檢查的時間：每次成功執行把執行時間寫入狀態檔（預設 `docs/framework-feedback-check.json`，新旗標 `--state` 覆寫、`--no-record` 不寫）；以 tag 決定界線時，上一次檢查的時間若早於該 tag，界線改取上一次檢查的時間，輸出的界線來源標為「上一次回饋檢查（早於…）」。原本上一次檢查之後、上一版發版之前抵達的回報，兩次檢查都不涵蓋。狀態檔讀不到或內容壞掉時警告並退回只看 tag；寫入失敗時警告，不改變本次輸出。consumer 影響：第一次執行後 `docs/` 多一個狀態檔，進版控。測試：`tests/test_feedback.py` 新增時間窗正向對照（同一 fixture 有無狀態檔的對照）、`--no-record` 對照、壞檔與兩次檢查串接。
+
+**Version**: 2.13.1（2026-11-26）— 修正：`scripts/section_comment.py` 的 `git rev-parse` 不再依賴 `--path-format=absolute`（git 2.31+），相對輸出以 `-C` 目錄為基準 resolve，補相對、絕對與舊版輸出測試（`tests/test_section_comment.py`）；`references/content-intake-request.md` 分流判準引用改指 sync-mechanism-guide 5.3 節。
+
+**Version**: 2.13.0（2026-11-25）— 新增 `references/content-intake-request.md`，定義 consumer 內容收錄請求格式：固定區塊序號與標題（請求資訊、pattern 全文、索引列、registry 列、可攜性判定、原樣收錄聲明），內容放 fenced block 供程式直接填寫；可攜性判定的 `carrier` 列暫填「待支援」；含收錄方處置與編號衝突處置（收錄方改配下一個空號，issue 留言寫舊號與新號）。`SKILL.md` 按需讀取表新增一列。只改文件，不改 CLI 與 hook。
 
 **Version**: 2.12.2（2026-11-19）— 測試輔助：`tests/conftest.py` 新增逐測試還原 cwd 與環境變數的 fixture（載入框架 lib 的 `process_state_restore`）；`scripts/feedback.py` 與 `scripts/rebuild_owned.py` 補上可執行位（100644 改 100755，內容不變）。skill 指令內容不變。
 

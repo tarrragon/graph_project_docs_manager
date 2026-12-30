@@ -9,6 +9,7 @@ import type {
   DispatchesResult,
   LanesResult,
   MergeLogResult,
+  PeriodicBlockedResult,
   ProjectConfigResult,
   SessionState,
   SessionsResult,
@@ -17,18 +18,25 @@ import type {
 } from '../types'
 import {
   DISPATCH_ACTIVE_PATH,
+  IDLE_CONFIG_PATH,
   MERGE_LOG_PATH,
+  PERIODIC_STATE_PATH,
   SESSIONS_DIR,
   SOURCE_LOG_PATH,
   UNKNOWN_STATUS,
   isInRepo,
+  isTagTicketId,
   isSessionProcessAlive,
   mergeGateEntries,
   mergeGateHolders,
   messageOf,
   parseDispatchFile,
+  parseIdleThresholdMinutes,
+  parseLaneGoals,
   parseLaneLines,
   parseLanes,
+  parseLocatedPaths,
+  parsePeriodicBlocked,
   parseProjectConfig,
   parseSessionFile,
   parseSourceLog,
@@ -68,17 +76,50 @@ function parseCliResult(exitCode: number, stdout: string, stderr: string): Proje
   return { kind: 'error', message: `解析 CLI 失敗（exit ${exitCode}）：${detail}` }
 }
 
+/**
+ * 票號推不出位置的票檔路徑（相對 repo root），由協調票解析 CLI 以檔名找，一次查完全部：新格式票號（不含版本）；
+ * 協調票（homeTicketId）是新格式時另加舊格式票號，因為沒有協調票版本可推，搬過版本的票只能查。
+ * 沒有要查的票號時不執行 CLI；CLI 失敗時回空表並記 debug log，那些票照推導的路徑讀取。
+ */
+async function locateTickets(
+  $: EngineInterface,
+  mainPath: string,
+  ids: readonly string[],
+  homeTicketId?: string,
+): Promise<ReadonlyMap<string, string>> {
+  const isHomeTagged = homeTicketId !== undefined && isTagTicketId(homeTicketId)
+  const wanted = isHomeTagged ? ids : ids.filter(isTagTicketId)
+  if (wanted.length === 0) return new Map()
+  const argv = ['python3', COORDINATION_CLI_PATH, '--locate', ...wanted, '--project-dir', mainPath]
+  try {
+    const result = await $.process.run(argv, { cwd: mainPath })
+    if (result.exitCode !== 0) throw new Error(`exit ${result.exitCode}：${result.stderr.trim()}`)
+    return parseLocatedPaths(result.stdout)
+  } catch (error) {
+    $.ui.log(`line-board: 查票檔路徑失敗：${messageOf(error)}`, { to: 'debug' })
+    return new Map()
+  }
+}
+
 /** 一張票的票檔讀取結果：ok 為內容；error 為讀不到時的票檔路徑（相對 repo root，不是票號時為票號本身）與原因。 */
 type TicketFileRead = { kind: 'ok'; text: string } | { kind: 'error'; path: string; message: string }
 
 /**
- * 依 ticketFileCandidates 的優先序讀主 checkout 的票檔，取第一個讀得到的（與 resolveTicketFile 同序：先 hierarchical、再 flat）；
+ * 讀主 checkout 的票檔：located（locateTickets 的結果）有路徑時讀該檔，
+ * 否則依 ticketFileCandidates 的優先序取第一個讀得到的（與 resolveTicketFile 同序：先 hierarchical、再 flat）；
  * 都讀不到時回傳第一個候選的路徑與錯誤（ticket 系統新建票檔的位置）。
  */
-async function readTicketFile($: EngineInterface, mainPath: string, id: string): Promise<TicketFileRead> {
-  const candidates = ticketFileCandidates(id)
+async function readTicketFile(
+  $: EngineInterface,
+  mainPath: string,
+  id: string,
+  located: ReadonlyMap<string, string>,
+  homeTicketId?: string,
+): Promise<TicketFileRead> {
+  const locatedPath = located.get(id)
+  const candidates = locatedPath === undefined ? ticketFileCandidates(id, homeTicketId) : [locatedPath]
   const first = candidates[0]
-  if (first === undefined) return { kind: 'error', path: id, message: '不是票號' }
+  if (first === undefined) return { kind: 'error', path: id, message: isTagTicketId(id) ? '找不到票檔' : '不是票號' }
   let firstError: unknown = null
   for (const path of candidates) {
     try {
@@ -180,7 +221,7 @@ async function isSessionAlive($: EngineInterface, session: SessionState): Promis
   }
 }
 
-/** 讀協調票（專案設定的 coordinationTicket）的現行佇列行（濾掉收線的、原文兩份）與用戶待辦行；票檔路徑由票號推導，讀不到時的訊息含票檔路徑。 */
+/** 讀協調票（專案設定的 coordinationTicket）的現行佇列行（濾掉收線的、原文兩份）與用戶待辦行；票檔路徑由票號推導（新格式由 CLI 查），讀不到時的訊息含票檔路徑。 */
 export async function readLanes($: EngineInterface, mainPath: string, coordinationTicket: string): Promise<LanesResult> {
   const prefix = ticketPrefixOf(coordinationTicket)
   if (prefix === null) {
@@ -188,12 +229,37 @@ export async function readLanes($: EngineInterface, mainPath: string, coordinati
     $.ui.log(`line-board: 協調票 ${coordinationTicket} 不是完整票號，推不出短票號前綴`, { to: 'debug' })
     return { kind: 'error', message: `${coordinationTicket}：不是完整票號` }
   }
-  const file = await readTicketFile($, mainPath, coordinationTicket)
+  const located = await locateTickets($, mainPath, [coordinationTicket])
+  const file = await readTicketFile($, mainPath, coordinationTicket, located)
   if (file.kind === 'ok') {
-    return { kind: 'ok', lanes: parseLanes(file.text, prefix), lines: parseLaneLines(file.text), todos: parseUserTodos(file.text) }
+    return {
+      kind: 'ok',
+      lanes: parseLanes(file.text, prefix),
+      lines: parseLaneLines(file.text),
+      todos: parseUserTodos(file.text),
+      goals: [...parseLaneGoals(file.text)].map(([lane, goal]) => ({ lane, goal })),
+      idleThresholdMinutes: await readIdleThresholdMinutes($, mainPath),
+    }
   }
   $.ui.log(`line-board: 讀取協調票 ${file.path} 失敗：${file.message}`, { to: 'debug' })
   return { kind: 'error', message: `${file.path}：${file.message}` }
+}
+
+/**
+ * 讀主 checkout 設定檔的閒置無進度門檻（分鐘）：設定檔不存在是常態（選用），取預設值只記 debug log；
+ * 設定值無效時取預設值並記 debug log 寫明原因。與協調票同一輪讀取，看板與 line_status 因此取同一個值。
+ */
+async function readIdleThresholdMinutes($: EngineInterface, mainPath: string): Promise<number> {
+  let text: string | null
+  try {
+    text = await $.fs.read(`${mainPath}/${IDLE_CONFIG_PATH}`)
+  } catch (error) {
+    $.ui.log(`line-board: 讀取 ${IDLE_CONFIG_PATH} 失敗（${messageOf(error)}），閒置無進度門檻取預設值`, { to: 'debug' })
+    text = null
+  }
+  const { minutes, warning } = parseIdleThresholdMinutes(text)
+  if (warning !== null) $.ui.log(`line-board: ${warning}`, { to: 'debug' })
+  return minutes
 }
 
 /**
@@ -218,15 +284,27 @@ export async function readSourceLog(
   return { entries: found.flatMap(parseSourceLog), readCount: found.length }
 }
 
+/** 逐張讀 ids 的票檔狀態，順序與 ids 相同；要查位置的票先一次查完。 */
+export async function readTicketStatuses($: EngineInterface, mainPath: string, ids: readonly string[], homeTicketId?: string): Promise<TicketStatus[]> {
+  const located = await locateTickets($, mainPath, ids, homeTicketId)
+  return Promise.all(ids.map(id => readTicketStatus($, mainPath, id, located, homeTicketId)))
+}
+
 /**
- * 讀主 checkout 內票檔的 status 與 title（一次讀檔，路徑由票號推導）；讀不到或無 status 欄時 status 為 unknown，
- * 讀不到或無 title 欄時 title 為 null。
+ * 讀主 checkout 內票檔的 status 與 title（一次讀檔，路徑由票號推導或取自 located）；讀不到或無 status 欄時 status 為 unknown，
+ * 讀不到或無 title 欄時 title 為 null。homeTicketId 為協調票票號：票號不變而搬到它的版本目錄的票，由此找到。
  */
-export async function readTicketStatus($: EngineInterface, mainPath: string, id: string): Promise<TicketStatus> {
-  const file = await readTicketFile($, mainPath, id)
+async function readTicketStatus(
+  $: EngineInterface,
+  mainPath: string,
+  id: string,
+  located: ReadonlyMap<string, string>,
+  homeTicketId?: string,
+): Promise<TicketStatus> {
+  const file = await readTicketFile($, mainPath, id, located, homeTicketId)
   if (file.kind === 'ok') return ticketStatusOf(id, file.text)
   $.ui.log(`line-board: 讀取 ${file.path} 失敗：${file.message}`, { to: 'debug' })
-  return { id, status: UNKNOWN_STATUS, title: null, waiting: null }
+  return { id, status: UNKNOWN_STATUS, title: null, waiting: null, holding: null }
 }
 
 /**
@@ -243,6 +321,20 @@ export async function readDispatches($: EngineInterface, mainPath: string): Prom
     return { kind: 'ok', records }
   } catch (error) {
     $.ui.log(`line-board: 讀取 ${DISPATCH_ACTIVE_PATH} 失敗：${messageOf(error)}`, { to: 'debug' })
+    return { kind: 'error', message: messageOf(error) }
+  }
+}
+
+/** 定期全套件的暫停套件：狀態檔不存在回空清單，讀取或解析失敗回 error（不當成沒有暫停）。 */
+export async function readPeriodicBlocked($: EngineInterface, mainPath: string): Promise<PeriodicBlockedResult> {
+  const path = `${mainPath}/${PERIODIC_STATE_PATH}`
+  try {
+    if (!(await $.fs.exists(path))) return { kind: 'ok', suites: [] }
+    const result = parsePeriodicBlocked(await $.fs.read(path))
+    if (result.kind === 'error') $.ui.log(`line-board: 解析 ${PERIODIC_STATE_PATH} 失敗：${result.message}`, { to: 'debug' })
+    return result
+  } catch (error) {
+    $.ui.log(`line-board: 讀取 ${PERIODIC_STATE_PATH} 失敗：${messageOf(error)}`, { to: 'debug' })
     return { kind: 'error', message: messageOf(error) }
   }
 }

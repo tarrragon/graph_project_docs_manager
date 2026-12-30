@@ -43,7 +43,7 @@ def test_load_preserve_list_valid_parses(tmp_path: Path) -> None:
 @pytest.fixture
 def no_pyyaml(monkeypatch: pytest.MonkeyPatch) -> None:
     """停用 yaml 模組，強制走備用解析器。"""
-    monkeypatch.setattr(sync_mod, "yaml", None)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_preserve"], "yaml", None)
 
 
 def test_fallback_empty_inline_list_is_empty_set(
@@ -69,7 +69,7 @@ def test_fallback_equivalent_spellings_match_pyyaml(
     (tmp_path / "sync-preserve.yaml").write_text(content, encoding="utf-8")
     real_yaml = sync_mod.yaml
     with_yaml = sync_mod.load_preserve_list(tmp_path) if real_yaml else expected
-    monkeypatch.setattr(sync_mod, "yaml", None)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_preserve"], "yaml", None)
     assert sync_mod.load_preserve_list(tmp_path) == with_yaml == expected
 
 
@@ -122,6 +122,7 @@ def test_entrypoint_prints_readable_error_without_traceback(
     claude = tmp_path / ".claude"
     claude.mkdir()
     (claude / "sync-preserve.yaml").write_text("preserve:\n\t- a\n", encoding="utf-8")
+    (claude / "VERSION").write_text("1\n", encoding="utf-8")
     # 阻擋 yaml、替換 clone_repo 為 no-op 後以 __main__ 執行 --audit
     driver = (
         "import sys, runpy, types, subprocess\n"
@@ -222,3 +223,25 @@ def test_backup_claude_dir_excludes_new_tool_artifacts_keeps_local_state(tmp_pat
         assert not (dest / "skills" / "x" / name).exists(), name
     assert (dest / "settings.local.json").exists()
     assert (dest / ".sync-state.json").exists()
+
+
+# --- 3.6.0-W1-240: 備用解析器清單項行尾註解 ---
+
+_COMMENT_FIXTURE = (
+    "preserve:\n"
+    "  - path/one  # 註解\n"
+    "  - a#b\n"
+    "  - plain\n"
+)
+
+
+def test_load_preserve_list_fallback_strips_item_trailing_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E1 對照：有 PyYAML 與 yaml=None 解析同一 fixture，結果須相同。"""
+    (tmp_path / "sync-preserve.yaml").write_text(_COMMENT_FIXTURE, encoding="utf-8")
+    expected = {"path/one", "a#b", "plain"}
+    if sync_mod.yaml is not None:
+        assert sync_mod.load_preserve_list(tmp_path) == expected
+    monkeypatch.setattr(sys.modules["lib.sync_pull_preserve"], "yaml", None)
+    assert sync_mod.load_preserve_list(tmp_path) == expected

@@ -2,7 +2,7 @@
 name: doc
 description: "需求追蹤文件系統（proposals/spec/usecases）的查詢、建立、導航和管理。Use for: (1) 查詢提案、規格、用例文件, (2) 建立新提案/規格/用例（從範本）, (3) 跨文件導航（從 UC 找 spec/ticket）, (4) Domain 地圖查詢, (5) 追蹤索引管理, (6) UC 測試對應驗證, (7) 提案評估與審查, (8) 測試追溯矩陣查詢（UC↔測試覆蓋狀態）, (9) UC 編號治理（uc list 列合法 UC / uc verify 白名單驗證可掛 CI / uc trace 引用追溯 / uc context 派發 UC 定位）。Use when: user mentions PROP-, UC-, SPEC-, 模板, 功能, 需求, issue, 提案, 用例, 規格, 需求文件, 需求追蹤, 測試覆蓋, 追溯, traceability, test-map, UC 編號, 編號驗證, uc verify, 偽 UC, 合法 UC 清單"
 metadata:
-  version: 1.27.1
+  version: 1.28.5
 ---
 
 # Doc SKILL
@@ -33,7 +33,7 @@ metadata:
 /doc <subcommand> [options]
 ```
 
-> **CLI 狀態**：已實作 Python CLI，使用 `doc <subcommand>` 執行。shim 由 SessionStart 的 `python3 .claude/scripts/install-skill-clis.py` 安裝，無需手動 `uv tool install`
+> **CLI 狀態**：已實作 Python CLI，使用 `doc <subcommand>` 執行。shim 由 SessionStart 的 `uv run --no-project .claude/scripts/install-skill-clis.py` 安裝，無需手動 `uv tool install`
 
 ## 子命令
 
@@ -50,7 +50,7 @@ metadata:
 | `uc verify [path] [--code-root <路徑>]` | 驗證路徑內 UC token 白名單合規（可掛 CI）；省略 path 掃 code root（外接模式另含 doc root），掃描目標內無可掃檔案回 exit 2 | `/doc uc verify lib`（exit 0=pass / 1=violation；相對路徑以呼叫者 cwd 解析，不存在回 exit 2） |
 | `uc trace <UC-XX> [--code-root <路徑>]` | 列出指定 UC 在 code root 的引用位置 | `/doc uc trace UC-01` |
 | `uc context <UC-XX\|ticket-id>` | 輸出 UC 標題+spec 位置+code 引用 top-N，供派發 Context Bundle 引用 | `/doc uc context UC-01` 或 `/doc uc context <ticket-id>` |
-| `validate <UC-ID\|SPEC-ID\|EVT-ID\|DOMAIN-MAP-ID>` | 依 ID 前綴分派驗證：`UC-*`／`SPEC-*` 先檢查 domain 引用（UC flow 區塊的 `traverses`、SPEC frontmatter 的 `depends_on_domains` 每個值須為某份 DomainBundle 宣告的 domain，未宣告則 exit 1 並列出檔案與欄位；語料無任何 DomainBundle 時不檢查），`SPEC-*` 再依 subdomain 分派章節 schema（目前僅 data-contract）；非 data-contract 文件通過時只列實際檢查過的項目為「通過」（前提不成立者如語料無 DomainBundle、UC 無 flow 區塊列「略過」），再說明不適用項（UC 不出現 /spec 路由，非 data-contract SPEC 保留 `/spec validate` 提示，PROP 等其他型別兩者皆無，exit 0）/ `EVT-*`（必填欄位 + producer/consumer 交叉驗證）/ `DOMAIN-MAP-*`（`depends_on_bundles` 出邊目標須為已存在的 domain-map id，不存在則 exit 1 並列出懸空目標；該 bundle 的 `domain` 與其他 bundle 重複時 exit 1 並列出 domain 值與每份 bundle 路徑；§7 下 `### SPEC-NNN` 子標題的 spec 集合須與 frontmatter `source_specs` 相等，不等則 exit 1 並列出兩側差集） | `/doc validate SPEC-002`、`/doc validate EVT-LIBRARY-001` 或 `/doc validate DOMAIN-MAP-{domain}`（exit 0=通過 / 1=章節缺失或欄位缺失 / 2=文件不存在或 frontmatter 不可解析） |
+| `validate <UC-ID\|SPEC-ID\|EVT-ID\|DOMAIN-MAP-ID>` | 依 ID 前綴分派驗證：`UC-*`／`SPEC-*` 先檢查 domain 引用（UC flow 區塊的 `traverses`、SPEC frontmatter 的 `depends_on_domains` 每個值須為某份 DomainBundle 宣告的 domain，未宣告則 exit 1 並列出檔案與欄位；語料無任何 DomainBundle 時不檢查），`SPEC-*` 再依 subdomain 分派章節 schema（目前僅 data-contract）；非 data-contract 文件通過時只列實際檢查過的項目為「通過」（前提不成立者如語料無 DomainBundle、UC 無 flow 區塊列「略過」），再說明不適用項（UC 不出現 /spec 路由，非 data-contract SPEC 保留 `/spec validate` 提示，PROP 等其他型別兩者皆無，exit 0；UC／SPEC 的適用檢查全部略過時印「未驗證」並 exit 3，部分通過部分略過仍 exit 0）/ `EVT-*`（必填欄位 + producer/consumer 交叉驗證）/ `DOMAIN-MAP-*`（`depends_on_bundles` 出邊目標須為已存在的 domain-map id，不存在則 exit 1 並列出懸空目標；該 bundle 的 `domain` 與其他 bundle 重複時 exit 1 並列出 domain 值與每份 bundle 路徑；§7 下 `### SPEC-NNN` 子標題的 spec 集合須與 frontmatter `source_specs` 相等，不等則 exit 1 並列出兩側差集） | `/doc validate SPEC-002`、`/doc validate EVT-LIBRARY-001` 或 `/doc validate DOMAIN-MAP-{domain}`（exit 0=通過（已執行的檢查無失敗，略過項見輸出） / 1=章節缺失或欄位缺失 / 2=文件不存在或 frontmatter 不可解析 / 3=未驗證：UC／SPEC 的全部適用檢查皆因前提不成立而略過，如語料無 DomainBundle 的非 data-contract SPEC；前提成立後重跑） |
 | `validate-paths` | 一次檢查全部 DomainBundle 的 `path_patterns` 與非 domain 路徑清單檔 `docs/non-domain-paths.yaml`（路徑由 `tracking_schema.py` 的 `NON_DOMAIN_PATHS_FILE` 宣告，`doc schema export` 匯出；範本 `templates/non-domain-paths-template.yaml`）。檔案缺席合法（未宣告），`non_domain_path_patterns: []` 為宣告無非 domain 路徑，檔案存在但缺鍵或值非清單則 exit 1。檢查格式、同檔重複、與任一 `path_patterns` 同字串、路徑存在，並檢查不同 DomainBundle 宣告相同 `domain`（列出每個重複群組的 domain 值與各 bundle 路徑，exit 1） | `/doc validate-paths`（exit 0=通過 / 1=列出檔案、值與原因；供 CI） |
 
 ---
@@ -171,6 +171,7 @@ cp .claude/skills/doc/templates/component-library-spec-template.md docs/spec/com
 | `references/tracking.md` | 追蹤索引格式、跨文件導航機制 |
 | `references/proposal-evaluation-guide.md` | 提案評估指南（跨專案通用的三關式審查） |
 | `references/legacy-code-workflow.md` | Legacy Code 接手處理標準化流程（前置 + 步驟 0~6）。服務**吸收**模式；被操作專案不會用本框架開發時改走 `project-analysis` skill |
+| `references/command-reference.md` | saas-tech-selection 決策記錄接手表、Spec→ticket 三方比對、CLAUDE.md 瘦身、設計決策備註與審查記錄 |
 | `references/external-workspace-spec.md` | 協作專案外接資料夾規格：資料夾結構與強制約束、盤點工作項表欄位與順序層、對帳紀錄、匯入方式，以及無 ticket 系統時建票指令的**讀法映射單一權威** |
 
 ---
@@ -179,25 +180,7 @@ cp .claude/skills/doc/templates/component-library-spec-template.md docs/spec/com
 
 ### 與 saas-tech-selection 的銜接（需求上游）
 
-saas-tech-selection skill 做完技術選型訪談後產出「決策記錄」，doc 是它的下游 — 把決策記錄長成 proposal / spec / usecase。偵測到 saas 決策記錄（`docs/tech-decisions.md` 或訪談產出）時，依下表接手：
-
-| saas 決策記錄段落 | doc 文件 | 接手動作 |
-|------|------|---------|
-| 1 操作風險表（BDD） | usecase | 每個操作主體生成一個 UC：操作轉用例、主 / 失敗情境轉主 / 例外場景、風險 + 防護轉驗收 |
-| 2 Domain Map | spec（domain 邊界） | 每個自建 domain 一份 spec：責任轉概述、command 轉 FR（與 3 雙源） |
-| 2 介面契約段 | spec（資料模型 + 介面規格） | payload schema / 子協議 / 資料模型轉 spec 介面規格章節。介面具體細節（endpoint 路徑、參數、DDL）來源優先序見 `references/spec.md`「介面規格章節指引」 |
-| 3 技術維度決策 | spec（FR / NFR）+ proposal（決策依據） | 需求判讀轉 FR、選型 / 防護轉 NFR + proposal 技術決策 |
-| 0 定錨 + gate + 4-5 決策 | proposal | 範圍界定 + 決策依據 + 驗收，spec_refs / usecase_refs 指向上面生成的 |
-
-**前置檢查**：1 操作風險表、2 Domain Map 任一為空 = saas 訪談沒走完 Stage 1 / 2，doc 無源可長 usecase / spec — 回頭請 saas 補完盤點，不可硬生半成品。
-
-接手順序：proposal（綁範圍） -> spec（依 domain map） -> usecase（依操作表） -> 補雙向交叉引用 -> **CLAUDE.md 瘦身**。saas 側的移交規格見 saas skill 的 `references/decision-record-template.md`「銜接 doc 系統」節。doc 單獨使用（無 saas）時此 saas 接手表不觸發、照常從範本建立。
-
-> **domain map 不因無 saas 而略過**（saas / standalone 調和）：saas 起手時 domain map 由 saas Stage 1/2 的 DDD 切分餵入產出端；非 saas 起手（提案 / handoff 起手）時，domain map 改由 version-bootstrap Step 2.5 從 `templates/domain-map-template.md` 新建。domain 規劃是所有規劃波的通用步驟，非 saas 專屬——上方「2 Domain Map -> spec」的 saas 接手不觸發，不等於 domain map 步驟被跳過。
-
-**Spec→ticket 轉換與三方比對（需求文件完成後）**：需求文件（proposal + spec + usecase）完成後，進入 ticket 拆分前，必須執行三方交叉比對驗證——每個 Spec FR 至少被一個 ticket 覆蓋、每個 UC 場景有 ticket 對應、每項 Proposal 驗收條件有 ticket 對應。比對規範見 `references/spec.md`「Spec → Ticket 轉換指引」。
-
-**CLAUDE.md 瘦身（移交最後一步）**：需求文件結構化落地到 docs/ 後，CLAUDE.md 中的完整技術規格（理由 / 防護 / tripwire 全文）替換為路由索引表——只留決策編號、維度、選型一行摘要 + 指向 `docs/tech-decisions.md` 的路徑。需求文件同理：只留文件類型 + 位置 + 一行說明的索引表，不在 CLAUDE.md 重述內容。移交是 CLAUDE.md 的代謝機制——規格搬進 docs/ 按需讀取，auto-load 的 CLAUDE.md 只保留路由，token 預算隨之下降。
+偵測到 saas 決策記錄（技術選型訪談產出的決策文件）時，依 `references/command-reference.md`〈與 saas-tech-selection 的銜接〉接手：決策記錄段落對應 usecase／spec／proposal 的接手表、前置檢查、接手順序、domain map 調和、Spec→ticket 三方比對、CLAUDE.md 瘦身。doc 單獨使用（無 saas）時不觸發。
 
 ### 與 doc-flow 的分工
 
@@ -227,22 +210,10 @@ saas-tech-selection skill 做完技術選型訪談後產出「決策記錄」，
 | 用途 | 擴充/重構時審視 domain 設計 | TDD Phase 1 功能設計 |
 | 轉化時機 | Ticket 完成後，設計成果沉澱為 domain spec | - |
 
-### 設計決策備註
+### 設計決策備註與審查記錄
 
-以下設計決策經過多次審查確認，記錄理由以避免重複覆議：
+設計決策（tracking.yaml 保留 checklist、CLI 子命令數、評估指南完整性、proposal frontmatter 欄位）與其理由見 `references/command-reference.md`〈設計決策備註〉；完整審查歷史見 `references/review-notes.md`。
 
-| 決策 | 理由 |
-|------|------|
-| tracking.yaml 保留 checklist | 需求生命週期（提案確認/撤回/變更）!= 任務生命週期（ticket 建立/完成）。提案可能在 ticket 完成後仍需變更 |
-| CLI 保留 6 個子命令 | 查詢精確性是長期需求。文件數量增長後 grep 會產生大量不相關結果。nav 是核心功能無法用 grep 替代 |
-| proposal-evaluation-guide 保持完整 | .claude/ 是跨專案通用框架。資安/UX/效能維度對其他專案類型完全適用 |
-| proposal frontmatter 保持 12 欄位 | outputs.* 是跨文件導航的核心欄位，source/priority 是分類排程必要欄位。砍掉會讓 /doc nav 無法運作 |
-
-> 完整審查歷史見 `references/review-notes.md`
-
-### 審查記錄
-
-審查歷史和修復記錄見 `references/review-notes.md`。
 
 ---
 
@@ -253,8 +224,8 @@ saas-tech-selection skill 做完技術選型訪談後產出「決策記錄」，
 **檢查 / 安裝指令**（SessionStart 會自動執行安裝）：
 
 ```bash
-python3 .claude/scripts/install-skill-clis.py          # 安裝 / 更新 shim
-python3 .claude/scripts/install-skill-clis.py --check  # 檢查是否已 shim 化（exit 0/1）
+uv run --no-project .claude/scripts/install-skill-clis.py          # 安裝 / 更新 shim
+uv run --no-project .claude/scripts/install-skill-clis.py --check  # 檢查是否已 shim 化（exit 0/1）
 ```
 
 ---

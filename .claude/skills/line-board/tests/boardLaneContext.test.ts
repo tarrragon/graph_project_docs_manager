@@ -53,7 +53,8 @@ function laneStub(usages: Record<string, string>): Stub {
   const stub = sessionStub({
     [`/repo/${COORDINATION_TICKET_FILE}`]: COORDINATION,
     [`/repo/${TICKET_FOLDER}/0.5.0-W1-351.md`]: ticketFile('in_progress', 'a'),
-    [`/repo/${TICKET_FOLDER}/0.5.0-W1-352.md`]: ticketFile('pending', 'b'),
+    // d7 為 idle 且閒置 2 小時：352 帶等候標記，標題列不出現［閒置無進度］，本檔只測用量標記（閒置無進度在 board.test.ts）
+    [`/repo/${TICKET_FOLDER}/0.5.0-W1-352.md`]: `${ticketFile('pending', 'b')}## Solution\n**等候**：主控｜裁定\n`,
     [`/repo/${TICKET_FOLDER}/0.5.0-W1-353.md`]: ticketFile('in_progress', 'c'),
     [`/repo/${TICKET_FOLDER}/0.5.0-W1-354.md`]: ticketFile('in_progress', 'd'),
     ...Object.fromEntries(Object.entries(usages).map(([sid, text]) => [`${USAGE_DIR}/${sid}.json`, text])),
@@ -73,11 +74,11 @@ describe('線標題的標記與恢復開工徽章', () => {
       'sid-108': usageJson('sid-108', { percent: 60 }),
     })
     const { ui } = await startBoard($, on, stub)
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L1 graph-project-docs-manager-f9［busy］［待 compact］$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L2 graph-project-docs-manager-d7［idle］［待 clear］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L1 graph-project-docs-manager-f9［進行中 0／1］［待 compact］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L2 graph-project-docs-manager-d7［等主控：裁定］［待 clear］$/ })).toBeDefined()
     const l3 = await ui.find({ type: 'Button', text: /^[▸▾] L3 / })
-    expect(l3?.text.replace(/^[▸▾] /, '')).toBe(`L3 graph-project-docs-manager-1b［waiting：input needed］［/compact 後已恢復 ${hhmm(resumedAt)}］`)
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L4 主控［busy］［待 compact］$/ })).toBeDefined()
+    expect(l3?.text.replace(/^[▸▾] /, '')).toBe(`L3 graph-project-docs-manager-1b［等你：input needed］［/compact 後已恢復 ${hhmm(resumedAt)}］`)
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L4 主控［進行中 0／1］［待 compact］$/ })).toBeDefined()
     await ui.unmount()
   })
 
@@ -95,10 +96,10 @@ describe('線標題的標記與恢復開工徽章', () => {
       'sid-107': usageJson('sid-107', { percent: 90 }),
     })
     const { ui } = await startBoard($, on, stub)
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L1 graph-project-docs-manager-f9［busy］$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L2 graph-project-docs-manager-d7［idle］$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L3 graph-project-docs-manager-1b［waiting：input needed］$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L4 主控［busy］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L1 graph-project-docs-manager-f9［進行中 0／1］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L2 graph-project-docs-manager-d7［等主控：裁定］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L3 graph-project-docs-manager-1b［等你：input needed］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L4 主控［進行中 0／1］$/ })).toBeDefined()
     expect(await ui.find({ type: 'Button', text: /^[▸▾] L5 / })).toBeUndefined()
     expect(await ui.find({ text: /待 compact|待 clear|已恢復/ })).toBeUndefined()
     await ui.unmount()

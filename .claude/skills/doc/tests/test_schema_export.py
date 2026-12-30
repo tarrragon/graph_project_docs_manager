@@ -24,9 +24,14 @@ tracking_schema.py（GRAPH_NODE_TYPES / GRAPH_EDGE_TYPES）是唯一 SSOT。本�
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import pytest
+
+# 直接匯入樣式模組：合併閘門依匯入關係選測試，改動 ticket_id_pattern.py 時才會選到本檔
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from lib import ticket_id_pattern  # noqa: E402
 
 from doc_system.commands.schema import (
     ID_PATTERN_DIALECT,
@@ -53,6 +58,23 @@ def _load_schema_json_from_disk() -> dict:
     """讀磁碟上實際產生的 tracking_schema.json（非即時產生）。"""
     with open(TRACKING_SCHEMA_JSON_PATH, encoding="utf-8") as f:
         return json.load(f)
+
+
+def test_disk_json_equals_regenerated_export(capsys):
+    """磁碟檔與匯出命令的輸出逐字相同；走 execute_export，才涵蓋它自己的改動與排版。"""
+    execute_export(argparse.Namespace(json=True))
+    regenerated = capsys.readouterr().out
+    assert TRACKING_SCHEMA_JSON_PATH.read_text(encoding="utf-8") == regenerated, (
+        "tracking_schema.json 過期。執行 "
+        "`uv run --project .claude/skills/doc doc schema export` 重新產生後一起提交"
+    )
+
+
+def test_ticket_id_pattern_comes_from_shared_lib():
+    assert (
+        GRAPH_NODE_TYPES["Ticket"]["id_pattern"]
+        == ticket_id_pattern.SCHEMA_LOOSE_PREFIX_STR
+    )
 
 
 class TestBuildSchemaDictWellFormed:

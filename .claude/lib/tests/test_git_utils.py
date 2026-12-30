@@ -14,11 +14,14 @@ import pytest
 from unittest.mock import patch, MagicMock
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 # 添加 lib 目錄到路徑
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
+from lib import git_utils
 from lib.git_utils import (
+    decode_git_text,
     get_current_branch,
     get_project_root,
     get_uncommitted_files,
@@ -27,6 +30,7 @@ from lib.git_utils import (
     is_allowed_branch,
     is_protected_branch,
     run_git_command,
+    run_git_command_bytes,
     run_with_graceful_timeout,
     TERMINATE_GRACE_SECONDS,
     find_target_repo,
@@ -71,6 +75,74 @@ class TestRunGitCommand(unittest.TestCase):
         success, output = run_git_command(["status"])
         self.assertFalse(success)
         self.assertIn("timed out", output)
+
+
+class TestRunGitCommandBytes:
+    """run_git_command_bytes：以 bytes 讀 git 輸出，二進位內容不拋解碼例外。"""
+
+    @staticmethod
+    def _git(args, cwd):
+        subprocess.run(["git"] + args, cwd=str(cwd), check=True, capture_output=True)
+
+    @pytest.fixture()
+    def png_repo(self, tmp_path):
+        repo = tmp_path / "r"
+        repo.mkdir()
+        self._git(["init", "-q"], repo)
+        self._git(["config", "user.email", "t@example.com"], repo)
+        self._git(["config", "user.name", "T"], repo)
+        (repo / "img.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe")
+        self._git(["add", "img.png"], repo)
+        self._git(["commit", "-q", "-m", "png"], repo)
+        return repo
+
+    def test_binary_returns_raw_bytes(self, png_repo):
+        ok, out = run_git_command_bytes(["show", ":img.png"], cwd=str(png_repo))
+        assert ok is True
+        assert out == b"\x89PNG\r\n\x1a\n\xff\xfe"
+
+    def test_run_git_command_still_fails_on_binary(self, png_repo):
+        """對照：同一輸入走文字版仍回 (False, ...)。"""
+        ok, _out = run_git_command(["show", ":img.png"], cwd=str(png_repo))
+        assert ok is False
+
+    def test_nonzero_exit_returns_str_and_stays_silent(self, png_repo, capsys):
+        ok, out = run_git_command_bytes(["show", "nonexistent-rev:img.png"], cwd=str(png_repo))
+        assert ok is False
+        assert isinstance(out, str) and out
+        assert capsys.readouterr().err == ""
+
+    def test_timeout_writes_command_and_path_to_stderr(self, png_repo, capsys):
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("git", 1)):
+            ok, out = run_git_command_bytes(["show", ":img.png"], cwd=str(png_repo))
+        assert ok is False
+        assert "timed out" in out
+        assert "[Error] git show :img.png 失敗" in capsys.readouterr().err
+
+    def test_generic_exception_writes_command_and_path_to_stderr(self, capsys):
+        with patch("subprocess.run", side_effect=RuntimeError("boom")):
+            ok, out = run_git_command_bytes(["diff", "--", "a.md"])
+        assert (ok, out) == (False, "boom")
+        assert "[Error] git diff -- a.md 失敗: boom" in capsys.readouterr().err
+
+    def test_decode_normalizes_like_text_version(self, png_repo):
+        """換行與檔尾處理須與 run_git_command 相同，否則守衛比對的行會改變。"""
+        (png_repo / "t.md").write_bytes(b"\xef\xbb\xbfa\r\nb\r\rc\n\n\n")
+        self._git(["-c", "core.autocrlf=false", "add", "t.md"], png_repo)
+        _ok, raw = run_git_command_bytes(["show", ":t.md"], cwd=str(png_repo))
+        _ok, text = run_git_command(["show", ":t.md"], cwd=str(png_repo))
+        assert decode_git_text(raw, "t.md") == text == "\ufeffa\nb\n\nc"
+
+    def test_git_not_found_message_matches_text_version(self):
+        with patch("subprocess.run", side_effect=FileNotFoundError):
+            assert run_git_command_bytes(["status"]) == (False, "git command not found")
+
+    def test_run_git_command_generic_exception_message_has_subcommand(self, capsys):
+        with patch("subprocess.run", side_effect=RuntimeError("boom")):
+            run_git_command(["show", ":x"])
+        err = capsys.readouterr().err
+        assert "[Error] git show 失敗: boom" in err
+        assert "git command failed" not in err
 
 
 class TestBranchFunctions(unittest.TestCase):
@@ -661,12 +733,138 @@ class TestProcessGroupTermination:
         assert "failed: denied" in capsys.readouterr().err
 
 
+def _simulate_no_process_group(patcher):
+    """模擬 Windows：沒有 os.killpg 與 signal.SIGKILL。"""
+    patcher.delattr(os, "killpg")
+    patcher.delattr(signal, "SIGKILL")
+
+
+def _fake_taskkill(monkeypatch, outcome):
+    """只替換 git_utils 內的 subprocess 與 os，回傳呼叫紀錄。"""
+    calls = {"run": [], "kill": []}
+
+    def fake_run(args, **kwargs):
+        calls["run"].append((args, kwargs))
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return subprocess.CompletedProcess(args, outcome, b"", b"")
+
+    monkeypatch.setattr(
+        git_utils,
+        "subprocess",
+        SimpleNamespace(run=fake_run, TimeoutExpired=subprocess.TimeoutExpired),
+    )
+    monkeypatch.setattr(
+        git_utils,
+        "os",
+        SimpleNamespace(kill=lambda pid, sig: calls["kill"].append((pid, sig))),
+    )
+    return calls
+
+
+class TestWithoutProcessGroup:
+    def test_timeout_raises_and_child_is_gone(self, tmp_path, monkeypatch, pid_log):
+        """PATH 內沒有 taskkill，走 os.kill 退回路徑。"""
+        script = f"echo $$ >> '{pid_log}'; exec /bin/sleep 10"
+        with monkeypatch.context() as patcher:
+            _simulate_no_process_group(patcher)
+            patcher.setenv("PATH", str(tmp_path))
+            start = time.monotonic()
+            with pytest.raises(subprocess.TimeoutExpired):
+                run_with_graceful_timeout(["/bin/sh", "-c", script], 1, text=True)
+            elapsed = time.monotonic() - start
+        assert elapsed < 4
+        pids = [int(x) for x in pid_log.read_text().split()]
+        assert pids
+        assert not any(_pid_alive(p) for p in pids)
+
+    def test_second_termination_does_not_need_sigkill(self, monkeypatch, pid_log):
+        """第一次終止沒有效果、寬限期滿後的第二次呼叫不得取用 SIGKILL。"""
+        attempts = []
+
+        def flaky_terminate(pid):
+            attempts.append(pid)
+            if len(attempts) == 2:
+                os.kill(pid, signal.SIGTERM)
+
+        script = f"echo $$ >> '{pid_log}'; exec sleep 10"
+        with monkeypatch.context() as patcher:
+            _simulate_no_process_group(patcher)
+            patcher.setattr(git_utils, "terminate_process_tree", flaky_terminate, raising=False)
+            with pytest.raises(subprocess.TimeoutExpired):
+                run_with_graceful_timeout(["sh", "-c", script], 1, grace=1, text=True)
+        assert len(attempts) == 2
+
+    def test_survivor_is_reported_and_not_waited_for(self, monkeypatch, capsys, pid_log):
+        """兩種終止都沒有效果時照常拋逾時，不等子行程結束。"""
+        monkeypatch.setattr(git_utils, "_signal_process_group", lambda proc, sig: None)
+        monkeypatch.setattr(git_utils, "FORCED_EXIT_WAIT_SECONDS", 1, raising=False)
+        script = f"echo $$ >> '{pid_log}'; exec sleep 60"
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                run_with_graceful_timeout(["sh", "-c", script], 1, grace=1, text=True)
+            pid = int(pid_log.read_text().split()[0])
+            assert os.waitpid(pid, os.WNOHANG) == (0, 0), "子行程應仍在執行"
+            assert "still running after forced termination" in capsys.readouterr().err
+        finally:
+            # 測試自己終止並回收，否則 pid_log 的殘留檢查會判紅
+            for child in map(int, pid_log.read_text().split()):
+                try:
+                    os.kill(child, signal.SIGKILL)
+                    os.waitpid(child, 0)
+                except (ProcessLookupError, ChildProcessError):
+                    pass
+
+
+class TestTerminateProcessTree:
+    def test_taskkill_success_does_not_fall_back(self, monkeypatch):
+        calls = _fake_taskkill(monkeypatch, 0)
+        git_utils.terminate_process_tree(4242)
+        args, kwargs = calls["run"][0]
+        assert args == ["taskkill", "/T", "/F", "/PID", "4242"]
+        assert kwargs == {"capture_output": True, "timeout": 10}
+        assert calls["kill"] == []
+
+    @pytest.mark.parametrize(
+        "outcome",
+        [FileNotFoundError("taskkill"), subprocess.TimeoutExpired("taskkill", 10), 128],
+        ids=["not-found", "timeout", "nonzero-exit"],
+    )
+    def test_taskkill_failure_falls_back_to_os_kill(self, monkeypatch, capsys, outcome):
+        calls = _fake_taskkill(monkeypatch, outcome)
+        git_utils.terminate_process_tree(4242)
+        assert calls["kill"] == [(4242, signal.SIGTERM)]
+        assert "taskkill" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("error", [ProcessLookupError(), PermissionError("denied")])
+    def test_fallback_kill_failure_is_reported_not_raised(self, monkeypatch, capsys, error):
+        _fake_taskkill(monkeypatch, 128)
+
+        def fail(pid, sig):
+            raise error
+
+        monkeypatch.setattr(git_utils, "os", SimpleNamespace(kill=fail))
+        git_utils.terminate_process_tree(4242)
+        assert "os.kill 4242 failed" in capsys.readouterr().err
+
+
 class TestSigtermForwarding:
     """hook 自身收到 SIGTERM 時須轉送給 start_new_session 的子群組。"""
 
-    # 子 shell 裝好 trap 後才寫就緒檔；送訊號的執行緒等到就緒檔出現才送，
-    # 不以固定延遲猜子程序何時就緒（負載下 0.6 秒計時器曾在 trap 安裝前觸發而假紅，規則 D1）
-    _TRAP = "trap 'echo got >> \"{log}\"; exit 0' TERM; echo ready > \"{ready}\"; sleep 5 & wait"
+    # 子程序裝好 handler 後才寫就緒檔；送訊號的執行緒等到就緒檔出現才送，
+    # 不以固定延遲猜子程序何時就緒（負載下 0.6 秒計時器曾在 trap 安裝前觸發而假紅，規則 D1）。
+    # 子程序用 Python 而非 sh trap：sh 在就緒檔寫出後、進入 wait 前收到 TERM，
+    # trap 可能不執行即以 0 結束（不經 Python 單獨對 sh 送 TERM 亦約 1-3% 重現），
+    # Python handler 於 sleep 被 EINTR 打斷時必定執行。
+    _CHILD = (
+        "import signal, sys, time\n"
+        "def on_term(signum, frame):\n"
+        "    open({log!r}, 'a').write('got\\n')\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, on_term)\n"
+        "open({ready!r}, 'w').write('ready')\n"
+        "time.sleep(5)\n"
+    )
     _READY_WAIT_SECONDS = 30
 
     def _send_term_when_ready(self, ready, stop):
@@ -682,7 +880,7 @@ class TestSigtermForwarding:
         ready = log.with_name(log.name + ".ready")
         stop = threading.Event()
         timer = threading.Thread(target=self._send_term_when_ready, args=(ready, stop), daemon=True)
-        args = ["sh", "-c", self._TRAP.format(log=log, ready=ready)]
+        args = [sys.executable, "-c", self._CHILD.format(log=str(log), ready=str(ready))]
         try:
             timer.start()
             if forwarding:
@@ -828,6 +1026,63 @@ class TestGitStatusFailureDistinction:
         assert get_uncommitted_files_strict(cwd=str(tmp_path)) == []
         assert get_uncommitted_files(cwd=str(tmp_path)) == []
         assert "git status failed" not in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------------
+# list_commit_files / commit_added_lines_diff
+# ----------------------------------------------------------------------------
+
+
+def _git(repo, *args):
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+         "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True,
+    )
+
+
+@pytest.fixture
+def merged_repo(tmp_path):
+    """根 commit r0，之後以合併 commit 併入中文與空格檔名。"""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "seed.txt").write_text("seed\n", encoding="utf-8")
+    _git(tmp_path, "add", "seed.txt")
+    _git(tmp_path, "commit", "-q", "-m", "r0")
+    _git(tmp_path, "checkout", "-q", "-b", "wt")
+    (tmp_path / "中文 檔.md").write_text("一\n", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "c")
+    _git(tmp_path, "checkout", "-q", "main")
+    _git(tmp_path, "merge", "-q", "--no-ff", "-m", "m", "wt")
+    return tmp_path
+
+
+def test_list_commit_files_merge_root_and_rev(merged_repo):
+    assert git_utils.list_commit_files(merged_repo) == ["中文 檔.md"]
+    assert git_utils.list_commit_files(merged_repo, "HEAD^1") == ["seed.txt"]
+
+
+def test_list_commit_files_empty_commit_is_empty_list(merged_repo):
+    _git(merged_repo, "commit", "-q", "--allow-empty", "-m", "empty")
+    assert git_utils.list_commit_files(merged_repo) == []
+
+
+@pytest.mark.parametrize("fmt", ["combined", "dense-combined", "off"])
+def test_commit_helpers_ignore_log_diff_merges_config(merged_repo, fmt):
+    _git(merged_repo, "config", "log.diffMerges", fmt)
+    assert git_utils.list_commit_files(merged_repo) == ["中文 檔.md"]
+    assert "+一" in git_utils.commit_added_lines_diff(merged_repo, "中文 檔.md")
+
+
+def test_commit_added_lines_diff_merge(merged_repo):
+    diff = git_utils.commit_added_lines_diff(merged_repo, "中文 檔.md")
+    assert "@@ -0,0 +1 @@" in diff
+    assert "+一" in diff.splitlines()
+
+
+def test_commit_file_helpers_return_none_on_failure(tmp_path):
+    assert git_utils.list_commit_files(tmp_path) is None
+    assert git_utils.commit_added_lines_diff(tmp_path, "a") is None
 
 
 if __name__ == "__main__":

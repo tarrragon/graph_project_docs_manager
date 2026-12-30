@@ -27,6 +27,7 @@ Source: ticket 0.2.1-W3-893（來源 ANA 0.2.1-W3-825）
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -461,6 +462,44 @@ class TestWorktreeBranchResolution:
         result = self._commit_check(wt, project_dir=wt)
         assert result.returncode == 0, result.stderr
 
+    def test_skill_py_commit_on_main_denied(self, wt_repo):
+        main, wt = wt_repo
+        rel = ".claude/skills/x/y.py"
+        self._stage(wt, rel)
+        allowed = self._commit_check(wt, project_dir=main)
+        assert allowed.returncode == 0, allowed.stderr
+        self._stage(main, rel)
+        result = self._commit_check(main, project_dir=main)
+        assert result.returncode == 2
+        assert "branch-verify" in result.stderr
+
+    def test_skill_md_commit_on_main_allowed(self, wt_repo):
+        main, _ = wt_repo
+        self._stage(main, ".claude/skills/x/SKILL.md")
+        result = self._commit_check(main, project_dir=main)
+        assert result.returncode == 0, result.stderr
+
+    def test_skill_py_merge_commit_on_main_allowed(self, wt_repo):
+        main, wt = wt_repo
+        self._stage(wt, ".claude/skills/x/y.py")
+        _run_git(["commit", "-q", "-m", "skill"], cwd=wt)
+        rc, _o, err = _run_git(["merge", "-q", "--no-ff", "--no-commit", "feat/x"], cwd=main)
+        assert rc == 0, err
+        result = self._commit_check(main, project_dir=main)
+        assert result.returncode == 0, result.stderr
+
+    def test_skill_version_only_commit_on_main_allowed(self, wt_repo):
+        main, _ = wt_repo
+        init = main / ".claude/skills/x/pkg/__init__.py"
+        init.parent.mkdir(parents=True)
+        init.write_text('__version__ = "1.0.0"\n', encoding="utf-8")
+        _run_git(["add", "."], cwd=main)
+        _run_git(["commit", "-q", "-m", "init"], cwd=main)
+        init.write_text('__version__ = "1.0.1"\n', encoding="utf-8")
+        _run_git(["add", "."], cwd=main)
+        result = self._commit_check(main, project_dir=main)
+        assert result.returncode == 0, result.stderr
+
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
@@ -605,12 +644,48 @@ class TestCommitTargetRepo:
         session = self._make_repo(tmp_path / "session")
         assert self._run(session, f"(cd {other_repo} && git commit -m x)").returncode == 0
 
-    def test_unresolvable_dir_denied(self, same_repo_pair):
-        """目錄無法靜態解析時擋下並要求字面路徑。"""
+    def test_unresolvable_dir_reminds(self, same_repo_pair):
+        """目錄看不出來：放行並提醒；同一命令含 push 時擋下。"""
         session, _ = same_repo_pair
         result = self._run(session, 'cd "$TARGET" && git commit -m x')
-        assert result.returncode == 2
-        assert "無法靜態解析" in result.stderr
+        assert result.returncode == 0
+        assert "看不出 git commit" in json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+        for push in ("git push", '$G push -q', 'git -C "$(pwd | head -1)" push', "version-release finish"):
+            result = self._run(session, f'cd "$TARGET" && git commit -m x && {push}')
+            assert result.returncode == 2, push
+            assert "無法靜態解析" in result.stderr
+
+    def test_known_commit_after_undecided_one_still_scanned(self, same_repo_pair):
+        """第一個提交看不出目錄時，其餘看得出目錄的提交仍要掃描。"""
+        clean, violating = same_repo_pair
+        first = 'git -C "$TARGET" commit -m a; '
+        assert self._run(clean, first + f"git -C {violating} commit -m b").returncode == 2
+        assert self._run(violating, first + f"git -C {clean} commit -m b").returncode == 0
+
+    @pytest.mark.parametrize("command", [
+        "cd {plain} || exit 1; git -C {bad} commit -m x",
+        "cd {plain} || exit 1; git commit -m a; git -C {bad} commit -m b",
+    ])
+    def test_literal_dash_c_after_undecided_cd_is_scanned(self, same_repo_pair, tmp_path, command):
+        """目錄不明的 cd 不影響字面絕對路徑的 -C：照樣掃描。"""
+        clean, violating = same_repo_pair
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        assert self._run(clean, command.format(plain=plain, bad=violating)).returncode == 2
+
+    @pytest.mark.parametrize("command,reminds", [
+        ("cd {plain} || exit 1; git -C {clean} commit -m x", False),
+        ("cd {plain} || exit 1; git -C {clean} commit -m x && git push", False),
+        ("cd {plain} || exit 1; git commit -m a; git -C {clean} commit -m b", True),
+    ])
+    def test_reminds_only_when_some_commit_dir_is_undecided(self, same_repo_pair, tmp_path, command, reminds):
+        """每次提交都取得到目錄且沒有違規：放行，不提醒，也不因推送字樣擋下。"""
+        clean, _ = same_repo_pair
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        result = self._run(clean, command.format(plain=plain, clean=clean))
+        assert result.returncode == 0, result.stderr
+        assert ("看不出 git commit" in result.stdout) is reminds
 
     def test_non_git_dir_falls_back_to_process_cwd(self, same_repo_pair, tmp_path):
         """cd 目標不是 git repo：沿用修改前的 hook 行程 cwd 判定。"""
@@ -680,3 +755,377 @@ class TestDocValidateGate:
         result = TestCommitTargetRepo()._run(session, f"git -C {other} commit -m x")
         assert result.returncode == 0
         assert "[doc-validate]" not in result.stderr
+
+
+class TestSettingsJsonSyntaxOnGitCommit:
+    """`git commit` 路徑：pre-commit 閘門原本就擋語法錯誤；本層共用檢查同樣阻擋。"""
+
+    _REL = ".claude/settings.json"
+
+    def _make_repo(self, path: Path) -> Path:
+        repo = TestDocValidateGate()._make_repo(path)
+        self._stage(repo, '{"hooks": {}}\n')
+        _run_git(["commit", "-q", "--no-verify", "-m", "settings"], cwd=repo)
+        return repo
+
+    def _stage(self, repo: Path, text: str) -> None:
+        target = repo / self._REL
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        _run_git(["add", self._REL], cwd=repo)
+
+    @staticmethod
+    def _precommit(repo: Path) -> int:
+        script = HOOKS_DIR / "settings-json-syntax-precommit.py"
+        return subprocess.run([sys.executable, str(script)], cwd=str(repo), capture_output=True).returncode
+
+    def test_invalid_json_denied_by_both_layers(self, tmp_path):
+        repo = self._make_repo(tmp_path / "session")
+        self._stage(repo, '{"hooks": {},}\n')
+        result = TestCommitTargetRepo()._run(repo, "git commit -m x")
+        assert self._precommit(repo) == 87
+        assert result.returncode == 2
+        assert "[settings-json-syntax]" in result.stderr
+
+    def test_valid_json_and_deletion_allowed_by_both_layers(self, tmp_path):
+        repo = self._make_repo(tmp_path / "session")
+        self._stage(repo, '{"hooks": {"x": 1}}\n')
+        valid = TestCommitTargetRepo()._run(repo, "git commit -m x")
+        assert (self._precommit(repo), valid.returncode) == (0, 0), valid.stderr
+        _run_git(["rm", "-q", "-f", self._REL], cwd=repo)
+        removed = TestCommitTargetRepo()._run(repo, "git commit -m x")
+        assert (self._precommit(repo), removed.returncode) == (0, 0), removed.stderr
+
+
+class TestHomoglyphOnGitCommit:
+    """`git commit` 路徑由 homoglyph-guard-hook 判定；本層不提供訊息，不重複判定。"""
+
+    _REL = ".claude/notes/water.md"
+
+    def _repo_with_staged_swap(self, path: Path) -> Path:
+        repo = TestDocValidateGate()._make_repo(path)
+        target = repo / self._REL
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("這是汙染的說明\n", encoding="utf-8")
+        _run_git(["add", self._REL], cwd=repo)
+        _run_git(["commit", "-q", "--no-verify", "-m", "note"], cwd=repo)
+        target.write_text("這是汲染的說明\n", encoding="utf-8")
+        _run_git(["add", self._REL], cwd=repo)
+        return repo
+
+    @staticmethod
+    def _homoglyph_hook(repo: Path, command: str) -> int:
+        return subprocess.run(
+            [sys.executable, str(HOOKS_DIR / "homoglyph-guard-hook.py")],
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+            cwd=str(repo), capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin:/usr/local/bin", "CLAUDE_PROJECT_DIR": str(repo)},
+        ).returncode
+
+    @pytest.mark.parametrize("command,expected", [
+        ("git commit -m x", 2),
+        ("git commit -m 'x [skip homoglyph]'", 0),
+    ], ids=["hit", "marker"])
+    def test_verdict_comes_from_homoglyph_hook_only(self, tmp_path, command, expected):
+        repo = self._repo_with_staged_swap(tmp_path / "session")
+        gate = TestCommitTargetRepo()._run(repo, command)
+        assert self._homoglyph_hook(repo, command) == expected
+        assert gate.returncode == 0 and "homoglyph" not in gate.stderr
+
+
+class TestBinaryContentSkip:
+    """3.10.0-W1-005：二進位 / 非 UTF-8 內容明確略過並寫 stderr，不影響同次提交的其他檔。"""
+
+    _VIOLATION = "既有內容。\n引用 W9-002 的分析結論。\n"
+    _INFO = "[Info] 略過內容檢查：二進位檔 "
+
+    @staticmethod
+    def _commit(repo):
+        return TestMainIntegration()._run_hook(
+            {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}}, repo)
+
+    @staticmethod
+    def _stage(repo, files):
+        for rel, data in files.items():
+            target = repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            _run_git(["add", rel], cwd=repo)
+
+    def test_binary_with_violating_text_reports_skip_and_still_denies(self, scratch_repo):
+        self._stage(scratch_repo, {
+            "img.png": b"\x89PNG\r\n\x1a\n\xff\xfe",
+            ".claude/references/v.md": self._VIOLATION.encode(),
+        })
+        result = self._commit(scratch_repo)
+        assert result.returncode == 2
+        assert self._INFO + "img.png" in result.stderr
+        assert "reference-stability-rule8-guard" in result.stderr
+
+    def test_binary_only_allows(self, scratch_repo):
+        # 路徑用 .claude/notes/（保護分支豁免前綴），避免 branch-verify 介入
+        self._stage(scratch_repo, {".claude/notes/img.png": b"\x89PNG\r\n\x1a\n\xff\xfe"})
+        result = self._commit(scratch_repo)
+        assert result.returncode == 0, result.stderr
+        assert self._INFO + ".claude/notes/img.png" in result.stderr
+
+    def test_non_utf8_text_file_reports_skip(self, scratch_repo):
+        self._stage(scratch_repo, {".claude/references/l.md": "引用 W9-002 的分析".encode("big5") + b"\n"})
+        result = self._commit(scratch_repo)
+        assert result.returncode == 0, result.stderr
+        assert self._INFO + ".claude/references/l.md" in result.stderr
+
+    def test_utf8_text_gives_no_skip_message(self, scratch_repo):
+        """對照：純文字不產生略過訊息。"""
+        self._stage(scratch_repo, {".claude/references/ok.md": "一般內容。\n".encode()})
+        result = self._commit(scratch_repo)
+        assert result.returncode == 0
+        assert self._INFO not in result.stderr
+
+    @pytest.mark.parametrize("read", [
+        lambda repo: hook_module._git_show(":img.png", repo),
+        lambda repo: hook_module._get_added_text("img.png", repo),
+    ], ids=["_git_show", "_get_added_text"])
+    def test_each_reader_reports_skip_once(self, scratch_repo, capsys, read):
+        """逐一直接呼叫：整體執行時同一檔會由多條路徑印出，分不出哪個呼叫點漏印。"""
+        self._stage(scratch_repo, {"img.png": b"\x89PNG\r\n\x1a\n\xff\xfe"})
+        assert read(scratch_repo) == ""
+        assert capsys.readouterr().err == self._INFO + "img.png\n"
+
+    def test_non_utf8_settings_json_still_denied(self, scratch_repo):
+        self._stage(scratch_repo, {".claude/settings.json": b'{"k": "\xff\xfe"}\n'})
+        result = self._commit(scratch_repo)
+        assert result.returncode == 2
+        assert "[settings-json-syntax]" in result.stderr
+
+
+class TestCommitDecisionTable:
+    """結束碼與提醒的對照。host（session）與 bad 有 staged 違規，linked 乾淨，other 是別的 repo。"""
+
+    @pytest.fixture(scope="class")
+    def places(self, tmp_path_factory):
+        root = tmp_path_factory.mktemp("table")
+        make = TestCommitTargetRepo()._make_repo
+        host, other = make(root / "host"), make(root / "other")
+        _run_git(["checkout", "-q", "-b", "work"], cwd=host)
+        for name in ("linked", "bad"):
+            _run_git(["worktree", "add", "-q", "-b", name, str(root / name)], cwd=host)
+        for repo in (host, other, root / "bad"):
+            TestScanModeE2()._stage_violation(repo)
+        (root / "plain").mkdir()
+        (host / "sub").mkdir()
+        return {name: str(root / name) for name in ("host", "other", "linked", "bad", "plain")}
+
+    @pytest.mark.parametrize("command,expected", [
+        ("git commit -m x", "deny"),
+        ("cd {host}/sub && git commit -m x", "deny"),
+        ("cd {plain}/none && git commit -m x", "deny"),
+        ("W={host}; git -C $W commit -m x", "deny"),
+        ("W={linked}; git -C $W -C {host} commit -m x", "deny"),
+        ("git -C {linked} commit -m y; git -C {host} commit -m x", "deny"),
+        ("git -C {other} commit -m a; git -C {bad} commit -m b", "deny"),
+        ("git -C $W commit -m a; git commit -m b", "deny"),
+        ("cd {plain} || exit 1; git -C {host} commit -m x", "deny"),
+        ("git -C $W commit -m x; ./push_all.sh", "deny"),
+        ("git -C $W commit -m x; python3 version_release.py", "deny"),
+        ("git -C $W commit -m x", "remind"),
+        ("cd {linked} || exit 1; git commit -m x", "remind"),
+        ("export W={host}; git -C $W commit -m x", "remind"),
+        ("for W in {host}; do git -C $W commit -m x; done", "remind"),
+        ("false && W={linked}; git -C $W commit -m x", "remind"),
+        ("W={linked}; git -C $W commit -m x", "allow"),
+        ("W={linked}; cd $W && git commit -m x", "allow"),
+        ("W={other}; git -C $W commit -m x", "allow"),
+        ("git -C {plain} commit -m x", "allow"),
+    ])
+    def test_decision(self, places, command, expected):
+        result = TestCommitTargetRepo()._run(Path(places["host"]), command.format(**places))
+        assert result.returncode == (2 if expected == "deny" else 0), result.stderr
+        assert ("看不出 git commit" in result.stdout) is (expected == "remind")
+
+
+class TestDirectCommitHint:
+    """保護分支上的直接提交提示會影響哪些套件。只改輸出，放行結果不變。"""
+
+    _HINT = "[直接提交提示] 這次提交不經合併閘門，會影響套件："
+    _UNDETERMINED = "無法判定受影響套件，照常放行："
+    _RULE = ".claude/rules/core/a.md"
+
+    @pytest.fixture()
+    def repo(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _run_git(["init", "-q", "-b", "main"], cwd=repo)
+        _run_git(["config", "user.email", "test@example.com"], cwd=repo)
+        _run_git(["config", "user.name", "Test"], cwd=repo)
+        (repo / "README.md").write_text("x\n", encoding="utf-8")
+        _run_git(["add", "README.md"], cwd=repo)
+        _run_git(["commit", "-q", "-m", "baseline"], cwd=repo)
+        return repo
+
+    @pytest.fixture()
+    def fake_uv(self, tmp_path):
+        """假 uv：記下被呼叫過並以結束碼 2 結束。回傳 (bin 目錄, 標記檔)。"""
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        marker = tmp_path / "uv-called"
+        script = bin_dir / "uv"
+        script.write_text(f"#!/bin/sh\n: > '{marker}'\necho boom >&2\nexit 2\n", encoding="utf-8")
+        script.chmod(0o755)
+        return bin_dir, marker
+
+    def _write(self, repo, rel, text="內容\n", stage=True):
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if stage:
+            _run_git(["add", rel], cwd=repo)
+
+    def _run(self, repo, command="git commit -m x", path_prefix=None):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(repo))
+        if path_prefix:
+            env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
+        return subprocess.run(
+            [sys.executable, str(HOOKS_DIR / "commit-stage-guard-gate-hook.py")],
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command},
+                              "cwd": str(repo)}),
+            cwd=str(repo), capture_output=True, text=True, env=env,
+        )
+
+    def _context(self, result):
+        if not result.stdout.strip():
+            return ""
+        return json.loads(result.stdout)["hookSpecificOutput"].get("additionalContext", "")
+
+    def test_rule_file_on_main_hints_hooks_suite(self, repo):
+        self._write(repo, self._RULE)
+        result = self._run(repo)
+        assert result.returncode == 0, result.stderr
+        assert self._HINT + "hooks。" in self._context(result)
+
+    def test_hint_and_reminder_share_one_json(self, repo):
+        self._write(repo, self._RULE)
+        result = self._run(repo, 'git -C "$X" commit -m a; git commit -m b')
+        assert result.returncode == 0, result.stderr
+        context = self._context(result)
+        assert self._HINT + "hooks。" in context
+        assert "看不出 git commit" in context
+
+    def test_two_scanned_dirs_share_one_json(self, repo):
+        self._write(repo, self._RULE)
+        (repo / "sub").mkdir()
+        result = self._run(repo, f"git -C {repo} commit -m a; git -C {repo}/sub commit -m b")
+        assert result.returncode == 0, result.stderr
+        assert self._context(result).count(self._HINT) == 1
+
+    def test_declared_docs_scope_hints_declared_suite(self, repo):
+        self._write(repo, ".claude/project-integration/merge-gate.yaml",
+                    'suites:\n  spec-check:\n    prefixes: ["docs/spec/"]\n    command: ["true"]\n',
+                    stage=False)
+        self._write(repo, "docs/spec/a.md")
+        result = self._run(repo)
+        assert result.returncode == 0, result.stderr
+        assert self._HINT + "spec-check。" in self._context(result)
+
+    @pytest.mark.parametrize("command", [
+        "git add .claude/rules/core/a.md && git commit -m x",
+        "git add .claude/rules && git commit -m x",
+        "git -C {repo} add .claude/rules/core/a.md && git -C {repo} commit -m x",
+    ], ids=["file", "directory", "dash-C"])
+    def test_add_and_commit_in_one_command_hints(self, repo, command):
+        self._write(repo, self._RULE, stage=False)
+        result = self._run(repo, command.format(repo=repo))
+        assert result.returncode == 0, result.stderr
+        assert self._HINT + "hooks。" in self._context(result)
+
+    @pytest.mark.parametrize("case", ["ticket-only", "merge", "feature-branch"])
+    def test_no_hint_and_no_subprocess(self, repo, fake_uv, case):
+        bin_dir, marker = fake_uv
+        if case == "ticket-only":
+            self._write(repo, "docs/work-logs/v1/v1.0/v1.0.0/tickets/t.md")
+        elif case == "feature-branch":
+            _run_git(["checkout", "-q", "-b", "feat/x"], cwd=repo)
+            self._write(repo, self._RULE)
+        else:
+            _run_git(["checkout", "-q", "-b", "side"], cwd=repo)
+            self._write(repo, self._RULE)
+            _run_git(["commit", "-q", "-m", "side"], cwd=repo)
+            _run_git(["checkout", "-q", "main"], cwd=repo)
+            _run_git(["merge", "-q", "--no-ff", "--no-commit", "side"], cwd=repo)
+            assert (repo / ".git" / "MERGE_HEAD").is_file()
+        result = self._run(repo, path_prefix=bin_dir)
+        assert result.returncode == 0, result.stderr
+        assert self._HINT not in result.stdout
+        assert not marker.exists()
+
+    def test_denied_commit_does_not_query(self, repo, fake_uv):
+        bin_dir, marker = fake_uv
+        self._write(repo, ".claude/tickets/a.md")
+        result = self._run(repo, path_prefix=bin_dir)
+        assert result.returncode == 2
+        assert not marker.exists()
+
+    def test_query_failure_allows_with_reason(self, repo, fake_uv):
+        bin_dir, marker = fake_uv
+        self._write(repo, self._RULE)
+        result = self._run(repo, path_prefix=bin_dir)
+        assert marker.exists()
+        assert result.returncode == 0
+        assert self._HINT not in result.stdout
+        assert self._UNDETERMINED + "結束碼 2：boom" in result.stderr
+
+    def test_broken_declaration_allows_with_reason(self, repo):
+        self._write(repo, ".claude/project-integration/merge-gate.yaml", "suites: [\n", stage=False)
+        self._write(repo, self._RULE)
+        result = self._run(repo)
+        assert result.returncode == 0, result.stderr
+        assert self._HINT not in result.stdout
+        assert self._UNDETERMINED in result.stderr
+        assert "merge-gate.yaml" in result.stderr
+
+    # 無法解析成路徑的 git add 引數：realpath 拋 ValueError（含 UnicodeEncodeError）
+    _BAD_PATHS = pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"], ids=["nul", "surrogate"])
+
+    @_BAD_PATHS
+    def test_unresolvable_add_path_keeps_deny(self, repo, bad):
+        self._write(repo, self._RULE, "引用 W9-002 的分析\n")
+        result = self._run(repo, f"git add '{bad}' && git commit -m x")
+        assert result.returncode == 2, result.stderr
+        assert "reference-stability-rule8-guard" in result.stderr
+
+    @_BAD_PATHS
+    def test_unresolvable_add_path_allows_with_reason(self, repo, bad):
+        self._write(repo, self._RULE)
+        result = self._run(repo, f"git add '{bad}' && git commit -m x")
+        assert result.returncode == 0, result.stderr
+        assert result.stderr.count(self._UNDETERMINED) == 1
+
+    def test_hint_exception_keeps_warn(self, repo, monkeypatch, capsys):
+        def boom(paths, project_root):
+            raise KeyError("boom")
+
+        self._write(repo, ".claude/skills/x/SKILL.md")
+        monkeypatch.setattr(hook_module, "_query_suites", boom)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "cwd": str(repo)}
+        )))
+        monkeypatch.chdir(repo)
+        assert hook_module.main() == 0
+        err = capsys.readouterr().err
+        assert self._UNDETERMINED in err
+        assert "WARN 級發現" in err
+
+    def test_query_timeout_allows_with_reason(self, repo, monkeypatch, capsys):
+        def timeout(paths, project_root):
+            raise subprocess.TimeoutExpired("uv", 20)
+
+        self._write(repo, self._RULE)
+        monkeypatch.setattr(hook_module, "_query_suites", timeout)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "cwd": str(repo)}
+        )))
+        monkeypatch.chdir(repo)
+        assert hook_module.main() == 0
+        captured = capsys.readouterr()
+        assert self._HINT not in captured.out
+        assert self._UNDETERMINED in captured.err

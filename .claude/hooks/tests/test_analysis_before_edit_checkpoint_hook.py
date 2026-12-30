@@ -147,6 +147,18 @@ def test_form_t_reads_test_results(root, log):
     assert "紅燈" in message
 
 
+def test_form_t_guidance_covers_tickets_without_red_run(root, log):
+    """只補測試、純重構的票沒有紅燈：指引要求寫改前基準；寫入後放行。"""
+    acceptance = ["[ ] 補上缺少的測試，產品碼不改"]
+    write_ticket(root, acceptance=acceptance)
+    map_agent(root)
+    decision, message = hook.evaluate(payload(root, "src/foo.py"), root, log)
+    assert decision == "deny"
+    assert "只補測試、純重構" in message and "改前基準" in message
+    write_ticket(root, acceptance=acceptance, tr="改前基準：pytest tests/test_foo.py，結束碼 0，12 passed\n")
+    assert hook.evaluate(payload(root, "src/foo.py"), root, log) == (None, None)
+
+
 def test_form_t_filled_test_results_allowed(root, log):
     write_ticket(root, acceptance=["[ ] 新增測試覆蓋 bar()"], tr=TR_FILLED)
     map_agent(root)
@@ -156,7 +168,7 @@ def test_form_t_filled_test_results_allowed(root, log):
 def test_form_t_uses_requires_red_run(root, log):
     write_ticket(root, acceptance=["[ ] 新增測試覆蓋 bar()"], pa=PA_FILLED)
     map_agent(root)
-    with patch.object(hook, "requires_red_run", return_value=False) as spy:
+    with patch("ticket_system.lib.analysis_section.requires_red_run", return_value=False) as spy:
         assert hook.evaluate(payload(root, "src/foo.py"), root, log) == (None, None)
     spy.assert_called_once()
 
@@ -175,6 +187,16 @@ def test_dispatch_managed_subsections_do_not_count_as_filled(root, log):
     map_agent(root)
     decision, _ = hook.evaluate(payload(root, "src/foo.py"), root, log)
     assert decision == "deny"
+
+
+@pytest.mark.parametrize("heading, expected", [("備妥核對", "deny"), ("核對筆記", None)])
+def test_prepared_record_does_not_count_as_filled(root, log, heading, expected):
+    """對照：同一段內容只差標題；mark-prepared 寫入的核對紀錄不是執行者的分析。"""
+    record = "\n### %s\n\n基準：%s\n核對者：reviewer\n\n甲1｜通過｜讀過 src/foo.py\n" % (heading, "0" * 40)
+    write_ticket(root, pa=PA_PLACEHOLDER + record)
+    map_agent(root)
+    decision, _ = hook.evaluate(payload(root, "src/foo.py"), root, log)
+    assert decision == expected
 
 
 def test_append_log_after_dispatch_counts_as_filled(root, log):
@@ -238,11 +260,24 @@ def test_subagent_mapped_ticket_missing_allowed(root, log, caplog):
     ".claude/hooks/tests/test_x.py",
     "docs/notes.md",
     "docs/work-logs/v9/v9.9/v9.9.0/tickets/9.9.0-W1-001.md",
+    "src/foo/tests.rs",
 ])
 def test_excluded_paths_allowed(root, log, rel):
     write_ticket(root)
     map_agent(root)
     assert hook.evaluate(payload(root, rel), root, log) == (None, None)
+
+
+@pytest.mark.parametrize("rel", [
+    "src/foo/mod.rs",
+    "src/foo/mytests.rs",
+    "src/foo/tests.rs.bak",
+])
+def test_rust_product_files_still_denied(root, log, rel):
+    """E2 正向對照：只有檔名恰為 tests.rs 才視為測試檔"""
+    write_ticket(root)
+    map_agent(root)
+    assert hook.evaluate(payload(root, rel), root, log)[0] == "deny"
 
 
 @pytest.mark.parametrize("path", [

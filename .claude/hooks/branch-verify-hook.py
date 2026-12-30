@@ -9,6 +9,10 @@ Branch Verify Hook - PreToolUse Hook 用於編輯前檢查分支
 在 Edit 或 Write 工具執行前檢查當前分支是否為保護分支。
 如果是保護分支，會拒絕（deny）操作並提示用戶切換到 feature 分支。
 
+為何需要: 在保護分支上直接編輯產品碼，改動無法經過 worktree 合併閘門。
+來源: 不明，由行為反推
+對應規則: .claude/pm-rules/parallel-dispatch.md〈派發位置判準（強制）〉
+
 Hook Event: PreToolUse
 Matcher: Edit, Write
 Decision: 不輸出（放行，交回平台權限流程） | "deny" (保護分支)
@@ -62,6 +66,7 @@ from lib.hook_io import (
 )
 from lib import setup_hook_logging, run_hook_safely
 from lib.checkout_identity import common_dir, is_absolute_path, owning_checkout_root, strip_root_prefix
+from lib.path_permission import is_core_py_path
 
 # 受檢的檔案寫入工具（settings.json 對三者各有 matcher 註冊）
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
@@ -190,6 +195,7 @@ def is_exempt_path_on_protected_branch(
         "manifest.json",
         ".gitignore",  # repo 層級忽略清單
         ".gitattributes",  # repo 層級檔案屬性
+        ".worktreeinclude",  # 由框架拉取腳本產生，每次升級都可能要在保護分支提交
     ]
 
     relative = _strip_root(file_path, host_root)
@@ -199,6 +205,11 @@ def is_exempt_path_on_protected_branch(
         return True
 
     normalized = relative if relative is not None else file_path.lstrip("/")
+
+    # .claude/ 豁免收窄：.claude/lib、.claude/hooks、.claude/skills 的 .py 在保護分支（主 checkout）不豁免，
+    # 與 main-thread-edit-restriction 的主 checkout deny 一致
+    if is_core_py_path(normalized, ""):
+        return False
 
     for prefix in exempt_prefixes:
         if normalized.startswith(prefix):

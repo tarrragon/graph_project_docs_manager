@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.9"
 # dependencies = []
@@ -39,6 +39,7 @@ from typing import Callable, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks"))
 
+from lib.command_target import git_targets
 from lib.git_command_parse import contains_git_word, find_git_invocations
 from lib import (
     setup_hook_logging,
@@ -46,6 +47,7 @@ from lib import (
     read_json_from_stdin,
     run_git,
     get_worktree_list,
+    get_main_checkout_root,
 )
 
 
@@ -64,17 +66,28 @@ git status 在該路徑執行失敗，無法確認有沒有未提交的修改。
   3. 目錄確實已不存在：不需要 remove，改用 git worktree prune 清掉登記。"""
 
 
+UNDECIDED_TARGET_MESSAGE = """[Guard C] 看不出要移除哪個 worktree，禁止 remove
+
+命令中的路徑: {path}
+
+路徑含變數或命令替換，或相對路徑的起點看不出來，無法確認有沒有未提交的修改；
+remove 刪掉的未提交內容救不回來。改用字面絕對路徑，並把 remove 單獨放在一條命令。"""
+
 # 僅用於 find_git_invocations 回傳 None（命令無法解析）時的退路；
 # 可解析的命令一律走 lib.git_command_parse。
+# git 與 worktree 之間只允許全域選項，訊息文字提到 worktree remove 時不算。
+_VALUE_OPTION = r"(?:-C|-c|--git-dir|--work-tree|--namespace)"
 _REMOVE_PATTERN = re.compile(
-    r"git\s+worktree\s+remove\b(?P<rest>[^\n;&|]*)",
+    r"\bgit(?:\s+" + _VALUE_OPTION + r"\s+(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']\S*)"
+    r"|\s+(?!" + _VALUE_OPTION + r"\s)-\S+)*"
+    r"\s+worktree\s+remove\b(?P<rest>[^\n;&|]*)",
 )
 
 BLOCK_MESSAGE ="""[Guard A] worktree 分支有未 merge 進 main 的交付物，禁止 remove
 
 worktree: {path}
 分支: {branch}
-未合併 commit（{count} 個）觸及檔案：
+未合併 commit 觸及檔案（{count} 個）：
 {files}
 
 事故背景：worktree 建好+測試通過但產品碼未進 main 時 remove，會永久遺失
@@ -100,6 +113,36 @@ worktree: {path}
   丟棄前先核對取代關係：git diff main {branch} -- <上列檔案>
 
 詳見：.claude/pm-rules/worktree-operations.md（階段 3：清理後 / Guard A）"""
+
+
+_MAX_LISTED_FILES = 5
+_MAX_DISCARD_PATHS = 20
+_SNAPSHOT_PREFIX = "merge-gate-"  # 合併閘門快照的目錄名開頭（gate_common.SNAPSHOT_PREFIX）
+_DELETED_STATUS = frozenset({" D", "D "})
+
+
+def _listed(files: List[str], full_command: str) -> List[str]:
+    """列出前幾個檔名，其餘只寫數量與查看全部的命令。"""
+    lines = ["  - {}".format(f) for f in files[:_MAX_LISTED_FILES]]
+    if len(files) > _MAX_LISTED_FILES:
+        lines.append("  - 其餘 {} 個省略，查看全部：{}".format(len(files) - _MAX_LISTED_FILES, full_command))
+    return lines
+
+
+def _discard_commands(path: str, untracked: List[str], tracked: List[str]) -> List[str]:
+    """捨棄列出的變更。以最上層路徑指定範圍：`restore .` 與不帶 `--` 的 clean 會被清空工作區守衛擋下。"""
+    def tops(files: List[str]) -> str:
+        names = [part.strip('"') for f in files for part in f.split(" -> ")]
+        found = sorted({shlex.quote(n.split("/", 1)[0]) for n in names})
+        return " ".join(found) if len(found) <= _MAX_DISCARD_PATHS else "<要捨棄的路徑>"
+
+    where = shlex.quote(path)
+    commands = []
+    if tracked:
+        commands.append("git -C {} restore --staged --worktree -- {}".format(where, tops(tracked)))
+    if untracked:
+        commands.append("git -C {} clean -fd -- {}".format(where, tops(untracked)))
+    return commands
 
 
 def _split_dirty_lines(dirty_lines: List[str]) -> Tuple[List[str], List[str]]:
@@ -138,13 +181,13 @@ def _format_dirty_block_message(
 
     三項修正：(a) 依未追蹤/已追蹤分組列出檔案，比照
     worktree-merge-reminder-hook 的清理提醒呈現；(b) restore 與 clean 拆為
-    可逐字執行的獨立命令並標明作用對象（原「restore/clean」非合法命令
-    語法），commit 選項補上後續的 merge 步驟（否則 commit 後分支仍未合併，
+    可逐字執行的獨立命令並標明作用對象，commit 選項補上後續的 merge 步驟（否則 commit 後分支仍未合併，
     Guard A 會接著擋下 remove）；(c) `git status --porcelain` 為唯讀命令，
     移出「修復方式擇一」改列為獨立的「驗證」步驟——原本混列會讓選它的人
     誤以為已處理，實際仍會被擋。
     """
     untracked, tracked_modified = _split_dirty_lines(dirty_lines)
+    status_command = "git -C {} status --porcelain".format(shlex.quote(path))
 
     lines: List[str] = [
         "[Guard C] worktree 有未提交的變更，禁止 remove",
@@ -153,10 +196,14 @@ def _format_dirty_block_message(
     ]
     if untracked:
         lines.append("未追蹤（{} 項，remove --force 會靜默丟棄）：".format(len(untracked)))
-        lines.extend("  - {}".format(f) for f in untracked)
+        lines.extend(_listed(untracked, status_command))
     if tracked_modified:
         lines.append("已追蹤但未提交（{} 項，remove --force 會遺失修改內容）：".format(len(tracked_modified)))
-        lines.extend("  - {}".format(f) for f in tracked_modified)
+        lines.extend(_listed(tracked_modified, status_command))
+        if all(ln[:2] in _DELETED_STATUS for ln in dirty_lines if ln[:2] != "??"):
+            lines.append("  已追蹤的變更全部是刪除，沒有修改內容。")
+    if os.path.basename(path.rstrip("/")).startswith(_SNAPSHOT_PREFIX):
+        lines.append("這是合併閘門的快照：行程結束後，下一次 /worktree merge 會自動清掉，不需手動移除。")
 
     lines.extend([
         "",
@@ -174,9 +221,8 @@ def _format_dirty_block_message(
     if not branch:
         lines.append("       # <branch> 為此 worktree 對應分支")
     lines.extend([
-        "  2. 確認變更確為可捨棄（如暫存/測試殘留）後清除：",
-        "       git -C {} restore .   # 還原已追蹤檔案的未提交修改".format(path),
-        "       git -C {} clean -fd .   # 清除未追蹤檔案與目錄".format(path),
+        "  2. 確認列出的變更都可捨棄（如暫存/測試殘留）後清除，不可復原：",
+        *("       " + command for command in _discard_commands(path, untracked, tracked_modified)),
         "",
         "驗證（處理後執行，確認 working tree 已 clean 才可 remove）：",
         "  git -C {} status --porcelain   # 無輸出即代表 clean".format(path),
@@ -191,19 +237,22 @@ def _extract_remove_paths(command: str, logger) -> List[str]:
     return [path for path, _ in _extract_remove_targets(command, logger)]
 
 
-def _extract_remove_targets(command: str, logger) -> List[Tuple[str, Optional[str]]]:
+def _extract_remove_targets(
+    command: str, logger, base_dir: Optional[str] = None
+) -> List[Tuple[str, Optional[str]]]:
     """從 Bash 命令抽取所有 `git worktree remove` 的（目標路徑, repo 基準）。
 
-    支援單命令與 `&&` / `;` 串接的多個 remove。批量清理（while read）形式
-    無法靜態解析路徑，回傳空清單由呼叫端略過（不阻擋，避免誤擋批次腳本）。
+    呼叫由 lib.git_command_parse 找出；路徑或目錄含變數時，以 lib.command_target 證明得出的
+    值代入。仍含變數或命令替換、或相對路徑的起點判不出時，路徑帶 `$`，由 `_is_undecided` 擋下。
 
     Args:
         command: 完整 Bash 命令字串
         logger: hook logger，供記錄解析結果（可觀測性規則 4）
+        base_dir: 命令開始執行的目錄（payload 的 cwd）；None 取 hook 行程 cwd
 
     Returns:
-        (目標 worktree 路徑, repo 基準) 清單。repo 基準為 `-C` 指向的目錄
-        （inv.effective_dir）；無 `-C` 或退回正則時為 None，表示以 hook 行程 cwd 為準。
+        (目標 worktree 路徑, repo 基準) 清單。repo 基準為命令執行的目錄；判不出而路徑為絕對
+        路徑時為該路徑，由 worktree 自己查所屬 repo；None 表示以 hook 行程 cwd 為準。
     """
     targets: List[Tuple[str, Optional[str]]] = []
     if not contains_git_word(command):
@@ -215,20 +264,54 @@ def _extract_remove_targets(command: str, logger) -> List[Tuple[str, Optional[st
             "無法解析命令（長度 %d），退回正則擷取 %d 個路徑", len(command), len(targets)
         )
         return targets
-    for inv in invocations:
-        args = inv.args
-        if not args or args[0] != "remove":
-            continue
-        # 濾掉 flag（--force / -f 等），第一個非 flag token 視為路徑
-        operands = [t for t in args[1:] if not t.startswith("-")]
-        if not operands:
-            continue
-        path = _resolve_remove_path(operands[0], inv, logger)
+    start = os.path.realpath(base_dir or os.getcwd())
+    removals = [inv for inv in invocations if inv.args[:1] == ["remove"]]
+    for inv, (path, directory) in zip(removals, _proven_removals(command, start, len(removals))):
+        path = path or _first_operand(inv.args[1:])
         if path is not None:
-            repo_dir = inv.effective_dir if inv.dash_c_paths else None
-            targets.append((path, repo_dir or None))
+            targets.append(_locate(path, directory, inv, start))
     logger.debug("解析到 %d 個 remove 目標：%s", len(targets), targets)
     return targets
+
+
+def _first_operand(args: List[Optional[str]]) -> Optional[str]:
+    """濾掉 flag（--force / -f 等）後的第一個引數；看不出值（None）的引數也算。"""
+    return next((a for a in args if a is None or not a.startswith("-")), None)
+
+
+def _proven_removals(command: str, base_dir: str, count: int) -> List[Tuple[Optional[str], Optional[str]]]:
+    """依序為每個移除操作證明得出的（路徑, 命令執行的目錄），證明不出的欄位為 None。
+
+    證明到的個數與原本偵測到的不同時，代表兩邊看法不同，全部不採用。
+    """
+    calls = [t for t in git_targets(command, {"worktree"}, base_dir) or [] if t.words[1:2] == ["remove"]]
+    if len(calls) != count:
+        return [(None, None)] * count
+    return [(_first_operand(t.words[2:]), t.directory) for t in calls]
+
+
+# 相對路徑的起點判不出時加在路徑前，與含變數的路徑走同一個判定
+_UNDECIDED_PREFIX = "$(起點不明)/"
+
+
+def _locate(path: str, directory: Optional[str], inv, start: str) -> Tuple[str, Optional[str]]:
+    """移除目標的實際路徑與 repo 基準；directory 為證明得出的目錄。"""
+    if directory == start and not inv.dash_c_paths:
+        return path, None
+    if directory is None and inv.dash_c_paths and not inv.dir_unknown:
+        directory = inv.effective_dir or None
+    # 前面的字面 cd 換到別處而沒有證明時，不能以 hook 的 cwd 起算：會檢查到別的 repo 或同名 worktree
+    moved = bool(inv.effective_dir) and os.path.realpath(inv.effective_dir) != start
+    unsure = inv.dir_unknown or moved
+    if os.path.isabs(path):
+        return path, directory or (path if unsure else None)
+    if directory:
+        return os.path.normpath(os.path.join(directory, path)), directory
+    return (_UNDECIDED_PREFIX + path if unsure else path), None
+
+
+def _is_undecided(path: str) -> bool:
+    return any(ch in path for ch in "$`*?")
 
 
 def _regex_fallback_paths(command: str) -> List[str]:
@@ -239,16 +322,6 @@ def _regex_fallback_paths(command: str) -> List[str]:
         if tokens:
             paths.append(tokens[0].strip("'\""))
     return paths
-
-
-def _resolve_remove_path(path: str, inv, logger) -> Optional[str]:
-    """相對路徑以 `-C` 指定的目錄為基準解析；目錄無法確定時回傳 None（fail-open）。"""
-    if os.path.isabs(path) or not inv.dash_c_paths:
-        return path
-    if inv.dir_unknown or not inv.effective_dir:
-        logger.warning("-C 目錄含動態值，無法解析相對路徑 %s，fail-open 略過", path)
-        return None
-    return os.path.normpath(os.path.join(inv.effective_dir, path))
 
 
 def _branch_of_worktree(
@@ -357,7 +430,8 @@ def _guard_a(
         logger.info("分支 %s 內容已在 main（patch 等價，git cherry 全為 -），Guard A 放行", branch)
         return None
 
-    files_list = "\n".join("  - {}".format(f) for f in sorted(files))
+    files_list = "\n".join(_listed(
+        sorted(files), "git -C {} diff --name-only main...{}".format(shlex.quote(path), shlex.quote(branch))))
     logger.warning("阻擋 remove：分支 %s 有 %d 個未合併交付物檔案", branch, len(files))
     return BLOCK_MESSAGE.format(
         path=path, branch=branch, count=len(files), files=files_list,
@@ -385,11 +459,61 @@ def _guard_c(
     return _format_dirty_block_message(path, branch, dirty_lines, logger)
 
 
+LOSS_SCAN_TIMEOUT_SECONDS = 15  # 分派清單給本 hook 30 秒，前兩道檢查另需時間
+
+LOSS_BLOCK_MESSAGE = """[Guard D] 移除會一併刪除無法還原的檔，禁止 remove
+
+worktree: {path}
+{detail}
+
+git 不會提示這些檔，刪除後無法還原。
+
+處置（擇一）：
+  1. 要留的檔先移到 worktree 以外，再重試。
+  2. 確定不要：{command}"""
+
+LOSS_UNKNOWN_MESSAGE = """[Guard D] 讀不到 worktree 內被忽略的檔，禁止 remove
+
+worktree: {path}
+原因: {reason}
+
+無法確認會不會刪掉 .env 這類無法還原的檔。排除原因後重試。"""
+
+
+def _guard_d(
+    path: str, branch: Optional[str], logger, repo_dir: Optional[str] = None
+) -> Optional[str]:
+    """Guard D：被忽略且無法還原的檔、改過的框架檔。只有 scratch/ 自用檔時放行；匯入失敗、讀不到、逾時都阻擋。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        from ignored_loss import removal_findings
+        worktree = os.path.abspath(path)
+        main_root = get_main_checkout_root(Path(worktree))
+        findings = removal_findings(worktree, str(main_root or worktree), timeout=LOSS_SCAN_TIMEOUT_SECONDS)
+    except Exception as exc:
+        logger.error("Guard D 無法判定，阻擋 remove：%s", exc, exc_info=True)
+        return LOSS_UNKNOWN_MESSAGE.format(path=path, reason="{}: {}".format(type(exc).__name__, exc))
+    if not findings.blockers:
+        logger.info("worktree %s 無不可還原的被忽略檔，Guard D 放行（scratch/ %d 個）", path, len(findings.disposable))
+        return None
+    lost = [name for item in findings.blockers for name in item.files]
+    summary = "、".join("{} {}".format(len(item.files), item.label) for item in findings.blockers)
+    logger.warning("阻擋 remove：worktree %s 有 %d 個無法還原的被忽略檔（%s）", path, len(lost), summary)
+    command = ("worktree cleanup --branch {} --discard-ignored".format(shlex.quote(branch)) if branch
+               else "此 worktree 沒有分支，刪掉上列檔案後重試")
+    ignored_command = "git -C {} status --porcelain --ignored".format(shlex.quote(path))
+    detail = "\n".join(
+        "{} {}：\n{}".format(len(item.files), item.label, "\n".join(_listed(item.files, ignored_command)))
+        for item in findings.blockers)
+    return LOSS_BLOCK_MESSAGE.format(path=path, detail=detail, command=command)
+
+
 # 表驅動 Guard 清單：新增 Guard 只需在此 tuple 加一個元素，不需在 main() 加分支。
 # 每個 guard 簽章一致：(path, branch, logger, repo_dir) -> Optional[str]（阻擋訊息或 None）。
 GUARDS: Tuple[Callable[..., Optional[str]], ...] = (
     _guard_a,
     _guard_c,
+    _guard_d,
 )
 
 
@@ -419,12 +543,16 @@ def main() -> int:
         logger.debug("非 worktree remove 命令，放行")
         return 0
 
-    targets = _extract_remove_targets(command, logger)
+    targets = _extract_remove_targets(command, logger, input_data.get("cwd"))
     if not targets:
         _log_empty_targets(command, logger)
         return 0
 
     for path, repo_dir in targets:
+        if _is_undecided(path):
+            logger.warning("decision=deny reason=undecided_target path=%s", path)
+            print(UNDECIDED_TARGET_MESSAGE.format(path=path), file=sys.stderr)
+            return 2
         branch = _branch_of_worktree(path, logger, repo_dir)
         for guard in GUARDS:
             message = guard(path, branch, logger, repo_dir)

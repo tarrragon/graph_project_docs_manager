@@ -7,7 +7,7 @@
 AskUserQuestion Reminder Hook - 多任務派發提醒
 
 在 Task 工具的 prompt 中偵測到 2+ 個 Ticket ID 時，
-提醒 PM 使用 AskUserQuestion 確認派發方式。
+提示執行者自行判定能否並行派發，不問用戶先後。
 
 Hook 類型: PreToolUse (matcher: Task)
 觸發條件: Task prompt 包含 2+ 個 Ticket ID pattern

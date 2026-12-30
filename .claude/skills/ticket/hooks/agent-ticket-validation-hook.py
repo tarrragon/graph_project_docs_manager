@@ -16,6 +16,10 @@ Agent Ticket Validation Hook
 
 驗證派發任務是否引用有效的 Ticket ID。
 
+為何需要: 沒有票的派發中斷後無法接手，驗收也沒有對象。
+來源: 不明，由行為反推
+對應規則: .claude/pm-rules/dispatch-gate.md〈關卡二：Context Bundle / Prompt 檢查〉
+
 功能：
 - 從 prompt 中提取 Ticket ID 引用
 - 驗證 Ticket 是否存在
@@ -51,12 +55,16 @@ from typing import Dict, Any, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks"))
 
+from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE
 from lib import (
     setup_hook_logging, run_hook_safely, read_json_from_stdin, get_project_root,
     find_ticket_files, find_ticket_file, validate_ticket_has_decision_tree, save_check_log,
     prompt_references_handoff_ticket, emit_handoff_recovery_signal, validate_hook_input, validate_ticket_unified,
     is_subagent_environment, dispatch_tracker
 )
+from lib.hook_base import get_shared_state_root
+from lib.hook_io import create_pretooluse_output
+from lib.nested_repo_dispatch import resolve_nested_target
 
 # ----------------------------------------------------------------------------
 # 嵌套深度檢查模組
@@ -101,9 +109,9 @@ except Exception as _depth_import_err:  # pragma: no cover - 環境缺套件時�
 
 # Ticket ID 引用格式（支援子任務 ID，如 <ticket-id>）
 TICKET_ID_PATTERNS = [
-    r"Ticket:\s*(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)",
-    r"#Ticket-(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)",
-    r"\[Ticket\s+(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)\]"
+    rf"Ticket:\s*{SEARCH_WITH_SUFFIX_RE.pattern}",
+    rf"#Ticket-{SEARCH_WITH_SUFFIX_RE.pattern}",
+    rf"\[Ticket\s+{SEARCH_WITH_SUFFIX_RE.pattern}\]"
 ]
 
 # 豁免 Ticket 驗證的代理人類型
@@ -119,8 +127,8 @@ TICKET_ID_PATTERNS = [
 #   應升級為「讀 agent definition 的 tools 欄位自動分類」的動態機制。
 # - 來源：ANA 方案 A（白名單擴充立即解除情報蒐集類 agent 派發阻礙）。
 #
-# 現況：7/10（已追加 2 個唯讀常駐審查委員，超過 10 時依上述升級路徑
-# 改為讀 agent definition tools 欄位自動分類）。
+# 現況：8/10（已追加 2 個唯讀常駐審查委員與純諮詢型 oregano-data-miner，
+# 超過 10 時依上述升級路徑改為讀 agent definition tools 欄位自動分類）。
 TICKET_EXEMPT_AGENT_TYPES = [
     "Explore",                    # codebase 探索：蒐集資訊以建立 Ticket（既有）
     "claude-code-guide",          # Claude Code / SDK / API 文件查詢（唯讀）
@@ -129,6 +137,7 @@ TICKET_EXEMPT_AGENT_TYPES = [
     "feature-dev:code-explorer",  # 既有功能深度分析（唯讀）
     "basil-writing-critic",       # parallel-evaluation 常駐審查委員，tools 純唯讀
     "linux",                      # parallel-evaluation 常駐審查委員，tools 純唯讀
+    "oregano-data-miner",         # 純諮詢型資料提取策略專家，tools 僅 Grep/Read
 ]
 
 # Exit Code
@@ -188,6 +197,23 @@ def validate_ticket(ticket_id: str, logger) -> Tuple[bool, Optional[str]]:
         tuple - (is_valid, error_message)
     """
     return validate_ticket_unified(ticket_id, project_root=None, logger=logger)
+
+
+def validate_ticket_for_target(ticket_id: str, prompt: str, logger) -> Tuple[bool, Optional[str]]:
+    """目標全在子 repo worktree 時先查子 repo 票庫，查無此票再查根 repo；其餘輸入同 validate_ticket。"""
+    try:
+        nested = resolve_nested_target(prompt, str(get_project_root().resolve()), logger)
+        if nested is not None:
+            if find_ticket_file(ticket_id, project_root=nested.main_root, logger=logger):
+                return validate_ticket_unified(ticket_id, project_root=nested.main_root, logger=logger)
+            is_valid, error_msg = validate_ticket(ticket_id, logger)
+            if not is_valid:
+                error_msg = f"{error_msg}（已查子 repo 票庫 {nested.main_root} 與根 repo 票庫 {get_shared_state_root()}）"
+            return is_valid, error_msg
+    except Exception as exc:  # 判定或子 repo 查詢失敗退回只查根 repo；寫 stderr 使失敗可見
+        logger.error("子 repo 派發判定失敗，只查根 repo 票庫: %s", exc)
+        sys.stderr.write(f"[agent-ticket-validation-hook] 子 repo 派發判定失敗，只查根 repo 票庫: {exc}\n")
+    return validate_ticket(ticket_id, logger)
 
 # ============================================================================
 # 派發驗證
@@ -364,7 +390,7 @@ def validate_task_dispatch(
         return False, msg, None
 
     # 步驟 3: 驗證 Ticket（存在性 + 決策樹欄位）
-    is_valid, error_msg = validate_ticket(ticket_id, logger)
+    is_valid, error_msg = validate_ticket_for_target(ticket_id, prompt, logger)
     if not is_valid:
         return is_valid, error_msg, ticket_id
 
@@ -380,7 +406,7 @@ def validate_task_dispatch(
 # 輸出生成
 # ============================================================================
 
-def generate_hook_output(
+def build_validation_output(
     is_valid: bool,
     error_message: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -396,19 +422,13 @@ def generate_hook_output(
 
     驗證失敗時，輸出 deny 決策和錯誤原因。
     """
-    output = {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse"
-        }
-    }
-
     # 驗證通過時不帶 permissionDecision：allow 會略過平台的權限提示，等於代用戶
     # 核可；本 hook 只負責擋無效派發，通過時交回平台權限流程。
-    if not is_valid:
-        output["hookSpecificOutput"]["permissionDecision"] = "deny"
-        output["hookSpecificOutput"]["permissionDecisionReason"] = (
-            error_message or "派發任務驗證失敗"
-        )
+    if is_valid:
+        output = {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+    else:
+        # 共用建構函式在理由後附擋下提醒
+        output = create_pretooluse_output("deny", error_message or "派發任務驗證失敗")
 
     # 記錄檢查結果（包在 hookSpecificOutput 內，避免頂層出現未知欄位觸發 JSON validation failed，IMP-055）
     output["hookSpecificOutput"]["checkResult"] = {
@@ -473,7 +493,7 @@ def main() -> int:
         logger.info(f"Task 派發驗證: is_valid={is_valid}, ticket_id={ticket_id}")
 
         # 步驟 5: 生成 Hook 輸出
-        hook_output = generate_hook_output(is_valid, error_message if not is_valid else None)
+        hook_output = build_validation_output(is_valid, error_message if not is_valid else None)
         try:
             print(json.dumps(hook_output, ensure_ascii=False, indent=2))
         except Exception as exc:

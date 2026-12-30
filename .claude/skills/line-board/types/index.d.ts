@@ -1,4 +1,4 @@
-// line-board 的型別契約：$.state 內每個值的形狀（snapshot 與群組展開狀態 expanded），以及 hooks/parse.ts 純函式的輸入輸出。
+// line-board 的型別契約：$.state 內每個值的形狀（snapshot、群組展開狀態 expanded、主控狀態提示 masterNotice），以及 hooks/parse.ts 純函式的輸入輸出。
 
 /** 票序中的一段：ticket 為一張票（短票號、完整票號、其後的註記），sep 為 `→` 或 `∥`，text 為無法辨識為票號的文字。 */
 export type QueueToken =
@@ -36,9 +36,12 @@ export type LaneContinuity = { lane: number; session: string | null; state: Cont
 /**
  * 過期項：ended-with-note 票序以收線記號開頭但後面還有文字（看板不視為收線）、
  * orphan 名稱不在存活 session 中但仍有佇列、all-done 佇列的票全部 completed 但還沒收線、
- * no-ticket 票序只有文字沒有任何票號且不是收線記號（不當成收線）。
+ * no-ticket 票序只有文字沒有任何票號且不是收線記號（不當成收線）、
+ * idle-no-progress 該線 session idle 超過門檻、佇列有未完成票且沒有等用戶或等候標記（waiting.ts laneIdleNoProgress）、
+ * open-todo-command 開線待辦缺開線命令、context-todo-missing 待 clear／待 compact 的線停下而沒有指名它的待辦、
+ * compact-todo-done 要用戶 compact 的待辦已有較晚的 compact 紀錄（後三項見 todoStale.ts）。
  */
-export type StaleKind = 'ended-with-note' | 'orphan' | 'all-done' | 'no-ticket'
+export type StaleKind = 'ended-with-note' | 'orphan' | 'all-done' | 'no-ticket' | 'idle-no-progress' | 'open-todo-command' | 'context-todo-missing' | 'compact-todo-done'
 
 export type StaleItem = { lane: number; kind: StaleKind; detail: string }
 
@@ -82,16 +85,55 @@ export type ContextUsageRecord = {
   measuredAt: number
 }
 
+/** 線的結論狀態，依判定順序（verdict.ts，先命中者為準）。 */
+export type LaneVerdictKind =
+  | 'to-open'
+  | 'ended-close'
+  | 'ended'
+  | 'waiting-user'
+  | 'waiting-coordinator'
+  | 'stalled'
+  | 'done-unended'
+  | 'in-progress'
+
+/**
+ * 一條線的結論：reason 為事由（等你的第一項）或事項（等主控）全文，無則 null；extraReasons 為等你的其餘事由件數；
+ * done／total 為最後一行佇列行的已終態張數／票號張數（票號去重）；hasQueueLine 為協調票有沒有該線的現行佇列行。
+ */
+export type LaneVerdict = {
+  lane: number
+  session: string | null
+  goal: string | null
+  kind: LaneVerdictKind
+  reason: string | null
+  extraReasons: number
+  done: number
+  total: number
+  hasQueueLine: boolean
+}
+
+/** 頂端摘要行的件數：要開、要關的 session 數、等你的線數、其他待辦件數。 */
+export type UserActionSummary = { open: number; close: number; waiting: number; other: number; isSessionsReadable: boolean }
+
 /** line_status 工具的判讀結果：各線接續狀態（依線號）、過期項、等用戶（與過期項分列，等用戶不代表過期）。 */
-export type LineStatusReport = { lanes: LaneContinuity[]; stale: StaleItem[]; todos: UserTodo[]; waiting: WaitingItem[] }
+export type LineStatusReport = {
+  lanes: LaneContinuity[]
+  stale: StaleItem[]
+  todos: UserTodo[]
+  waiting: WaitingItem[]
+  /** 各線的結論狀態（含沒有佇列行的待開線），依線號。 */
+  verdicts: LaneVerdict[]
+  /** 頂端摘要行；不顯示時為 null。 */
+  summary: string | null
+}
 
 /**
  * 協調票解析 CLI（multi-session-orchestration 的 scripts/coordination_ticket.py --json）的讀取結果：
- * ok 為協調票的完整票號與解析警告；none 為沒有標記 `coordination: true` 的進行中票；multiple 為多張候選票號；
+ * ok 為協調票的完整票號、解析警告與是否登記在 planned 版本；none 為沒有標記 `coordination: true` 的進行中票；multiple 為多張候選票號；
  * error 為 CLI 無法執行、輸出不可解析或 CLI 自己回報 error（message 為原因）。
  */
 export type ProjectConfigResult =
-  | { kind: 'ok'; coordinationTicket: string; warnings: string[] }
+  | { kind: 'ok'; coordinationTicket: string; warnings: string[]; isInPlannedVersion: boolean }
   | { kind: 'none' }
   | { kind: 'multiple'; candidates: string[] }
   | { kind: 'error'; message: string }
@@ -109,6 +151,13 @@ export type LanesResult =
       lines: LaneLine[]
       /** 仍待用戶處理的待辦（U1，parseUserTodos）。 */
       todos: UserTodo[]
+      /** 全部未清除的目標行（含沒有佇列行的線）；hot reload 前的舊 snapshot 沒有此欄，視同空。 */
+      goals?: { lane: number; goal: string }[]
+      /**
+       * 閒置無進度的門檻（分鐘，waiting.ts parseIdleThresholdMinutes）：與協調票同一輪讀取，看板與 line_status 都取這個值。
+       * hot reload 前的舊 snapshot 沒有此欄（undefined），視同預設值。
+       */
+      idleThresholdMinutes?: number
     }
   | { kind: 'error'; message: string }
 
@@ -116,8 +165,9 @@ export type LanesResult =
  * 佇列中一張票在主 checkout 的狀態與 title（同一次讀檔解析）；票檔讀不到或沒有 status 欄時 status 為 'unknown'，
  * 讀不到或沒有 title 欄時 title 為 null。title 為選填：hot reload 前的舊 snapshot 沒有此欄（undefined），視同讀不到。
  * waiting 為 Solution 段最後一行等用戶標記的事項（S1）；沒有標記、最後一行是解除行、或讀不到時為 null，選填理由同 title。
+ * holding 為 Solution 段最後一行等候標記的事項（`<對象>｜<事項>`）；判讀與 waiting 相同、各自判定，選填理由同 title。
  */
-export type TicketStatus = { id: string; status: string; title?: string | null; waiting?: string | null }
+export type TicketStatus = { id: string; status: string; title?: string | null; waiting?: string | null; holding?: string | null }
 
 /**
  * 一行 `[合併閘門] 開始／結束` 的欄位：time 為 `HH:MM:SS`，branch 為完整分支名（顯示時才縮短），
@@ -259,9 +309,24 @@ export type BoardSnapshot =
 /** 已完成第一次讀取的 snapshot：Pane 各區塊繪製時的輸入。 */
 export type ReadyBoard = Extract<BoardSnapshot, { kind: 'ready' }>
 
+/** 定期全套件暫停中的一個套件；culprit 為定位到的 commit、ticket 為追蹤票號，未定位或未建票為 null。 */
+export type PeriodicBlockedSuite = { suite: string; since: string; culprit: string | null; ticket: string | null }
+
+/** 定期全套件狀態檔的讀取結果：ok 為暫停中的套件（沒有暫停或檔案不存在為空），error 為讀檔或解析失敗原因。 */
+export type PeriodicBlockedResult = { kind: 'ok'; suites: PeriodicBlockedSuite[] } | { kind: 'error'; message: string }
+
+/** 主控狀態提示的一項：key 供去重，text 為顯示文字。 */
+export type NoticeItem = { key: string; text: string }
+
+/**
+ * 主控狀態提示的 $.state 值：items 為最近一輪的全部項目、firstSeenAt 為各鍵首次出現時間（毫秒）、
+ * sentKeys 為已送過的鍵、lastWakeAt 為上次喚醒時間。
+ */
+export type MasterNoticeState = { items: NoticeItem[]; firstSeenAt: Record<string, number>; sentKeys: string[]; lastWakeAt: number | null }
+
 declare module 'claude-code' {
   interface PluginState {
-    'line-board': { snapshot: BoardSnapshot; expanded: GroupOverrides }
+    'line-board': { snapshot: BoardSnapshot; expanded: GroupOverrides; masterNotice: MasterNoticeState; todoSeenAt: Record<string, number> }
   }
   /**
    * 本 plugin 以 $.tool.register 註冊的工具。平台型別根的 MCP 條目只列已連線 server 的工具，

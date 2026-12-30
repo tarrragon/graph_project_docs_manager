@@ -562,3 +562,155 @@ def test_readonly_command_with_runner_word_is_reported():
     from lib.test_command_parse import find_unrecognized_runner_mention
 
     assert find_unrecognized_runner_mention("grep -rn pytest .claude/hooks") == "pytest"
+
+
+# ---- 3.12.0-W1-019：變數展開、控制結構與巢狀字串 ----
+
+@pytest.mark.parametrize("command", [
+    "T=tests/test_x.py; uv run pytest $T -q",
+    "W=/x/wt; uv --directory $W/.claude/hooks run pytest $W/.claude/lib/tests/test_a.py",
+    "cd /x && T=tests/test_x.py && pytest $T",
+    "pytest tests/test_x.py $EXTRA",
+    "pytest $W/tests/test_x.py",
+    'pytest tests/test_x.py "$@"',
+    "for f in tests/test_a.py tests/test_b.py; do pytest $f; done",
+    "for f in a b; do pytest tests/test_$f.py; done",
+    "bash -c 'uv run pytest tests/test_x.py'",
+    "python3 .claude/scripts/run-with-timeout.py 60 -- bash -c 'uv run pytest'",
+    "bash -c 'python3 .claude/scripts/run-with-timeout.py 60 -- uv run pytest'",
+    't() { pytest "$@"; }; t tests/test_a.py',
+])
+def test_named_test_files_and_indirect_light_forms_pass(command):
+    assert find_unwrapped_heavy(command) == []
+
+
+@pytest.mark.parametrize("command", [
+    "uv run pytest",
+    "uv run pytest tests",
+    "flutter build macos",
+    "pytest $F",
+    "pytest $W/tests",
+    "pytest tests/ $EXTRA",
+    "pytest $W/tests tests/test_x.py",
+    "false && T=tests/test_x.py; pytest $T",
+    "false &&\nT=tests/test_x.py; pytest $T",
+    "T=tests; pytest $T",
+    "for f in $FILES; do pytest $f; done",
+    "while read f; do pytest $f; done < l.txt",
+    "for f in tests/test_a.py tests; do pytest $f; done",
+    "if true; then uv run pytest; fi",
+    "bash -c 'uv run pytest'",
+    "eval 'uv run pytest'",
+])
+def test_unknown_or_full_suite_targets_are_heavy(command):
+    assert find_unwrapped_heavy(command)
+
+
+# ---- 3.12.0-W1-019 審查退件：迴圈值範圍、可忽略參數、看不準的語句順序 ----
+
+@pytest.mark.parametrize("command", [
+    "for f in tests/test_a.py; do echo $f; done; f=tests; pytest $f",
+    "for f in tests/test_a.py; do echo $f; done; unset f; pytest $f",
+    "for f in tests/test_a.py; do echo $f; done; read f; pytest $f",
+    "for f in tests/test_a.py; do f=tests; pytest $f; done",
+    "false && for f in tests/test_a.py; do :; done; pytest $f",
+    "(for f in tests/test_a.py; do :; done); pytest $f",
+    "for f in 'tests tests/test_a.py'; do pytest $f; done",
+    "for f in tests/test_a.py; do for f in tests; do :; done; pytest $f; done",
+    "for f in ''; do pytest $f; done",
+    "false && D=tests; for f in $D/test_a.py; do pytest $f; done",
+    # 9 x 8 = 72 組，超過組合上限：$b 維持未展開
+    "for a in 1 2 3 4 5 6 7 8 9; do for b in 1.py 2.py 3.py 4.py 5.py 6.py 7.py 8.py; do pytest tests/test_$a$b; done; done",
+    "pytest tests/test_x.py $(true) tests",
+    "pytest tests/test_x.py $(pwd)/tests",
+    "pytest tests/test_x.py tests/$D",
+    "pytest tests/test_x.py $PWD",
+    "flutter test test/a_test.dart integration_test/$F",
+    "echo `pytest $T`; T=tests/test_a.py",
+    "cat <<\\EOF\nT=tests/test_a.py\nEOF\npytest $T",
+    "cat <<'E-F'\nT=tests/test_a.py\nE-F\npytest $T",
+    "IFS=/; T=tests/test_a.py; pytest $T",
+    "T=tests/test_a.py; unset -m 'T*'; pytest $T",
+    "bash -c \"bash -c 'uv run pytest'\"",
+])
+def test_review_escapes_are_heavy(command):
+    assert find_unwrapped_heavy(command)
+
+
+@pytest.mark.parametrize("command", [
+    "for a in 1 2; do for b in 1 2; do pytest tests/test_$a$b.py; done; done",
+    "if true; then for f in tests/test_a.py tests/test_b.py; do pytest $f; done; fi",
+    "for f in tests/test_a.py; do pytest $f; done; for f in tests/test_b.py; do pytest $f; done",
+    "pytest tests/test_x.py $(ls tests/test_a*.py) -q",
+    'pytest tests/test_x.py "$(ls tests/test_a*.py)"',
+    "pytest tests/test_x.py -- $EXTRA",
+    "pytest tests/test_x.py > out-$(date).txt 2>&1",
+])
+def test_review_named_test_files_pass(command):
+    assert find_unwrapped_heavy(command) == []
+
+
+# ---- 3.12.0-W1-019 最後一輪 ----
+
+@pytest.mark.parametrize("command", [
+    "pytest > /dev/null$(true) tests tests/test_x.py",
+    "pytest $W/tests/test_x.py > $(x) tests",
+    "pytest tests/test_x.py --junitxml=$(a).xml tests",
+    "cat <<E-F\nT=tests/test_a.py\nE-F\npytest $T",
+    "cat <<E.F\nT=tests/test_a.py\nE.F\npytest $T",
+    "for f in tests/test_a.py; do pytest $f; done; for f in tests; do pytest $f; done",
+    "for f in tests; do pytest $f; done; for f in tests/test_a.py; do pytest $f; done",
+    "for f in tests/test_a.py; do source ./env.sh; pytest $f; done",
+])
+def test_final_round_escapes_are_heavy(command):
+    assert find_unwrapped_heavy(command)
+
+
+@pytest.mark.parametrize("command", [
+    "pytest tests/test_x.py --junitxml=/tmp/r-$(date +%s).xml",
+    "pytest tests/test_x.py -k $(echo a)_b",
+    "pytest tests/test_x.py -o cache_dir=$(x)/c",
+    'for f in test_a test_b; do bash -c "pytest tests/$f.py"; done',
+    'for f in tests/test_a.py; do pytest $f; echo "`date`"; done',
+    "T=tests/test_x.py; cat <<< hi; pytest $T",
+    "T=tests/test_x.py; cat << EOF\nhi\nEOF\npytest $T",
+])
+def test_final_round_named_test_files_pass(command):
+    assert find_unwrapped_heavy(command) == []
+
+
+def test_unresolved_directory_variable_is_reported():
+    from lib.test_command_parse import find_unwrapped_heavy_statements
+
+    [item] = find_unwrapped_heavy_statements("pytest tests/$D")
+    assert "$D" in item.variables
+
+
+def test_known_limit_option_like_value_passes():
+    """已知限制：變數值以 `-` 開頭時成為選項而沒有目標，仍放行（後果為多跑測試）。"""
+    assert find_unwrapped_heavy("F=$(echo --ignore=x); pytest ${F}_test.py") == []
+
+
+@pytest.mark.parametrize("command", [
+    "T=tests/test_a.py; bash -c 'pytest $T'",
+    'T=tests/test_a.py; bash -c "pytest $T"',
+    "bash -c 'pytest \"$@\"' _ tests/test_x.py",
+])
+def test_nested_script_with_variable_target_is_not_denied(command):
+    """外層可能已展開或匯出變數，看不出實際目標：維持只提醒。"""
+    assert find_unwrapped_heavy(command) == []
+
+
+def test_heavy_statement_reports_unresolved_variables_and_kind():
+    from lib.test_command_parse import find_unwrapped_heavy_statements
+
+    [unknown] = find_unwrapped_heavy_statements("pytest $F")
+    assert (unknown.variables, unknown.is_test) == (("$F",), True)
+    [full] = find_unwrapped_heavy_statements("uv run pytest")
+    assert (full.variables, full.is_test) == ((), True)
+    [build] = find_unwrapped_heavy_statements("flutter build macos")
+    assert build.is_test is False
+
+
+def test_nested_script_hit_reports_outer_statement():
+    assert find_unwrapped_heavy("bash -c 'uv run pytest'") == [("bash", "-c", "uv run pytest")]

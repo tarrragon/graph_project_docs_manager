@@ -38,11 +38,14 @@ from testpaths_coverage_warning import (  # noqa: F401
     pytest_collection_modifyitems,
     pytest_terminal_summary,
 )
+from ticket_system.lib import ticket_id_allocator
 from ticket_system.lib.paths import (
     reset_project_root_cache,
     reset_ticket_state_root_cache,
 )
 
+# 匯入時取原函式：`_fixed_ticket_tag` 會在每個測試替換它
+REAL_LOAD_TICKET_TAG = ticket_id_allocator.load_ticket_tag
 
 _SESSION_PATCH = {"mp": None}
 
@@ -137,6 +140,18 @@ def _isolate_project_root(tmp_path_factory, monkeypatch):
     (root / "CLAUDE.md").write_text("# CLAUDE.md\n", encoding="utf-8")
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(root))
     monkeypatch.setenv("TICKET_SYSTEM_TEST_ISOLATION", "1")
+
+
+TEST_TICKET_TAG = "T9T"
+
+
+@pytest.fixture(autouse=True)
+def _fixed_ticket_tag(monkeypatch):
+    """測試一律使用固定標籤：多數測試的專案根不是 git repo，取標籤會回錯誤。
+
+    要驗證真實取標籤行為的測試，以 monkeypatch 還原 `REAL_LOAD_TICKET_TAG`。
+    """
+    monkeypatch.setattr(ticket_id_allocator,"load_ticket_tag", lambda component: TEST_TICKET_TAG)
 
 
 @pytest.fixture(autouse=True)
@@ -263,4 +278,15 @@ def _isolate_commit_retry_log(tmp_path_factory, monkeypatch):
 
     monkeypatch.setattr(
         git_utils, "_RETRY_LOG_DIR", str(tmp_path_factory.mktemp("retry-log"))
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_pending_commit_dir(tmp_path_factory, monkeypatch):
+    """接手標記導向 tmp：否則測試裡的提交失敗會寫進真實 git common dir，
+    之後被真實 session 的 Stop hook 拿去提交。"""
+    from ticket_system.lib import pending_commit
+
+    monkeypatch.setattr(
+        pending_commit, "_PENDING_DIR", str(tmp_path_factory.mktemp("ticket-pending"))
     )

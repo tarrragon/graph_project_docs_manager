@@ -2,7 +2,7 @@
 name: framework-issue
 description: "Manages framework issues on tarrragon/claude: dedup, create, comment-as-section init/update/observe/check, fix-matrix close, folding tickets into issues. Use for: framework issue, 框架 issue, canonical issue, ticket 收束, 跨 consumer 修復追蹤, curator 派發."
 metadata:
-  version: 2.12.2
+  version: 2.15.0
 ---
 
 # Framework Issue
@@ -28,6 +28,7 @@ metadata:
 |-----------|------|
 | 記錄一個新框架問題 | `dedup` 查重 → 逐一判定命中的關係（重複／切分／引用）→ 依關係處置 |
 | 對既有 issue 補實測、反證、疑慮 | `observe`，任何 session 隨時可加，不需 owner |
+| 請 consumer 驗證修正 | 寫法、涵蓋範圍與授權見 `references/comment-as-section-protocol.md`〈向 consumer 發驗證請求〉 |
 | 更新自己擁有的區段 | `update <comment-id>`，以 comment id 精準編輯 |
 | 把一群本地 ticket 的分析收進 issue | 收束流程五步（見下節） |
 | 一個壞 change 多個 consumer 各自修 | fix-matrix 命令（`fix-status` / `fix-version` / `close`） |
@@ -37,7 +38,7 @@ metadata:
 
 ## 命令總表
 
-全部命令住在 `scripts/`，以 `python3 .claude/skills/framework-issue/scripts/<檔名> ...` 執行。`<issue-ref>` 支援 `owner/repo#N`（限框架 repo）、`#N`、純數字。
+全部命令住在 `scripts/`，以 `uv run --no-project .claude/skills/framework-issue/scripts/<檔名> ...` 執行。`<issue-ref>` 支援 `owner/repo#N`（限框架 repo）、`#N`、純數字。
 
 | 命令 | 檔名 | 用途 |
 |------|------|------|
@@ -49,11 +50,11 @@ metadata:
 | `observe` | `section_comment.py` | 附加觀測 comment；內容檔為空或只有空白時拒絕（exit 3，不送出） |
 | `show` | `section_comment.py` | 以 body 索引為入口，區分區段與觀測流 |
 | `check` | `section_comment.py` | 三項警訊：當前結論落後最新觀測（主）、comment 數、索引一致性 |
-| `todo` | `section_comment.py` | 唯讀，跨 open issue 聚合「待辦與來源*」表格列；預設本 consumer 擁有的 open issue，`--all`／`--issue N` 改範圍，`--status`／`--stage`／`--priority`／`--consumer`／`--json` 可用 |
+| `todo` | `section_comment.py` | 唯讀，跨 open issue 聚合「待辦與來源*」表格列；預設本 consumer 擁有的 open issue，`--all`／`--issue N` 改範圍，`--status`／`--stage`／`--priority`／`--consumer`／`--json` 可用。`--rebuild-pending`（與 `--all`／`--issue` 互斥）不屬唯讀：讀擁有登記檔內各 issue 的待辦區段，重建本機待處理登記檔（損毀檔保留為 `.corrupt`，不寫 GitHub）；缺擁有登記檔時先執行 `rebuild-owned` |
 | `rebuild-owned` | `rebuild_owned.py` | 明示重建本專案的擁有登記檔：以 owner 前綴（預設專案目錄名）搜尋 GitHub、驗證區段 owner、整份覆寫登記檔，查無時寫入空清單。送出前列出將送出的資料，`--dry-run` 只列不送。登記檔位於主 repo 的 `.claude/state/framework-issue-owned.json`（在 worktree 內執行也寫到主 repo）。SessionStart 檢查只讀登記檔、只查其中的 issue 編號，不送專案名，缺檔時不發 gh 命令；新 clone 或既有擁有區段要靠本命令補登，這是唯一會把專案目錄名送到 GitHub 的命令 |
 | `create` | `create_issue.py` | 建 issue，body 自動附環境資訊（OS、Claude Code、Python、框架版本） |
 | `list` | `list_issues.py` | 列 issue，`--search` 作粗篩 |
-| `feedback` | `feedback.py` | 唯讀，主控方發版後回饋檢查用。以上一版 tag 時間為界線（預設取 todolist 版號最高的 completed 版本，`--since-version` 覆寫；先查本地 tag，再查遠端 tag，都查不到時 exit 2，要求 `--since`），列出界線之後的新開與新觀測，未標記留言另列且不計入回饋數；欄位含 issue 號、標題、類別、建立時間、最後合格留言、框架版本、標籤，可加 `--json` |
+| `feedback` | `feedback.py` | 主控方發版後回饋檢查用，不寫 GitHub。以上一版 tag 時間為界線（預設取 todolist 版號最高的 completed 版本，`--since-version` 覆寫；先查本地 tag，再查遠端 tag，都查不到時 exit 2，要求 `--since`）；上一次回饋檢查的時間早於該 tag 時，界線改取上一次檢查的時間。列出界線之後的新開與新觀測，未標記留言另列且不計入回饋數；欄位含 issue 號、標題、類別、建立時間、最後合格留言、框架版本、標籤，可加 `--json`（另含各則觀測的署名 `observers`）。每次成功執行把執行時間寫入狀態檔（預設 `docs/framework-feedback-check.json`，`--state` 覆寫，`--no-record` 不寫），狀態檔進版控 |
 | `link` | `link_issue.py` | 把 issue ref stamp 進本地 error-pattern 的分類資訊表 |
 | `fix-status` | `fix_status.py` | 查或標記本 consumer 的修復狀態（body 內 fix-matrix 表） |
 | `fix-version` | `fix_version.py` | 追加修復版本號（body 內 fix-versions 表），close 前置 |
@@ -83,10 +84,11 @@ exit code：`0` 成功、`3` 降級（gh 未安裝／未登入／Issues 停用�
 
 | 何時讀 | 檔案 | 涵蓋章節 |
 |--------|------|---------|
-| 要 init／add／update／transfer-owner／observe／show／check，或判定查重關係、解讀 check 警訊、查 owner 格式 | `references/comment-as-section-protocol.md` | 〈操作一覽〉〈CLI 語法〉〈區段與觀測標記格式〉〈init 前查重：三種關係處置〉〈check 的三項警訊〉〈增長語意與 close 語意〉〈已知限制〉 |
+| 要 init／add／update／transfer-owner／observe／show／check，或判定查重關係、解讀 check 警訊、查 owner 格式，或請 consumer 驗證修正 | `references/comment-as-section-protocol.md` | 〈操作一覽〉〈CLI 語法〉〈區段與觀測標記格式〉〈init 前查重：三種關係處置〉〈check 的三項警訊〉〈增長語意與 close 語意〉〈向 consumer 發驗證請求〉〈已知限制〉 |
 | 要用 create／list／link／fix-status／fix-version／close | `references/fix-matrix-commands.md` | 〈create 與 list〉〈link〉〈fix-status〉〈fix-version〉〈close〉〈Graceful Degradation〉 |
 | ticket 執行中辨識到框架問題，判定本專案是主控方還是 consumer；決定接不接與怎麼關；主控方判斷框架問題排入哪一版、拖慢標記怎麼在規劃期讀取；或發現當下要判斷能否直接寫定修法；或收束時要判斷某個修法能否寫進「當前結論」區段 | `references/escalation-flow.md` | 〈角色：主控方與 consumer〉〈介入判斷：框架問題 vs 專案問題〉〈兩條路徑〉〈修復時點：版本分診〉〈修法時點分離：發現票何時能寫定修法〉〈Issue 關閉協定〉〈回報前查重 SOP〉 |
 | 要把一群 ticket 收束成 issue，或派 curator 做這件事 | `references/ticket-intake.md` | 〈前提與分工〉〈步驟一：分群〉〈步驟二：查重與落點〉〈步驟三：時序改狀態〉〈步驟四：區段範本〉〈步驟五：ticket 處置〉〈步驟六：驗證與交接〉〈派發 curator〉 |
+| consumer 要把本地新增的 error-pattern 送進框架 canonical（產生或填寫收錄請求）；或主控方收錄 consumer 內容、處理編號衝突 | `references/content-intake-request.md` | 〈用途與前提〉〈請求本文格式〉〈各區塊填寫規則〉〈收錄方處置〉〈編號衝突〉 |
 | 想看一張 issue 從 dedup 到 check 的完整走查 | `references/worked-example.md` | 〈情境〉〈查重輸出與關係判定〉〈sections.json〉〈init 與索引〉〈ticket close〉〈check 與 owner 更新〉 |
 
 ## Testing

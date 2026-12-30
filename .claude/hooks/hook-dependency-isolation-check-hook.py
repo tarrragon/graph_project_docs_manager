@@ -1,5 +1,12 @@
-#!/usr/bin/env python3
-"""hook-dependency-isolation-check — SessionStart + PostToolUse Hook
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""hook-dependency-isolation-check — PostToolUse Hook（啟動時不執行，框架現況由測試檢查）
+
+手動盤點全部 hook：
+echo '{"hook_event_name":"SessionStart"}' | uv run --quiet .claude/hooks/hook-dependency-isolation-check-hook.py
 
 背景：`.claude/hooks/*.py` 與 `.claude/skills/<skill>/hooks/*.py` 可用兩種
 方式宣告依賴隔離：(a) shebang 為 `uv run --script` 搭配 PEP 723 inline
@@ -49,9 +56,9 @@ hook 誤報。
   的歸屬模組、`import lib` 併入 `__init__.py` 頂層即時匯入的子模組足跡）
   各自解析出實際觸及的子模組，再併入該 hook 的外部依賴比對基準
 
-Hook Type: SessionStart（全量盤點，warning-only）+ PostToolUse（Edit /
-Write / MultiEdit，目標為 `.claude/settings.json` 或 `.claude/hooks/**/*.py`
-或 `.claude/skills/*/hooks/*.py` 時即時觸發同一檢查，防止未來新增違規）
+Hook Type: PostToolUse（Edit / Write / MultiEdit，目標為 `.claude/settings.json`
+或 `.claude/hooks/**/*.py` 或 `.claude/skills/*/hooks/*.py` 時即時觸發檢查，防止
+未來新增違規）。SessionStart 分支不註冊，僅供手動全量盤點。
 
 輸出管道：警告以 hookSpecificOutput.additionalContext 輸出（SessionStart 與
 PostToolUse 各用對應事件名），exit 0 stderr 對模型不可見故不用。
@@ -117,7 +124,11 @@ _PACKAGE_TO_IMPORT_NAME = {
 
 # 本地模組索引排除目錄（非原始碼、體積大、會拖慢掃描且不含真實依賴訊號）
 _LOCAL_INDEX_EXCLUDE_DIR_NAMES = frozenset(
-    {".venv", "__pycache__", "node_modules", "build", ".git", ".dart_tool"}
+    {
+        ".venv", "__pycache__", "node_modules", "build", ".git", ".dart_tool",
+        # 本機狀態與備份：不是載入中的模組，且佔走訪目錄的大半
+        "migration-backups", "worktrees", "hook-logs",
+    }
 )
 
 # Python 3.9 無 sys.stdlib_module_names 時的退化清單（涵蓋本專案 hook

@@ -274,6 +274,57 @@ class TestWhatField:
                 assert saved_ticket["what"] == "實作測試模組"
 
 
+class TestSetWhatSyncsTaskSummary:
+    """set-what 同步內文 Task Summary"""
+
+    TICKET_ID = "0.31.0-W4-001"
+
+    def _run(self, body):
+        args = Mock()
+        args.ticket_id = self.TICKET_ID
+        args.value = "新描述 `set-what`"
+        args.version = "0.31.0"
+        ticket = {"id": self.TICKET_ID, "status": "pending", "what": "舊描述", "_body": body}
+
+        with patch('ticket_system.lib.ticket_ops.load_ticket', return_value=ticket):
+            with patch('ticket_system.lib.ticket_loader.save_ticket') as mock_save:
+                result = execute_set_what(args, "0.31.0")
+
+        return result, mock_save.call_args[0][0]["_body"]
+
+    def test_set_what_syncs_unchanged_task_summary(self, capsys):
+        body = "# Execution Log\n\n## Task Summary\n\n舊描述\n\n---\n\n## Solution\n\n舊描述\n"
+
+        result, saved_body = self._run(body)
+
+        assert result == 0
+        assert saved_body == body.replace("舊描述", "新描述 `set-what`", 1)
+        assert "內文 Task Summary 已同步" in capsys.readouterr().out
+
+    def test_set_what_keeps_manually_edited_task_summary(self, capsys):
+        body = "## Task Summary\n\n人工改寫的說明\n\n---\n"
+
+        result, saved_body = self._run(body)
+
+        out = capsys.readouterr().out
+        assert result == 0
+        assert saved_body == body
+        assert "[WARNING]" in out
+        assert (
+            f'ticket track append-log {self.TICKET_ID} --section "Task Summary" --replace --force'
+            in out
+        )
+
+    def test_set_what_without_task_summary_prints_no_sync_message(self, capsys):
+        body = "## Solution\n\n舊描述\n"
+
+        result, saved_body = self._run(body)
+
+        assert result == 0
+        assert saved_body == body
+        assert "Task Summary" not in capsys.readouterr().out
+
+
 class TestWhenField:
     """When 欄位 (5W1H) 測試"""
 

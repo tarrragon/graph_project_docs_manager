@@ -68,3 +68,19 @@ def test_detection_error_does_not_block(monkeypatch, capsys):
 
 def test_non_dict_where():
     assert find_self_modification_paths({"where": None}) == []
+
+
+@pytest.mark.parametrize("path", [
+    ".claude/hooks/tests/test_foo_guard_hook.py",
+    ".claude/skills/ticket/hooks/tests/test_acceptance_gate_hook.py",
+])
+def test_tests_directory_no_hint(monkeypatch, capsys, path):
+    rc, out = _run(monkeypatch, capsys, [path])
+    assert MARK not in out
+    assert rc == 0
+
+
+def test_hint_states_stop_when_blocked_without_asking(monkeypatch, capsys):
+    _, out = _run(monkeypatch, capsys, [".claude/settings.json"])
+    assert "被擋時停手回報，不必在開工前詢問用戶" in out
+    assert "AskUserQuestion" not in out

@@ -4,7 +4,11 @@
 # dependencies = ["pyyaml"]
 # ///
 """
-專案自有 hook 清冊同步（SessionStart）
+專案自有 hook 清冊同步與共用設定併入（SessionStart）
+
+先把 `.claude/project-integration/project-settings.json` 併入
+`.claude/settings.local.json`（規則見 `.claude/lib/project_settings.py`），再重建
+hooks。共用設定只在本 hook 併入，拉取與安裝不併入。
 
 依 `.claude/project-integration/hook-registry.yaml` 重建
 `.claude/settings.local.json` 的 `hooks` 區段。格式見
@@ -15,8 +19,8 @@
   2. 框架重複：同一腳本已由 settings.json 或 hook-dispatch-registry 註冊
 
 輸出：有移除、示警或錯誤時，stderr 與 additionalContext（pm_only）都列出。
-失敗語意：清冊格式錯誤或寫檔失敗時不寫入 settings.local.json，回報錯誤；
-SessionStart 不阻擋。
+失敗語意：來源檔或清冊格式錯誤、寫檔失敗時，該部分不寫入 settings.local.json 並
+回報錯誤，另一部分照常執行；SessionStart 不阻擋。
 """
 
 import sys
@@ -49,13 +53,16 @@ from lib.project_hook_registry import (  # noqa: E402,F401
     save_generated,
     sync,
 )
+from lib.project_settings import sync_project_settings  # noqa: E402
 
 
 
 def main() -> int:
     logger = setup_hook_logging(HOOK_NAME)
     input_data = read_json_from_stdin(logger)
-    report = sync(get_code_root(), logger)  # CR：清冊、settings.json 讀取與 settings.local.json 寫入
+    root = get_code_root()  # CR：來源檔、清冊、settings.json 讀取與 settings.local.json 寫入
+    reports = (sync_project_settings(root, logger), sync(root, logger))
+    report = "\n".join(part for part in reports if part)
     if report:
         logger.warning(report)
         sys.stderr.write(report + "\n")

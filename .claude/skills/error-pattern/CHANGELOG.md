@@ -1,6 +1,38 @@
 # error-pattern 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.14.4（2026-12-29）— 本版變更：
+
+- **拉取摘要不再把只差換行的 error-pattern 列為同號不同內容**（tarrragon/claude#171）：`core.autocrlf=true` 的工作區是 CRLF，暫存 clone 是 LF，比對時把全部換行為 CRLF 的本地檔轉為 LF 再比一次。清除 `.claude/.github/` 殘留時同樣把只差 CRLF 視為相同。
+
+**Version**: 1.14.3（2026-12-28）— 本版變更：
+
+- **撤除十支框架自檢的 SessionStart 註冊**（檔案保留）：九支的檢查改由框架測試執行，`hook-health-monitor` 由 `hook-liveness-summary` 與 `ticket track hook-health` 取代。下游不再於啟動時看到這些檢查（schema 漂移、sync 排除清單、error-patterns 索引、skill 禁用詞與體量與殘留、agent 定義、檔案行數與 auto-load 預算），需要時手動執行對應的 hook 檔。`skill-banned-term-scan` 的「代碼」改為只在程式碼義命中，國家代碼、控制代碼等識別代碼不再被報。下游 sync-pull 後不會補登這十支（列於 `hook-exclude-list.json`）。接手的現況測試只在框架上游執行，下游自動略過；其中檔案行數清單、SKILL 體量清單、auto-load 上限、skill 禁用詞清單、error-pattern 索引五項，上游也只在發版前執行：在 `.claude/hooks` 下 `FRAMEWORK_RELEASE_CHECK=1 uv run pytest tests/test_session_start_framework_self_checks.py`。
+
+**Version**: 1.14.2（2026-12-26）— 本版變更：
+
+- **error-pattern 配號在 git 失敗時輸出警告**：非 git 環境、git 逾時（10 秒）或執行失敗時，stderr 與日誌各記一則「鎖不跨 worktree」警告；取 common dir 不再依賴 git 2.31 的 `--path-format`，舊版 git 也能共用鎖。git 正常時配號結果不變。
+- **同一 ID 的多個檔逐檔比對**：上游狀態比對原本同一 pattern ID 只看第一個檔，其餘本地檔不會出現在摘要；現在逐檔分類，摘要會列出原本漏掉的檔。子目錄讀不到時 stderr 印一行，不再無聲略過。
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+
+**Version**: 1.14.1（2026-12-23）— `/error-pattern add` 步驟 6b 的角色判定改為執行 `python3 .claude/lib/framework_role.py`，不再人工判讀 `CLAUDE.md` 的散文宣告；`unknown` 仍寫 NeedsContext 上報。需要同版框架 lib（`framework_role`）。
+
+**Version**: 1.14.0（2026-12-23）— `/error-pattern add` 新增步驟 6c〈讀者問句〉：記錄經驗時另問「讀者照文章重做，學得到嗎」，答是則以 teaching-sync 的 `submit --dry-run` 起草、取得用戶同意後送件；問句獨立於可攜性判定，不改變 pattern 去向；teaching-sync 未安裝時略過。細節在 `references/add-details.md`〈讀者問句〉。為留在 5000 tokens 內，步驟 7 的〈佔位檔的 severity 兩面〉〈非 POSIX 降級〉兩段逐字外移到同檔，正文留指向句。
+
+**Version**: 1.13.3（2026-12-22）— `lib/upstream_status.py` 的 `classify` 在上游樹不是目錄時拋 `FileNotFoundError`（原本回空索引，本地 pattern 全數誤列待回報）；`references/upstream-status.md` 補該行為。
+
+**Version**: 1.13.2（2026-12-09）— 索引讀取端改指 `INDEX.md`（README 分檔後索引表已搬至 INDEX.md）：`lib/intake_draft.py` 讀 INDEX.md 的索引列；`SKILL.md` 步驟 8 與 `references/add-details.md`〈多線並行〉等敘述改以 INDEX.md 描述索引與 `merge=union`。行為無其他變更。
+
+**Version**: 1.13.1（2026-12-04）— token 收斂：`SKILL.md` 6766 -> 4976 tokens（去表格對齊空白 6766 -> 6747；內容外移 6747 -> 4976）。逐字搬到三份新 reference，正文留路由：`references/severity-inventory.md`（severity 存量現況、三類補值方向、機械鏡射口徑）、`references/add-details.md`（步驟 7〈多線並行〉、步驟 8〈既有列的刷新路徑〉的 `--refresh` 改動範圍、〈步驟 8 的 Python API〉、〈輸出與步驟 8 的相容性〉）、`references/upstream-status.md`（sync-pull 結束摘要的四類判準）。行為無變更。
+
+**Version**: 1.13.0 — 新增 `lib/upstream_status.py`：比對本地與 sync-pull 已 clone 的上游 error-patterns 樹，分已收錄／同號不同內容／已回報／待回報四類；`sync-claude-pull.py` 結束摘要印出待回報（逐則附 `intake_draft.py` 指令）、同號不同內容（逐則）、已回報（總數與 issue 號），已收錄不列。新增〈上游狀態比對〉一節。
+
+**Version**: 1.12.0 — `add` 新增步驟 6b 可攜性判定（步驟 7 配號前；不可攜者導向 `docs/`，不配號、不寫 `.claude/`）與步驟 10 收錄請求草稿（可攜且非主控方）；新增 `lib/intake_draft.py`，依收錄請求格式組草稿印到 stdout，缺項 exit 1。開 issue 後於 frontmatter 加 `upstream_issue`。既有步驟編號不變。
+
+**Version**: 1.11.1 — `add` 步驟 7 接續動作與〈輸出〉移除「填妥後可改名加 slug」：佔位檔尚未被 git 追蹤，不能用 `git mv`，Bash 的 `mv` 會被 `bash-write-boundary-guard` 擋下，照做的執行者都撞到守衛。改為佔位檔名（無 slug）即最終檔名。
+
+**Version**: 1.11.0 — frontmatter 新增 `carrier` 欄位（`rule`／`skill:<名稱>`／`lang-pack:<skill>/<語言>`／`agent:<名稱>`／`none`），`add` 新增步驟 5b 附三問；新增 `lib/carrier_audit.py` 列出 carrier 已填但目標載體不含該 pattern ID 的條目（有缺口 exit 1）。存量 pattern 不回填。
 
 **Version**: 1.10.0 — 新增〈frontmatter `related` 的 kind 標記〉：條目可寫成 `- id: <ID>` 加 `kind: sibling|citation`，舊格式純 ID 視為 `unknown`。附判別準則表與一個判斷問題：對方的讀者沒看到本則時，會不會漏掉同一問題的另一半。index 一致性 hook 依 kind 判定雙向性：`sibling` 未回指即報、不看日期；`citation` 不報；`unknown` 沿用 7 天窗口。新增或修改條目時一律寫 `kind`，舊條目不強制改寫。
 

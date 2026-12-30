@@ -67,7 +67,8 @@ def test_main_dispatches_cleanup_to_cleanup_command(monkeypatch):
     )
     monkeypatch.setattr(sys, "argv", ["worktree_manager.py", "cleanup", "0.1.1-W9-001", "--force"])
     assert worktree_manager.main() == 0
-    assert seen == {"ticket_id": "0.1.1-W9-001", "force": True, "branch": None, "unlock": False}
+    assert seen == {"ticket_id": "0.1.1-W9-001", "force": True, "branch": None, "unlock": False,
+                    "discard_ignored": False}
 
 
 def test_package_mode_import_resolves_without_cycle():

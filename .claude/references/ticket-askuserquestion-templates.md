@@ -3,6 +3,8 @@
 本文件提供 PM 在 Ticket 生命週期中使用 AskUserQuestion 工具的標準模板。
 場景編號與 askuserquestion-rules.md 場景 #1-#17 完全對應。
 
+> 選項與 question 範例只在 `.claude/pm-rules/askuserquestion-rules.md`〈前置關卡〉判定交用戶時使用；各場景由誰判定，以該檔〈場景列表〉為準。
+
 > 規範來源：.claude/pm-rules/askuserquestion-rules.md（Source of Truth）
 > 決策樹定義：.claude/pm-rules/decision-tree.md
 > 場景詳細說明：.claude/references/askuserquestion-scene-details.md
@@ -18,7 +20,7 @@
 ```json
 {
   "questions": [{
-    "question": "Ticket {ticket_id} 準備完成。選擇驗收方式？",
+    "question": "Ticket {ticket_id} 準備完成。選擇驗收方式？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "驗收方式",
     "options": [
       {
@@ -55,16 +57,12 @@
 ```json
 {
   "questions": [{
-    "question": "{ticket_id} 已完成。選擇下一步行動？",
+    "question": "{ticket_id} 已完成。下一張是 {next_id}（{選定依據}）。選擇下一步行動？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "下一步",
     "options": [
       {
-        "label": "開始 {next_id_1}",
-        "description": "{next_title_1}（阻塞已解除）"
-      },
-      {
-        "label": "開始 {next_id_2}",
-        "description": "{next_title_2}（同 Wave pending）"
+        "label": "開始 {next_id}（Recommended）",
+        "description": "{next_title}"
       },
       {
         "label": "結束當前 Wave",
@@ -77,9 +75,8 @@
 ```
 
 **選項生成規則**：
-- 從待處理任務清單中取前 2-3 個（阻塞已解除優先）
+- 下一張票只列一張，由 PM 依 `.claude/pm-rules/work-selection-priority.md` 選定；不列多張讓用戶挑
 - 加上「結束當前 Wave」或「Handoff 到父任務」作為結束選項
-- 若只有 1 個建議，仍使用 AskUserQuestion（提供確認機會）
 
 ---
 
@@ -96,7 +93,7 @@
 ```json
 {
   "questions": [{
-    "question": "W{n} 全部完成。有 {count} 個檔案未提交，版本尚有待處理 Wave。如何收尾？",
+    "question": "W{n} 全部完成。有 {count} 個檔案未提交，版本尚有待處理 Wave。如何收尾？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "收尾",
     "options": [
       {
@@ -128,7 +125,7 @@
 ```json
 {
   "questions": [{
-    "question": "有多個技術方案可選。請選擇要採用的方向？",
+    "question": "有多個技術方案可選。請選擇要採用的方向？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "方案選擇",
     "options": [
       {
@@ -158,38 +155,9 @@
 
 ## 場景 #5：優先級確認
 
-**觸發條件**：多任務排序，需要用戶決定優先處理順序
+**不提問**：票的先後由 PM 依 `.claude/pm-rules/work-selection-priority.md` 決定，在回覆中寫明選了哪張與依據。用戶主動指定先後時照用戶的指示。
 
-**AskUserQuestion 配置**：
-
-```json
-{
-  "questions": [{
-    "question": "有多個待處理任務。優先處理哪個？",
-    "header": "優先級",
-    "options": [
-      {
-        "label": "{task_id_1} (Recommended)",
-        "description": "{task_title_1}（阻塞已解除 / 優先級 P0）"
-      },
-      {
-        "label": "{task_id_2}",
-        "description": "{task_title_2}（優先級 P1）"
-      },
-      {
-        "label": "{task_id_3}",
-        "description": "{task_title_3}（優先級 P2）"
-      }
-    ],
-    "multiSelect": false
-  }]
-}
-```
-
-**選項生成規則**：
-- 阻塞已解除的任務優先推薦
-- 按優先級（P0 > P1 > P2）排序
-- 最多展示 3-4 個選項
+要交用戶的情形（例如改規格、推翻既有用戶裁定）見該檔〈決策權〉，提問內容是那個決定本身，不是票的排序。
 
 ---
 
@@ -202,7 +170,7 @@
 ```json
 {
   "questions": [{
-    "question": "任務認知負擔指數為 {score}（> 10）。如何處理？",
+    "question": "任務認知負擔指數為 {score}（> 10）。如何處理？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "拆分",
     "options": [
       {
@@ -234,7 +202,7 @@
 ```json
 {
   "questions": [{
-    "question": "有 {count} 個任務待派發。選擇派發方式？",
+    "question": "有 {count} 個任務待派發。選擇派發方式？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "派發方式",
     "options": [
       {
@@ -271,7 +239,7 @@
 ```json
 {
   "questions": [{
-    "question": "{context_description}。確認執行方向？",
+    "question": "{context_description}。確認執行方向？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "執行方向",
     "options": [
       {
@@ -296,37 +264,7 @@
 
 **觸發條件**：Ticket 完成後有多個兄弟/子任務可選
 
-**AskUserQuestion 配置**：
-
-```json
-{
-  "questions": [{
-    "question": "Ticket {current_id} 已完成。接下來要處理哪個任務？",
-    "header": "Handoff",
-    "options": [
-      {
-        "label": "{sibling_id_1} (Recommended)",
-        "description": "{sibling_title_1}（阻塞已解除）"
-      },
-      {
-        "label": "{sibling_id_2}",
-        "description": "{sibling_title_2}（同 Wave pending）"
-      },
-      {
-        "label": "返回父任務",
-        "description": "Handoff 到 {parent_id} - {parent_title}"
-      }
-    ],
-    "multiSelect": false
-  }]
-}
-```
-
-**選項生成規則**：
-- 優先放「阻塞已解除」的 Ticket（加 Recommended）
-- 其次放同 Wave 的 pending Ticket
-- 最後放「返回父任務」選項
-- 最多 3 個選項（超過時選前 2 個 + 父任務）
+**不提問**：PM 依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉選定下一張（兄弟票、子任務與父任務一起排），再以場景 #11b 詢問 session 怎麼接續。
 
 ---
 
@@ -339,7 +277,7 @@
 ```json
 {
   "questions": [{
-    "question": "確認是否開始執行？",
+    "question": "確認是否開始執行？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "確認",
     "options": [
       {
@@ -384,6 +322,7 @@
 2. **推薦標記**：系統推薦的選項加 `(Recommended)` 後綴
 3. **描述清晰**：每個選項的 description 說明選擇的後果
 4. **動態生成**：Ticket ID 和標題從系統資料動態填入
+5. **類別與依據**：question 結尾的標示依實際情況代入，沒有代入會被 hook 擋下。見 `.claude/pm-rules/askuserquestion-rules.md`〈類別與依據標示（強制）〉
 
 ---
 
@@ -398,7 +337,7 @@
 ```json
 {
   "questions": [{
-    "question": "本次 session 已完成：\n- {已完成項目}\n- commit: {hash} {message}\n\n此 ticket 仍在進行中。接下來要？",
+    "question": "本次 session 已完成：\n- {已完成項目}\n- commit: {hash} {message}\n\n此 ticket 仍在進行中。接下來要？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "Handoff",
     "options": [
       {
@@ -424,7 +363,7 @@
 ```json
 {
   "questions": [{
-    "question": "本次 session 已完成：\n- {已完成項目}\n- commit: {hash} {message}\n\nTicket 已完成。切換到下一個任務嗎？",
+    "question": "本次 session 已完成：\n- {已完成項目}\n- commit: {hash} {message}\n\nTicket 已完成。下一張是 {next_ticket_id}（{選定依據}）。這個 session 怎麼接續？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "Handoff",
     "options": [
       {
@@ -434,10 +373,6 @@
       {
         "label": "在此 session 繼續 {next_ticket_id}",
         "description": "直接 claim，留在當前 context"
-      },
-      {
-        "label": "查看所有待處理任務後決定",
-        "description": "列出後讓用戶選擇"
       },
       {
         "label": "/clear 結束 session",
@@ -462,7 +397,7 @@
 ```json
 {
   "questions": [{
-    "question": "偵測到流程省略意圖：{skip_description}。確認如何處理？",
+    "question": "偵測到流程省略意圖：{skip_description}。確認如何處理？\n類別：用戶事實",
     "header": "省略確認",
     "options": [
       {
@@ -498,7 +433,7 @@
 ```json
 {
   "questions": [{
-    "question": "Phase 3b 已完成。選擇後續路由？",
+    "question": "Phase 3b 已完成。選擇後續路由？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "路由",
     "options": [
       {
@@ -534,7 +469,7 @@
 ```json
 {
   "questions": [{
-    "question": "建議執行 /parallel-evaluation 情境 {scenario}（{scenario_name}）。是否執行？",
+    "question": "建議執行 /parallel-evaluation 情境 {scenario}（{scenario_name}）。是否執行？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "評估",
     "options": [
       {
@@ -566,7 +501,7 @@
 ```json
 {
   "questions": [{
-    "question": "即將進行批量修改。是否先建立回退點？",
+    "question": "即將進行批量修改。是否先建立回退點？\n類別：授權｜依據：{列出變更範圍的票號或段名}",
     "header": "備份",
     "options": [
       {
@@ -600,7 +535,7 @@
 ```json
 {
   "questions": [{
-    "question": "本次 commit 是否有需要記錄的錯誤學習經驗？（例如：踩到的坑、發現的反模式、設計決策教訓）",
+    "question": "本次 commit 是否有需要記錄的錯誤學習經驗？（例如：踩到的坑、發現的反模式、設計決策教訓）\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "錯誤學習",
     "options": [
       {
@@ -635,12 +570,12 @@
 ```json
 {
   "questions": [{
-    "question": "本 ticket 執行期間新增了 {N} 個錯誤學習經驗：\n- {pattern_id}: {pattern_title}\n\n這些錯誤經驗是否需要建立改進 Ticket？",
+    "question": "本 ticket 執行期間新增了 {N} 個錯誤學習經驗：\n- {pattern_id}: {pattern_title}\n\n這些錯誤經驗是否需要建立改進 Ticket？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}",
     "header": "錯誤改進",
     "options": [
       {
-        "label": "建立改進 Ticket (Recommended)",
-        "description": "為新增的 error-pattern 建立修復/防護 Ticket"
+        "label": "建立改進 Ticket",
+        "description": "error-pattern 帶有待落地的教訓，建立修復/防護 Ticket"
       },
       {
         "label": "已有對應 Ticket",
@@ -649,6 +584,10 @@
       {
         "label": "延後處理",
         "description": "記錄到 todolist.yaml，後續版本排程"
+      },
+      {
+        "label": "機械式改寫，不建票",
+        "description": "本票只改 error-pattern 的出處、版本、欄位，沒有新的教訓要落地"
       }
     ],
     "multiSelect": false
@@ -669,6 +608,9 @@
 
 ---
 
-**Last Updated**: 2026-11-12
+**Last Updated**: 2026-12-27
+**Version**: 3.3.0 - 全部 question 範例補「類別：…｜依據：…」標示；〈選項設計原則〉加一條
+**Version**: 3.2.0 - 場景 #5、#9 改為不提問；#2、#11b 只列 PM 選定的一張，問 session 怎麼接續
+**Version**: 3.1.0 - 場景 #17 新增「機械式改寫，不建票」選項，「建立改進 Ticket」移除 Recommended
 **Version**: 3.0.1 - 場景 #15 觸發條件更正：parallel-suggestion-hook 不輸出備份確認，改寫為無 hook 提醒
 **Version**: 3.0.0 - 修復場景編號系統：統一使用規則 #1-#17 編號，補充缺失場景 #4/#5/#7/#8/#10/#16/#17

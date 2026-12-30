@@ -66,7 +66,7 @@ class TestHandoffReminderNoLongerKeyErrors:
         )
 
         context = output["hookSpecificOutput"].get("additionalContext", "")
-        assert "AskUserQuestion" in context
+        assert ".claude/pm-rules/work-selection-priority.md" in context
         assert "Handoff 方向選擇" in context
 
     def test_more_than_two_pending_siblings_uses_first_as_next_ticket_id(self, tmp_path):
@@ -99,7 +99,7 @@ class TestHandoffReminderNoLongerKeyErrors:
         context = output["hookSpecificOutput"].get("additionalContext", "")
 
         assert "Handoff 方向選擇" not in context
-        assert "AskUserQuestion" not in context
+        assert "場景 #" not in context
 
     def test_single_pending_sibling_below_threshold_unaffected(self, tmp_path):
         """sibling 數量 < 2（未達場景 #9 門檻）不觸發本提醒，行為不變。"""

@@ -20,13 +20,16 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, TypedDict
 
+from ticket_system.lib.claude_lib_loader import load_claude_lib
 from ticket_system.lib.constants import (
     CANONICAL_BODY_SECTIONS,
     DEFAULT_UNDEFINED_VALUE,
     PROTOCOL_VERSION_CURRENT,
     STATUS_PENDING,
+    TICKETS_DIR,
+    WORK_LOGS_DIR,
 )
 from ticket_system.lib.paths import (
     GIT_TOPLEVEL_TIMEOUT,
@@ -47,8 +50,21 @@ from ticket_system.lib.file_lock import file_lock
 _MAIN_REF_CANDIDATES: Tuple[str, ...] = ("main", "master")
 
 
+def _git_env() -> Optional[Dict[str, str]]:
+    """列票檔的 git 呼叫所用環境：去掉 GIT_DIR 等變數，否則會列到別的 repo 的票。
+
+    模組載入失敗時回傳 None，subprocess 沿用原環境。
+    """
+    try:
+        module = load_claude_lib("ticket_id_tag")
+    except ImportError as exc:
+        sys.stderr.write(f"[WARNING] 載入 ticket_id_tag 失敗，git 沿用原環境: {exc}\n")
+        return None
+    return module.env_without_repo_location() if module is not None else None
+
+
 def list_ticket_files_from_main(
-    version: str, ref_candidates: Tuple[str, ...] = _MAIN_REF_CANDIDATES
+    version: Optional[str], ref_candidates: Tuple[str, ...] = _MAIN_REF_CANDIDATES
 ) -> Optional[List[str]]:
     """列舉 git ref（預設 main，失敗試 master）上指定版本 tickets 目錄的檔案。
 
@@ -57,7 +73,8 @@ def list_ticket_files_from_main(
     檔路徑清單，供 get_next_seq / _scan_child_files_max_seq 與本地 glob 取聯集。
 
     Args:
-        version: 版本號（如 "0.19.0"，可帶或不帶 v 前綴）。
+        version: 版本號（如 "0.19.0"，可帶或不帶 v 前綴）；None 表示全部版本，
+            此時清單含 docs/work-logs 下的全部檔案，由呼叫端依票號過濾。
         ref_candidates: 依序嘗試的 git ref 名稱；任一成功即回傳。
 
     Returns:
@@ -73,7 +90,7 @@ def list_ticket_files_from_main(
     # 降級回傳 None（get_ticket_state_root 上線後此路徑在 worktree 場景已由
     # 「測試外少見」變成必現，2026-09-02 修復）。
     project_root = get_ticket_state_root()
-    tickets_dir = get_tickets_dir(version)
+    tickets_dir = project_root / WORK_LOGS_DIR if version is None else get_tickets_dir(version)
     try:
         rel_tickets_dir = tickets_dir.relative_to(project_root)
     except ValueError:
@@ -95,6 +112,7 @@ def list_ticket_files_from_main(
                     str(rel_tickets_dir),
                 ],
                 cwd=str(project_root),
+                env=_git_env(),
                 capture_output=True,
                 text=True,
                 timeout=GIT_TOPLEVEL_TIMEOUT,
@@ -114,7 +132,7 @@ def list_ticket_files_from_main(
     return None
 
 
-def list_ticket_files_from_remote_tracking(version: str) -> List[str]:
+def list_ticket_files_from_remote_tracking(version: Optional[str]) -> List[str]:
     """列舉各 remote-tracking 主分支（refs/remotes/*/main、master）上的票檔。
 
     跨 clone 撞號的補洞：另一個 clone 建票並推上 origin 後，本機 fetch 會更新
@@ -129,6 +147,7 @@ def list_ticket_files_from_remote_tracking(version: str) -> List[str]:
         result = subprocess.run(
             ["git", "for-each-ref", "--format=%(refname) %(symref)", "refs/remotes"],
             cwd=str(get_ticket_state_root()),
+            env=_git_env(),
             capture_output=True,
             text=True,
             timeout=GIT_TOPLEVEL_TIMEOUT,
@@ -154,6 +173,13 @@ def list_ticket_files_from_remote_tracking(version: str) -> List[str]:
     return sorted(files)
 
 
+def _iter_all_ticket_files(root: Path) -> Iterator[Path]:
+    """列舉 root 下全部版本目錄的票檔（.md）。"""
+    for tickets_dir in (root / WORK_LOGS_DIR).rglob(TICKETS_DIR):
+        if tickets_dir.is_dir():
+            yield from tickets_dir.glob("*.md")
+
+
 def _parse_worktree_root_paths(porcelain_output: str, exclude: Path) -> List[Path]:
     """從 `git worktree list --porcelain` 輸出解析出其他 worktree 的根目錄。
 
@@ -175,7 +201,7 @@ def _parse_worktree_root_paths(porcelain_output: str, exclude: Path) -> List[Pat
 
 
 def list_ticket_files_from_sibling_worktrees(
-    version: str, self_root: Optional[Path] = None
+    version: Optional[str], self_root: Optional[Path] = None
 ) -> Optional[List[str]]:
     """列舉同一 repo 下其他 linked worktree 的 tickets 目錄檔案（絕對路徑字串）。
 
@@ -192,7 +218,7 @@ def list_ticket_files_from_sibling_worktrees(
     local glob / main ref 三方取聯集。
 
     Args:
-        version: 版本號。
+        version: 版本號；None 表示全部版本。
         self_root: 呼叫端自身的 worktree 根目錄（用於排除自身、避免重複
             計入 local glob 已涵蓋的檔案）；None 時以 get_project_root() 取得。
 
@@ -207,6 +233,7 @@ def list_ticket_files_from_sibling_worktrees(
         result = subprocess.run(
             ["git", "worktree", "list", "--porcelain"],
             cwd=str(root),
+            env=_git_env(),
             capture_output=True,
             text=True,
             timeout=GIT_TOPLEVEL_TIMEOUT,
@@ -224,6 +251,9 @@ def list_ticket_files_from_sibling_worktrees(
     sibling_roots = _parse_worktree_root_paths(result.stdout, root.resolve())
     files: List[str] = []
     for sibling_root in sibling_roots:
+        if version is None:
+            files.extend(str(p) for p in _iter_all_ticket_files(sibling_root))
+            continue
         sibling_tickets_dir = get_tickets_dir_under_root(sibling_root, version)
         if sibling_tickets_dir.exists():
             files.extend(str(p) for p in sibling_tickets_dir.glob("*.md"))
@@ -477,6 +507,99 @@ def format_child_ticket_id(parent_id: str, child_seq: int) -> str:
     return f"{parent_id}.{child_seq}"
 
 
+def format_tagged_ticket_id(tag: str, seq: int) -> str:
+    """格式化新格式根票號：`<標籤>-<流水號>`，流水號補零到 4 位，超過 9999 自然延伸。"""
+    return f"{tag}-{seq:04d}"
+
+
+_PREVIOUS_IDS_HEAD_BYTES = 16384
+
+
+def _read_previous_ids(ticket_file: Path) -> List[str]:
+    """從票檔 frontmatter 讀 previous_ids（區塊清單與單行 flow 清單）；無或讀取失敗回傳空清單。
+
+    只讀檔頭並逐行解析，不做 YAML 解析：全域掃描對每張票都跑一次，YAML 解析成本過高。
+    """
+    try:
+        with open(ticket_file, "r", encoding="utf-8") as f:
+            head = f.read(_PREVIOUS_IDS_HEAD_BYTES)
+    except (OSError, UnicodeDecodeError) as e:
+        sys.stderr.write(f"[ticket_builder] 讀取 previous_ids 失敗 {ticket_file}: {e}\n")
+        return []
+    if "previous_ids:" not in head:
+        return []
+    head = head.split("\n---", 1)[0]  # 只看 frontmatter，內文的同名範例不算
+    ids: List[str] = []
+    in_block = False
+    for line in head.splitlines():
+        if line.startswith("previous_ids:"):
+            inline = line.partition(":")[2].strip()
+            if inline.startswith("["):
+                items = inline.strip("[]").split(",")
+                return [i.strip().strip("'\"") for i in items if i.strip()]
+            in_block = True
+            continue
+        if not in_block:
+            continue
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            ids.append(stripped[2:].strip().strip("'\""))
+        elif stripped and not line.startswith((" ", "-")):
+            break
+    return ids
+
+
+def collect_global_ticket_ids() -> Tuple[Set[str], Set[str]]:
+    """一次掃描所有版本目錄，回傳 (現存票 ID 集合, previous_ids 已用號集合)。
+
+    票 migrate 到其他版本目錄後 ID 不變，取號與存在性檢查不能只看出生版本目錄。
+    只做檔案系統 glob，不呼叫 git。
+    """
+    stems: Set[str] = set()
+    previous: Set[str] = set()
+    try:
+        for ticket_file in _iter_all_ticket_files(get_ticket_state_root()):
+            stems.add(ticket_file.stem)
+            previous.update(_read_previous_ids(ticket_file))
+    except OSError as e:
+        sys.stderr.write(f"[ticket_builder] 全域票號掃描失敗，降級為部分結果: {e}\n")
+    return stems, previous
+
+
+def ticket_id_in_use(ticket_id: str) -> bool:
+    """票號是否已被任何版本目錄的票占用，或曾是某票的 previous_ids。"""
+    stems, previous = collect_global_ticket_ids()
+    return ticket_id in stems or ticket_id in previous
+
+
+def _list_all_versions_stems() -> Set[str]:
+    """main ref、remote-tracking 主分支與其他 worktree 的全部版本票號（檔名主幹）。
+
+    任一來源失敗時該來源不計入，與單一版本的掃描相同。
+    """
+    files = [
+        *(list_ticket_files_from_main(None) or []),
+        *list_ticket_files_from_remote_tracking(None),
+        *(list_ticket_files_from_sibling_worktrees(None) or []),
+    ]
+    return {Path(p).stem for p in files if p.endswith(".md")}
+
+
+def get_next_tagged_seq(tag: str) -> int:
+    """取得該標籤的下一個根票流水號：下列來源全部版本的最大號加 1。
+
+    來源：主倉庫工作樹的票檔與其 previous_ids，以及 main ref、remote-tracking
+    主分支、其他 worktree 的票檔檔名。不含其他 worktree 票檔內的 previous_ids，
+    也不含執行所在 worktree 自己的票目錄（ticket CLI 一律寫主倉庫）。
+
+    其他標籤與舊格式票號不計入；子票只取根票的流水號。
+    """
+    stems, previous = collect_global_ticket_ids()
+    pattern = re.compile(rf"{re.escape(tag)}-(\d+)(?:\.\d+)*")
+    matches = (pattern.fullmatch(i) for i in stems | previous | _list_all_versions_stems())
+    return max((int(m.group(1)) for m in matches if m), default=0) + 1
+
+
 def get_next_seq(version: str, wave: int) -> int:
     """取得下一個根任務序號。
 
@@ -555,9 +678,20 @@ def get_next_seq(version: str, wave: int) -> int:
         if Path(p).name.endswith(".md")
     ]
 
+    # 來源 5：全域掃描（含已搬出出生版本目錄的票與 previous_ids 已用號）；
+    # 以 ID 前綴 {version}-W 過濾，避免其他版本的 W/seq 被誤算
+    global_stems, global_previous = collect_global_ticket_ids()
+    id_prefix = f"{version}-W"
+    global_used = {
+        s for s in (global_stems | global_previous) if s.startswith(id_prefix)
+    }
+
     # 聯集解析最大根任務序號
     max_seq = 0
-    for stem in set(local_stems) | set(main_stems) | set(sibling_stems) | set(remote_stems):
+    for stem in (
+        set(local_stems) | set(main_stems) | set(sibling_stems) | set(remote_stems)
+        | global_used
+    ):
         seq = _parse_root_seq(stem, wave)
         if seq is not None:
             max_seq = max(max_seq, seq)
@@ -670,8 +804,8 @@ def _extract_direct_child_seq(child_id: str, parent_id: str) -> Optional[int]:
         return None
 
 
-def _scan_child_files_max_seq(tickets_dir: Path, parent_id: str) -> int:
-    """掃描子 Ticket 檔案找出最大直接子任務序號（本地工作樹 ∪ main ref ∪ sibling worktree）。
+def _scan_child_files_max_seq(tickets_dir: Optional[Path], parent_id: str) -> int:
+    """掃描子 Ticket 檔案找出最大直接子任務序號（本地工作樹 ∪ _list_all_versions_stems）。
 
     這是防止父 Ticket 的 children 欄位未同步時的安全機制，
     確保不會覆蓋已存在的子 Ticket 檔案。B3 方案擴增資料來源：
@@ -681,7 +815,7 @@ def _scan_child_files_max_seq(tickets_dir: Path, parent_id: str) -> int:
     main 的子 ticket 不可見的問題（與 main ref 掃描互補，維度不同）。
 
     Args:
-        tickets_dir: Ticket 檔案目錄
+        tickets_dir: Ticket 檔案目錄；None 表示不掃本地目錄（由全域掃描涵蓋）
         parent_id: 父任務 ID
 
     Returns:
@@ -693,48 +827,18 @@ def _scan_child_files_max_seq(tickets_dir: Path, parent_id: str) -> int:
     # 故不為此修碼，僅顯性標註。
     # 來源 1：本地工作樹 glob
     local_stems: List[str] = []
-    if tickets_dir.exists():
+    if tickets_dir is not None and tickets_dir.exists():
         local_stems = [f.stem for f in tickets_dir.glob(f"{parent_id}.*.md")]
 
-    # 來源 2：main ref（B3 方案）+ 來源 3：sibling worktree；version 由 parent_id 解析
-    main_stems: List[str] = []
-    sibling_stems: List[str] = []
-    version = extract_version_from_ticket_id(parent_id)
-    if version is not None:
-        child_prefix = f"{parent_id}."
-        main_files = list_ticket_files_from_main(version)
-        if main_files is not None:
-            main_stems = _filter_child_stems(main_files, child_prefix)
-        sibling_files = list_ticket_files_from_sibling_worktrees(version)
-        if sibling_files is not None:
-            sibling_stems = _filter_child_stems(sibling_files, child_prefix)
-
+    # 來源 2：main ref（B3 方案）、remote-tracking 主分支與 sibling worktree。看全部
+    # 版本目錄：子票可能已搬到別的版本，只看父票所在版本會重配同號
     # 聯集解析最大直接子任務序號
     max_seq = 0
-    for stem in set(local_stems) | set(main_stems) | set(sibling_stems):
+    for stem in set(local_stems) | _list_all_versions_stems():
         seq = _extract_direct_child_seq(stem, parent_id)
         if seq is not None:
             max_seq = max(max_seq, seq)
     return max_seq
-
-
-def _filter_child_stems(files: List[str], child_prefix: str) -> List[str]:
-    """從檔案路徑清單篩出屬於指定子任務前綴的 .md stem。
-
-    main ref 與 sibling worktree 兩來源共用此篩選邏輯（DRY）。
-
-    Args:
-        files: 檔案路徑字串清單（相對或絕對皆可，只取 name/stem）。
-        child_prefix: 子任務 ID 前綴（如 "<ticket-id>."）。
-
-    Returns:
-        符合前綴的 .md 檔案 stem 清單。
-    """
-    return [
-        Path(p).stem
-        for p in files
-        if Path(p).name.endswith(".md") and Path(p).stem.startswith(child_prefix)
-    ]
 
 
 def _normalize_children(raw: Any) -> List[str]:
@@ -781,13 +885,13 @@ def get_next_child_seq(parent_id: str) -> int:
         >>> get_next_child_seq("<ticket-id>")
         1
     """
+    # 由票號判不出版本時（新格式票號而票檔讀不到版本）只略過父票 children 欄位，
+    # 檔案掃描照做；直接回 1 會蓋掉既有子票
     version = extract_version_from_ticket_id(parent_id)
-    if version is None:
-        return 1
 
     # 來源 1：父 Ticket 的 children 欄位（single source of truth）
     max_seq_from_children = 0
-    parent = load_ticket(version, parent_id)
+    parent = load_ticket(version, parent_id) if version is not None else None
     if parent:
         children_list = _normalize_children(parent.get("children", []))
         for child_id in children_list:
@@ -796,8 +900,17 @@ def get_next_child_seq(parent_id: str) -> int:
                 max_seq_from_children = max(max_seq_from_children, seq)
 
     # 來源 2：檔案系統掃描（fallback 安全機制，防止覆蓋已存在的子 Ticket）
-    tickets_dir = get_tickets_dir(version)
+    tickets_dir = get_tickets_dir(version) if version is not None else None
     max_seq_from_files = _scan_child_files_max_seq(tickets_dir, parent_id)
+
+    # 來源 3：全域掃描（子票搬走後 children 與出生目錄都看不到；含 previous_ids）
+    global_stems, global_previous = collect_global_ticket_ids()
+    child_prefix = f"{parent_id}."
+    for used_id in global_stems | global_previous:
+        if used_id.startswith(child_prefix):
+            seq = _extract_direct_child_seq(used_id, parent_id)
+            if seq is not None:
+                max_seq_from_files = max(max_seq_from_files, seq)
 
     # 不一致時輸出 warning，便於追蹤 update_parent_children 失敗
     if max_seq_from_children != max_seq_from_files and max_seq_from_children > 0 and max_seq_from_files > 0:
@@ -1056,6 +1169,29 @@ _DEFAULT_PLACEHOLDERS = {
 }
 
 
+DEDUP_TITLE_LIMIT = 10  # 查重紀錄附標題的命中則數上限，其餘只列號碼
+
+
+def _render_dedup_hits(hits: List[Tuple[int, str]]) -> str:
+    """命中清單附段；超過上限時註明總數，上限之後只列號碼。"""
+    # 「僅列出」讓以 #N 搜尋票面時可分辨承接與查重列出
+    lines = [f"- 僅列出：#{num} {title}" for num, title in hits[:DEDUP_TITLE_LIMIT]]
+    header = "dedup 命中 issue（請覆核關係：重複／切分／引用）："
+    rest = hits[DEDUP_TITLE_LIMIT:]
+    if rest:
+        header = (
+            f"dedup 命中 issue 共 {len(hits)} 則，依命中的關鍵字數排序，"
+            f"前 {DEDUP_TITLE_LIMIT} 則附標題（請覆核關係：重複／切分／引用）："
+        )
+        numbers = "、".join(f"#{num}" for num, _ in rest)
+        lines.append(
+            f"- 其餘 {len(rest)} 則只列號碼"
+            f"（標題以上列關鍵字重跑 section_comment.py dedup 查看）：{numbers}"
+        )
+    body = "\n".join(lines)
+    return f"{header}\n\n{body}\n\n"
+
+
 def _render_dedup_outcome(outcome) -> str:
     """把 dedup 執行結果（DedupOutcome 或 None）轉為〈查重紀錄〉附段。"""
     if outcome is None:
@@ -1065,8 +1201,7 @@ def _render_dedup_outcome(outcome) -> str:
         label = "查重部分未完成" if getattr(outcome, "partial", False) else "查重未完成"
         text += f"{label}：{outcome.error}\n\n"
     if outcome.hits:
-        hit_lines = "\n".join(f"- #{num} {title}" for num, title in outcome.hits)
-        text += f"dedup 命中 issue（請覆核關係：重複／切分／引用）：\n\n{hit_lines}\n\n"
+        text += _render_dedup_hits(outcome.hits)
     elif not outcome.error:
         text += "dedup 命中 issue：無\n\n"
     return text

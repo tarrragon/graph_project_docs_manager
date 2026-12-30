@@ -7,6 +7,7 @@ import type {
   ContinuityState,
   LaneContinuity,
   LaneLine,
+  LaneVerdict,
   LineStatusReport,
   SessionState,
   SourceLogEntry,
@@ -19,8 +20,10 @@ import { type ContextUsageFailures, laneContextStatus } from './contextJudge'
 import { LANE_ENDED, endedForm, isQueueWithoutTicket, parseQueue } from './lanes'
 import { findSessionByName } from './sessions'
 import { COMPLETED_STATUS } from './shared'
+import { type TodoSeenAt, compactTodoStale, contextTodoStale, openTodoStale } from './todoStale'
 import { userTodoRows } from './userTodos'
-import { lanesWaiting } from './waiting'
+import { formatUserActionSummary, laneVerdicts, userActionSummary, verdictText } from './verdict'
+import { IDLE_NO_PROGRESS_DEFAULT_MINUTES, laneIdleNoProgress, lanesWaiting } from './waiting'
 
 /** SessionStart 來源紀錄檔，相對各 checkout（worktree 內啟動的 session 寫入該 worktree 自己的檔）。 */
 export const SOURCE_LOG_PATH = '.claude/hook-logs/session-source-diagnostic/diagnostic.log'
@@ -50,6 +53,15 @@ const STALE_LABELS: Readonly<Record<StaleItem['kind'], string>> = {
   orphan: '無人持有',
   'all-done': '佇列已完成未收線',
   'no-ticket': '佇列無票號',
+  'idle-no-progress': '閒置無進度',
+  'open-todo-command': '開線待辦缺命令',
+  'context-todo-missing': '等用戶動手而無待辦',
+  'compact-todo-done': 'compact 待辦已完成',
+}
+
+/** 一項過期項的顯示文字：line_status 與主控狀態提示共用。 */
+export function staleItemText(item: StaleItem): string {
+  return `L${item.lane} ${STALE_LABELS[item.kind]}：${item.detail}`
 }
 
 /** 解析來源紀錄：不符格式的行略過（例如手動註記）；保留原順序。 */
@@ -133,18 +145,27 @@ export type LineStatusContextInput = {
 
 /**
  * 判讀每條線的接續狀態與過期項。收線（含附說明的收線寫法）判為已收線，不再判持有者；
- * 附說明的收線寫法另列過期項，因為看板只認整段為收線記號的寫法，否則仍把該線顯示為離線。
+ * 附說明的收線寫法另列過期項，因為收線行應只寫收線記號；看板仍畫該線群組並標［收線寫法］。
  * 提供 context 時，未收線的線另帶用量段，判定取看板線標題同一個函式（laneContextLabel，經 laneContextStatus）。
+ * 提供 nowMs 時，未收線的線另判閒置無進度過期項，判定取看板線標題同一個函式（laneIdleNoProgress）。
  */
 export function lineStatusReport(input: {
   lanes: readonly LaneLine[]
   /** 協調票仍待用戶處理的待辦（U1，parseUserTodos）；省略視為無。 */
   todos?: readonly UserTodo[]
+  /** 全部未清除的目標行（LanesResult.goals）；省略視為無。 */
+  goals?: readonly { lane: number; goal: string }[]
   sessions: readonly SessionState[]
   log: readonly SourceLogEntry[]
   tickets: readonly TicketStatus[]
   prefix: string
   context?: LineStatusContextInput
+  /** 判定時間（毫秒）：閒置無進度以此減 statusUpdatedAt；省略時不判閒置無進度。 */
+  nowMs?: number
+  /** 閒置無進度門檻（分鐘，LanesResult.idleThresholdMinutes）；省略時取預設值。 */
+  idleThresholdMinutes?: number
+  /** 各待辦第一次被看到的時間；省略時不判「compact 待辦已完成」。 */
+  todoSeenAt?: TodoSeenAt
 }): LineStatusReport {
   const tickets = new Map(input.tickets.map(ticket => [ticket.id, ticket]))
   const lanes: LaneContinuity[] = []
@@ -166,9 +187,44 @@ export function lineStatusReport(input: {
     const context = input.context === undefined ? null : liveLaneContext(lane, input, input.context)
     lanes.push(context === null ? state : { ...state, context })
     stale.push(...liveLaneStale(lane, state, tickets, input.prefix))
+    const idle = input.nowMs === undefined ? null : liveLaneIdle(lane, input, input.nowMs)
+    if (idle !== null) stale.push(idle)
   }
   // 等用戶直接取看板用的同一個函式，「line_status 與看板同一份判定」由呼叫結構保證
-  return { lanes, stale, todos: [...(input.todos ?? [])], waiting: lanesWaiting(input) }
+  const todos = [...(input.todos ?? [])]
+  stale.push(...openTodoStale(todos))
+  if (input.context !== undefined) {
+    const todoInput = { ...input, todos, usages: input.context.usages, nowMs: input.context.nowMs, seenAt: input.todoSeenAt ?? {} }
+    stale.push(...contextTodoStale(todoInput), ...compactTodoStale(todoInput))
+  }
+  // session 讀不到時 lineStatus.ts 已提前回傳，到這裡一律讀得到
+  const verdicts = laneVerdicts({
+    ...input,
+    todos,
+    goals: input.goals ?? [],
+    isSessionsReadable: true,
+    nowMs: input.nowMs ?? null,
+    thresholdMinutes: input.idleThresholdMinutes,
+  })
+  const summary = formatUserActionSummary(userActionSummary(verdicts, todos, true))
+  return { lanes, stale, todos, waiting: lanesWaiting(input), verdicts, summary }
+}
+
+/** 一條未收線的線的閒置無進度過期項：判定取看板線標題同一個函式（waiting.ts laneIdleNoProgress）。 */
+function liveLaneIdle(
+  lane: LaneLine,
+  input: { sessions: readonly SessionState[]; tickets: readonly TicketStatus[]; prefix: string; idleThresholdMinutes?: number },
+  nowMs: number,
+): StaleItem | null {
+  const thresholdMinutes = input.idleThresholdMinutes ?? IDLE_NO_PROGRESS_DEFAULT_MINUTES
+  const tokens = parseQueue(lane.queue, input.prefix)
+  const idle = laneIdleNoProgress({ session: lane.session, tokens }, { tickets: input.tickets, sessions: input.sessions, nowMs, thresholdMinutes })
+  if (idle === null) return null
+  return {
+    lane: lane.lane,
+    kind: 'idle-no-progress',
+    detail: `session idle 已 ${idle.idleMinutes} 分鐘（門檻 ${idle.thresholdMinutes} 分鐘），佇列仍有 ${idle.openCount} 張未完成的票，且沒有等用戶或等候標記`,
+  }
 }
 
 /** 一條未收線的線的用量段：佇列 token 與票狀態交給 laneContextStatus 判定是否持有 in_progress 票。 */
@@ -199,25 +255,50 @@ function waitingLabel(item: WaitingItem): string {
   return item.session === null ? `${laneLabel(item)} ${item.ticketId}` : `${laneLabel(item)}${item.ticketId}`
 }
 
+/** 未收線各線與沒有佇列行的待開線各一行，依線號排序。 */
+function activeLaneLines(live: readonly LaneContinuity[], verdicts: readonly LaneVerdict[]): string[] {
+  const byLane = new Map(verdicts.map(verdict => [verdict.lane, verdict]))
+  const rows = live.map(lane => {
+    const verdict = byLane.get(lane.lane)
+    const conclusion = verdict === undefined ? '' : `${verdictText(verdict)}｜`
+    const context = lane.context === undefined ? '' : `｜${lane.context}`
+    return { lane: lane.lane, text: `${laneLabel(lane)}：${conclusion}${STATE_LABELS[lane.state]}｜${lane.evidence}${context}` }
+  })
+  const unopened = verdicts
+    .filter(verdict => !verdict.hasQueueLine)
+    .map(verdict => {
+      const goal = verdict.goal === null ? '' : `｜目標：${verdict.goal}`
+      return { lane: verdict.lane, text: `${laneLabel(verdict)}：${verdictText(verdict)}${goal}` }
+    })
+  return [...rows, ...unopened].sort((a, b) => a.lane - b.lane).map(row => row.text)
+}
+
+/** 收線的線：請關閉者各一行，其餘合併成 `已收線：` 一行。 */
+function endedLaneLines(ended: readonly LaneContinuity[], verdicts: readonly LaneVerdict[]): string[] {
+  const closing = verdicts.filter(verdict => verdict.kind === 'ended-close')
+  const lines = closing.map(verdict => `${laneLabel(verdict)}：${verdictText(verdict)}`)
+  const rest = ended.filter(lane => !closing.some(verdict => verdict.lane === lane.lane))
+  if (rest.length > 0) lines.push(`已收線：${rest.map(lane => `L${lane.lane}`).join('、')}`)
+  return lines
+}
+
 /**
- * line_status 的輸出文字：標題、未收線各線一行（狀態｜依據）、已收線合併為一行、過期項逐條、等用戶逐條（與過期項分列）。
+ * line_status 的輸出文字：標題、摘要行、未收線與待開線各一行（結論｜接續狀態｜依據）、收線的線、過期項逐條、等用戶逐條（與過期項分列）。
  * 讀者是主控的模型，判讀規則路由放在最後一行，讓它知道各狀態該怎麼接續。
  */
 export function formatLineStatus(report: LineStatusReport, header: { coordinationTicket: string; readAt: string }): string {
   const live = report.lanes.filter(lane => lane.state !== 'ended')
   const ended = report.lanes.filter(lane => lane.state === 'ended')
   const lines = [`各線接續狀態（協調票 ${header.coordinationTicket}，讀取 ${header.readAt}）`]
-  if (live.length === 0) lines.push('未收線的線：無')
-  for (const lane of live) {
-    const context = lane.context === undefined ? '' : `｜${lane.context}`
-    lines.push(`${laneLabel(lane)}：${STATE_LABELS[lane.state]}｜${lane.evidence}${context}`)
-  }
-  if (ended.length > 0) lines.push(`已收線：${ended.map(lane => `L${lane.lane}`).join('、')}`)
+  if (report.summary !== null) lines.push(report.summary)
+  const active = activeLaneLines(live, report.verdicts)
+  lines.push(...(active.length === 0 ? ['未收線的線：無'] : active))
+  lines.push(...endedLaneLines(ended, report.verdicts))
   if (report.stale.length === 0) {
     lines.push('過期項：無')
   } else {
     lines.push(`過期項（${report.stale.length}）：`)
-    for (const item of report.stale) lines.push(`- L${item.lane} ${STALE_LABELS[item.kind]}：${item.detail}`)
+    for (const item of report.stale) lines.push(`- ${staleItemText(item)}`)
   }
   // U1 與 U2 分段：行格式取看板同一個函式（userTodoRows），這裡只傳 U1
   const todoRows = userTodoRows(report.todos, [], '')

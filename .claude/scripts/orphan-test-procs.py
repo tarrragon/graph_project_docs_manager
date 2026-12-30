@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """列出（或終止）本專案範圍內的孤兒測試程序。
 
-用法：python3 .claude/scripts/orphan-test-procs.py [--kill]
+用法：uv run --no-project --quiet python .claude/scripts/orphan-test-procs.py [--kill]
 
 不帶引數：只列出，不終止，結束碼 0。
 --kill：對符合者先 TERM，寬限後仍存活才 KILL；送訊號前會重讀該 PID 的父程序與命令，
-        與認定時不同則不送。結束碼：0 全數處理完；1 有目標未能終止；2 ps/git 等外部命令失敗。
+        與認定時不同則不送。結束碼：0 全數處理完；1 有目標未能終止；2 ps/git 等外部命令失敗，或在 Windows 執行。
+
+Windows 不支援：判定依賴 ps、程序群組與父程序為 1，三者在 Windows 都沒有對應，直接以 2 結束。
 
 認定須四項皆符合：
 1. 父程序為 1（已被 launchd 收養）
@@ -556,6 +558,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--kill", action="store_true", help="終止符合者（先 TERM 後 KILL）")
     ap.add_argument("--root", help=argparse.SUPPRESS)  # 測試用，不列入說明
     args = ap.parse_args(argv)
+    if sys.platform == "win32":
+        sys.stderr.write("錯誤：Windows 不支援孤兒程序清理（沒有 ps 與程序群組）\n")
+        return 2
     try:
         procs = list_processes()
         roots = project_roots(args.root)

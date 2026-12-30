@@ -4,7 +4,7 @@
 
 > **適用時機**：(1) 將 `rules/core/` 檔案瘦身為 stub；(2) 新增自動載入層規則；(3) 修改既有 stub。
 > **上游原則**：`rules/README.md`「自動載入預算原則」（每回合必要性自問）+ `document-writing-style.md`「載入層邊界」（自動載入層形態為禁令 + 路由）。
-> **機器守門**：file-size-guardian SessionStart 量測 auto-load 集合總量（45k 預算 + 差值追蹤）。
+> **機器守門**：file-size-guardian 分別量測常駐與條件載入的 token（框架發版檢查執行，下游手動執行）。上限與檢討線在 `.claude/config/auto-load-budget.yaml`。
 
 ---
 
@@ -15,9 +15,8 @@
 | 一行定位 + 完整版路徑 | 檔頭 blockquote：「完整規則：`references/xxx-details.md`（按需讀取）」 | 聲稱外移但 substance 仍留半篇主文 |
 | 禁令 / 速查表 | 行為約束本身（規則編號 + 一行核心要求），表格優先 | 每條規則展開 Why/Consequence 多段論證 |
 | 觸發路由表 | 「何時讀完整版」：情境 → 必讀章節對照表 | 無路由，讀者不知何時需要完整版 |
-| 檢查清單（精簡） | 可勾選項，僅保留判斷句 | 清單項內嵌論證 |
 
-**可刪元素**（外移或刪除，不留 stub）：Why/Consequence 多段論證、事件鏈案例敘事（改一行路由指向 PC/IMP error-pattern）、雙向重複的「與其他規則邊界」表（保留單向，另一檔路由）、多代完整版本歷史（footer 只留最新一至兩代，其餘「見 git log」）。
+**可刪元素**（外移或刪除，不留 stub）：重述條文的檢查清單（清單獨有的句子先補進條文再刪）、檔尾的相關文件清單（路徑寫在引用它的條文旁）、Why/Consequence 多段論證、事件鏈案例敘事（改一行路由指向 PC/IMP error-pattern）、雙向重複的「與其他規則邊界」表（保留單向，另一檔路由）、多代完整版本歷史（footer 只留最新一至兩代，其餘「見 git log」）。
 
 **體量基準**：成功範本 `quality-common.md`（約 0.6k tokens，完全外移）、`skill-cli-sync-check.md`（約 0.8k，純路由）。stub 超過 2.5k tokens 即應重檢是否殘留 substance。
 
@@ -32,7 +31,7 @@
 | 2. hook 錨點保全 | 外移前 grep 確認 hook 引用的規則編號、章節標題、閾值數字仍在 stub 內 | `grep -rn "<規則檔名\|規則編號\|關鍵錨點字串>" .claude/hooks/ .claude/skills/*/hooks/` 全數仍可命中 |
 | 3. 引用鏈同步 | 更新 `.claude/` 與 `CLAUDE.md` 中指向舊路徑或舊章節名的引用（`docs/` 內屬歷史敘事，不在範圍） | `grep -rn "<舊路徑>" .claude/ CLAUDE.md` 逐一判定：改指新位置、或確認屬歷史敘事應保留原貌。章節名 grep 僅在該字串具鑑別度時使用（如「核心原則」會回數十筆雜訊） |
 | 4. 可達性驗證 | 確認新載體對其**受眾**有入邊——不只是檔案存在，而是受眾讀得到的位置，要有指向它的路由 | 寫出三元組並留在 ticket：受眾是誰 / 該受眾的載入根是什麼 / `grep -rl "<新檔路徑>" .claude/` 的命中結果中哪一處位於該根的可達範圍 |
-| 5. 預算驗證 | 修改後跑 file-size-guardian，確認集合總量未回彈 | `CLAUDE_PROJECT_DIR=$(pwd) uv run --script .claude/hooks/file-size-guardian-hook.py 2>&1 \| grep "Auto-load"` 顯示 <= 45k。**差值僅於超標時輸出**，需前後對照時改讀 `.claude/hook-logs/file-size-guardian/auto-load-budget-state.json` 的 `total_tokens`（在 linked worktree 內執行時，此檔位於主 checkout） |
+| 5. 預算驗證 | 修改後跑 file-size-guardian，確認常駐量未回彈 | 修改前後各跑一次 `CLAUDE_PROJECT_DIR=$(pwd) uv run --script .claude/hooks/file-size-guardian-hook.py 2>&1 \| grep "Auto-load"`，比較「常駐」的數字；常駐量不超過該行所列上限 |
 
 **已知的非送達路徑**（步驟 4 判定時直接排除，勿再逐次重驗）：`.claude/agents/*.md` 主文的 `@path` 以字面字串留存不展開（2026-08-17 三探針實測）；`.claude/references/**` 與 `.claude/pm-rules/**` 非自動載入，僅在被明確指引時讀取。入邊若只落在這些位置，等同無入邊。
 
@@ -59,6 +58,76 @@
 
 ---
 
+## 改前改後量測（改任何自動載入規則時）
+
+**規則**：改 CLAUDE.md 或 `.claude/rules/` 的檔時，執行者在改檔前與提交前各跑一次下列命令，把兩次的「常駐」與「條件載入」數字寫進票面 Solution。
+
+```bash
+CLAUDE_PROJECT_DIR=$(pwd) uv run --script .claude/hooks/file-size-guardian-hook.py 2>&1 | grep -A1 "Auto-load"
+```
+
+| 改後的結果 | 動作 |
+|-----------|------|
+| 常駐量超過該行所列的上限 | 停手，不提交，回報 PM |
+| 印出「低於檢討線」，而且常駐量比改前多 | 停手，同一張票先刪掉等量內容再提交 |
+| 其他 | 照常提交 |
+
+PM 驗收時核對兩次數字都在，並重跑一次確認改後的數字。
+
+**Why**：沒有 hook 會在編輯時提示餘裕，總量只有發版檢查會擋。**Consequence**：漏量時，超標要到發版才發現，那時已分不出是哪張票造成。
+
+---
+
+## 收錄條件（新增常駐條文）
+
+**規則**：下列五條全部為「是」才寫進常駐檔（CLAUDE.md，或 `rules/` 中檔頭沒有 `paths` 的檔）。任一為否，放到該列的位置。
+
+| # | 條件 | 不符合時放哪裡 |
+|---|------|--------------|
+| 1 | 不分角色、專案語言與檔案類型都要遵守 | 綁檔案類型：檔頭有 `paths` 的規則檔；綁角色：`pm-rules/` 或代理人定義；綁流程：該 skill |
+| 2 | 沒有 hook 或 CLI 能擋；能擋的，常駐檔只寫一句禁令 | 做法寫在擋下時的訊息 |
+| 3 | 有兩次以上實際發生的紀錄，或有用戶裁定 | `error-patterns/` |
+| 4 | 常駐檔沒有同義條文（附 grep 關鍵字與結果） | 改寫既有那一條 |
+| 5 | 不超過 150 token；餘裕低於檢討線時，同一張票刪掉等量內容 | `references/`，常駐檔最多加一行路由 |
+
+**誰在什麼時候檢查**：執行者在提交前把五條的答案寫進票面 Solution，並做〈改前改後量測〉；PM 驗收時核對。
+
+**Why**：總量長期貼著上限，是因為只有「每回合都需要嗎」一句自問，沒有人核對，也沒有退場。**Consequence**：只靠上限擋時，每次撞線都是臨時刪字，刪掉的是最容易刪的而不是最不需要的。
+
+---
+
+## 退場條件（既有常駐條文）
+
+**規則**：符合任一條就處理。
+
+| # | 條件 | 處理 |
+|---|------|------|
+| 1 | 已有守衛擋下，且守衛訊息寫了替代做法 | 縮成一句 |
+| 2 | 連續兩個 minor 的抽樣中，適用情境出現在少於 5% 的對話紀錄 | 改條件載入或外移 |
+| 3 | 與其他常駐條文同義 | 刪較長的一份，保留被引用較多的位置 |
+| 4 | 只適用特定語言、平台或檔案類型 | 改條件載入，或移到語言包 |
+| 5 | 依據的機制已移除或改變 | 刪除或改寫 |
+
+**誰在什麼時候檢查**：發版 PM 在每個 minor 的版本檢討執行（`.claude/pm-rules/version-retrospective.md`〈Step 2 補充：自動載入規則抽樣〉），patch 不做。符合的條文列進版本檢討，要改的建票，改寫前先取得用戶同意。
+
+**邊界**：抽樣量不到沒有守衛的規則。第 2 條只看適用情境有沒有出現，不能用來判定規則有沒有效。
+
+---
+
+## 目標量、檢討線與上限
+
+| 項目 | 值（token） | 性質 |
+|------|------------|------|
+| 常駐上限 | `.claude/config/auto-load-budget.yaml` 的 `ceiling_history` 最後一列 | 每次減量合入後改為量測值加 1,000，只降不升 |
+| 檢討線 | 餘裕低於 1,500 | 建議值。guardian 印出提示時，發版 PM 在版本檢討建分析票 |
+| 常駐目標 | 15,000 | 建議值 |
+| 常駐最終上限 | 18,000 | 建議值 |
+| 單檔 | 常駐 2,000（CLAUDE.md 2,200），條件載入 2,500 | 建議值，人工核對，沒有機械檢查 |
+
+建議值由主控在 2026-12-29 拍板，沒有量測依據；逐檔改寫全部完成後，由當時的發版 PM 以實測重訂。
+
+---
+
 ## 寫入決策速查（新知識該放哪一層）
 
 > 本表為「自動載入層判定」的快速子集；完整載體分配（受眾 x 形態十載體地圖）見 `.claude/methodologies/knowledge-carrier-allocation-methodology.md`。
@@ -78,7 +147,7 @@
 - `.claude/rules/README.md` — 自動載入預算原則（上游判準）
 - `.claude/rules/core/document-writing-style.md` + `references/document-writing-style-details.md`「載入層邊界」 — 三明示適用範圍限定
 - `.claude/pm-rules/pm-quality-baseline.md` 規則 7 — 升級目的地預算閘門 + 升級即搬家
-- `.claude/hooks/file-size-guardian-hook.py` — 45k 預算機器量測（防回彈強制層）
+- `.claude/hooks/file-size-guardian-hook.py` — 常駐與條件載入的量測；上限值在 `.claude/config/auto-load-budget.yaml`
 
 ---
 

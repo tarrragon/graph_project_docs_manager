@@ -132,7 +132,7 @@ def test_session_registry_main_scan_reads_main_state(repos, tmp_path, capsys):
          patch.object(mod, "register_session"):
         assert mod.main() == 0
     out = capsys.readouterr().out
-    assert "現況：completed" in out
+    assert f"{TICKET_ID}（completed" in out and "in_progress" not in out
 
 
 def test_find_ticket_file_default_root_reads_main(repos):

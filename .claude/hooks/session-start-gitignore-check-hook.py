@@ -24,6 +24,8 @@ SessionStart 事件觸發時，檢查專案 .gitignore 是否涵蓋 .claude/ run
 """
 
 import json
+import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -54,7 +56,18 @@ from lib.ticket_lock_gitignore import (  # noqa: E402
     ticket_lock_required_entry,
 )
 
+from lib.project_declarations import (  # noqa: E402
+    format_notice,
+    unversioned_declarations,
+)
+
+from lib.framework_untrack import HEADER_PREFIX  # noqa: E402
+
 EXIT_SUCCESS = 0
+
+_FRAMEWORK_IGNORE = ".claude/.gitignore"
+INSTALL_FLAG = "--install"
+_GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 
 # 必要條目由 lib 的 required_gitignore_entries() 產生（manifest 的 GITIGNORE_EXPECTED
 # 加上非 sync 範疇的 GITIGNORE_EXTRA_ENTRIES）。project-init onboard 讀同一個函式，
@@ -373,6 +386,149 @@ def run_checks(
     return missing, tracked, gitignore_exists
 
 
+def check_declaration_notice(project_root: Path, logger) -> str:
+    """沒進版控的專案宣告檔提示；git 失敗時放行並回傳原因。"""
+    try:
+        found = unversioned_declarations(project_root)
+    except RuntimeError as e:
+        logger.warning("gitignore-check: 宣告檔版控檢查失敗（放行）: %s", e)
+        return f"[gitignore-check] 無法檢查專案宣告檔是否進版控：{e}"
+    logger.info("gitignore-check: unversioned %d declaration(s)", len(found))
+    return format_notice(found)
+
+
+def _git_read(
+    project_root: Path, args: List[str], stdin: Optional[bytes] = None,
+    ok_codes: Tuple[int, ...] = (0,),
+) -> List[bytes]:
+    """唯讀 git 查詢，回傳 NUL 分隔欄位；失敗拋 RuntimeError。
+
+    去掉繼承的 GIT_DIR 等變數，否則查到的是別的 repo 或 index。
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
+    try:
+        result = subprocess.run(
+            ["git", "--no-optional-locks", *args], cwd=str(project_root), env=env,
+            input=stdin, capture_output=True, timeout=10,
+        )
+    except (subprocess.TimeoutExpired, OSError) as e:
+        raise RuntimeError(f"git {args[0]} 無法執行：{e}") from e
+    if result.returncode not in ok_codes:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git {args[0]} 結束碼 {result.returncode}：{detail}")
+    return result.stdout.split(b"\0")[:-1]
+
+
+def _split_ignored_tracked(project_root: Path) -> Tuple[List[str], List[str]]:
+    """已忽略仍追蹤的 .claude/ 檔，分成（忽略清單命中的框架檔, 其他規則命中的檔）。
+
+    以命中來源區分，與遷移守衛（lib.framework_untrack）的放行判定一致：
+    專案自己的忽略規則蓋到的自建檔，不可建議停止追蹤。
+    """
+    paths = _git_read(
+        project_root, ["ls-files", "-z", "-ci", "--exclude-standard", "--", ".claude"]
+    )
+    if not paths:
+        return [], []
+    fields = _git_read(
+        project_root,
+        ["check-ignore", "--no-index", "-v", "-n", "-z", "--stdin"],
+        stdin=b"".join(path + b"\0" for path in paths),
+        ok_codes=(0, 1),
+    )
+    # 每個路徑四欄：來源、行號、樣式、路徑
+    framework: List[str] = []
+    others: List[str] = []
+    for source, path in zip(fields[::4], fields[3::4]):
+        target = framework if source == _FRAMEWORK_IGNORE.encode() else others
+        target.append(path.decode("utf-8", errors="replace"))
+    return framework, others
+
+
+def _tracked_note(project_root: Path, logger) -> str:
+    try:
+        framework, others = _split_ignored_tracked(project_root)
+    except RuntimeError as e:
+        logger.warning("gitignore-check: 已忽略仍追蹤檢查失敗（放行）: %s", e)
+        return f"[gitignore-check] 無法檢查框架檔是否仍被追蹤：{e}"
+    logger.info("gitignore-check: ignored-but-tracked %d framework file(s)", len(framework))
+    if not framework:
+        return ""
+    excludes = "".join(f" {shlex.quote(f':(exclude){path}')}" for path in others)
+    command = (
+        "git ls-files -z -ci --exclude-per-directory=.gitignore -- .claude"
+        f"{excludes} | git rm --cached -q --pathspec-from-file=- --pathspec-file-nul"
+    )
+    return (
+        f"[gitignore-check] {len(framework)} 個已忽略的框架檔仍被 git 追蹤"
+        f"（例：{'、'.join(framework[:3])}）。在主 checkout 的 main 執行 {command}，"
+        f"再 git add {_FRAMEWORK_IGNORE}，確認 git diff --cached --name-only "
+        "只列出這些檔與忽略清單後提交。"
+    )
+
+
+def _version_note(project_root: Path, header_line: str, logger) -> str:
+    """忽略清單標頭的版本（專案使用）與磁碟 VERSION（本機）不同時的提示。"""
+    expected, separator, _ = header_line[len(HEADER_PREFIX):].partition("（")
+    try:
+        if not separator or not expected.strip():
+            raise ValueError(f"{_FRAMEWORK_IGNORE} 首行解析不出版本")
+        installed = (project_root / ".claude" / "VERSION").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError) as e:
+        logger.warning("gitignore-check: 框架版本比對失敗（放行）: %s", e)
+        return f"[gitignore-check] 無法比對框架版本：{e}"
+    logger.info(
+        "gitignore-check: framework version disk=%s project=%s", installed, expected.strip()
+    )
+    if installed == expected.strip():
+        return ""
+    return (
+        f"[gitignore-check] 這台機器的框架是 {installed}，專案使用 {expected.strip()}。"
+        "關閉 session 後在專案根執行 uv run .claude/scripts/sync-claude-pull.py --install，"
+        "再重新啟動。"
+    )
+
+
+def framework_lock_notes(project_root: Path, logger) -> List[str]:
+    """框架不進版控的專案的兩項不連網檢查；只提示，不寫任何檔。
+
+    .claude/.gitignore 首行不是工具標頭（沒有遷移過）時完全不檢查。
+    """
+    ignore_file = project_root / _FRAMEWORK_IGNORE
+    if not ignore_file.exists():
+        return []
+    try:
+        content = ignore_file.read_bytes()
+    except OSError as e:
+        logger.warning("gitignore-check: 讀取 %s 失敗（放行）: %s", _FRAMEWORK_IGNORE, e)
+        return [f"[gitignore-check] 無法比對框架版本：讀不到 {_FRAMEWORK_IGNORE}（{e}）"]
+    if not content.startswith(HEADER_PREFIX.encode("utf-8")):
+        return []
+    header_line = content.split(b"\n", 1)[0].decode("utf-8", errors="replace")
+    tracked = _tracked_note(project_root, logger)
+    version = _version_note(project_root, header_line, logger)
+    # 框架檔仍被追蹤時 --install 會中止，故追蹤提示排在前面
+    if tracked and INSTALL_FLAG in version:
+        version += "框架檔仍被追蹤時 --install 會中止，先處理上一則。"
+    return [note for note in (tracked, version) if note]
+
+
+def append_notice(output: Dict[str, Any], notice: str) -> Dict[str, Any]:
+    """把提示接到 additionalContext（模型）與 systemMessage（使用者）；notice 為空原樣回傳。"""
+    if not notice:
+        return output
+    specific = output.get("hookSpecificOutput", {})
+    message = output.get("systemMessage")
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": specific.get("additionalContext", "") + notice + "\n",
+        },
+        "systemMessage": f"{message}\n{notice}" if message else notice,
+        "suppressOutput": False,
+    }
+
+
 def main() -> int:
     """主入口：讀 stdin（可忽略）→ 執行檢查 → 輸出 JSON。"""
     logger = setup_hook_logging("session-start-gitignore-check-hook")
@@ -395,6 +551,9 @@ def main() -> int:
     )
     retired = check_retired_entries(project_root, logger)
     output = build_hook_output(missing, tracked, gitignore_exists, retired)
+    output = append_notice(output, check_declaration_notice(project_root, logger))
+    for note in framework_lock_notes(project_root, logger):
+        output = append_notice(output, note)
     print(json.dumps(output, ensure_ascii=False, indent=2))
     logger.info(
         "gitignore-check hook 完成（missing=%d, tracked=%d, retired=%d, gitignore_exists=%s）",

@@ -5,7 +5,7 @@
 > **架構**：入口用二元過濾（快速縮小範圍），子路由用多路表格（直接對照選項）。
 >
 > **管理哲學**：主管的價值不在於解決問題的速度，而在於讓團隊的人力發揮到極致。
-> 詳見：.claude/rules/core/pm-role.md
+> 詳見：.claude/pm-rules/pm-role.md
 >
 > **適用對象**：本文件的行為限制僅適用於 rosemary-project-manager（主線程）。被派發的 subagent 依據自身職責定義執行，不受主線程行為限制。
 
@@ -85,7 +85,7 @@ Skill 是預建的專用工具，優先於代理人派發。
 > **觸發條件權威來源**：
 > - 通用原理（抽象類別）：`.claude/skills/wrap-decision/SKILL.md`「觸發條件」表格
 > - 本專案機器可讀條件（Hook/CLI 讀取）：`.claude/config/wrap-triggers.yaml`
-> - 本專案對應表（YAML/Hook/SKILL 三層映射）：`.claude/skills/wrap-decision/references/project-integration/triggers-alignment.md`
+> - YAML/Hook/SKILL 三層映射的對應表：屬各專案的 wrap-decision 落地層，consumer 可在該 skill 的 project-integration 目錄自建（同步時雙向排除，框架不提供）
 >
 > 本章節不複述條件以避免清單漂移（DRY 違反 → PC-066 教訓）。
 
@@ -122,6 +122,7 @@ Skill 是預建的專用工具，優先於代理人派發。
 |---------|---------|---------|
 | 所有派發前（強制） | 本檔案「Context 重度檢查層」 + dispatch-gate.md | 決策品質風險偵測 + 複雜度關卡 + Context Bundle + 並行化 |
 | 所有派發前（強制，主題層先於票層） | parallel-dispatch.md「主題層前置」 | 先選主題再選票：查主題佔用狀態、一 session 一主題、主題內再套既有五觸發條件與複雜度五維度分流 |
+| 選下一張票、排佇列、候選池分診 | work-selection-priority.md | 以重要與緊急兩軸決定先後；衍生票不因來源優先；由規劃方決定，不問用戶先做哪一張 |
 | 動作摩擦力評估（哲學層） | friction-management-methodology.md | 判斷動作應降低/保留/增加摩擦力（30 秒準則）。流程階段摩擦力曲線見同文件「開發流程階段的摩擦力曲線」章節 |
 | ANA/Debug/提案（強制 WRAP） | /wrap-decision | 分析、除錯、提案評估必須先 WRAP |
 | 反思迴路偵測（session ANA ≥ 3 / 鏈深度 ≥ 3 / 耗時 > 4 hr） | reflection-termination.md | 強制 AUQ 詢問終止，防止反思無限循環（Layer 3） |
@@ -219,7 +220,9 @@ Skill 是預建的專用工具，優先於代理人派發。
 
 ---
 
-**Last Updated**: 2026-06-18
+**Last Updated**: 2026-12-22
+**Version**: 9.9.0 — 路由表新增「選下一張票、排佇列、候選池分診」列，指向 `work-selection-priority.md`
+**Version**: 9.8.1 — WRAP 觸發條件權威來源的三層映射對應表改為描述性說法，移除指向 consumer 自建 project-integration 目錄的懸空路徑
 **Version**: 9.8.0 — 新增「Workflow vs Agent 決策路由」章節 + 路由表一列：四機制選擇決策樹、uniqueness axis 表、agentType 橋接摘要
 **Version**: 9.7.0 — 新增「認知接地雙層」結構（L_ground-before F 判斷協議 + L_ground-truth D 機械閘門 + 軸登錄協議）+ 路由表一列；詳細協議 / 承載機制 / 相容對照外移 `.claude/references/cognitive-grounding-layers.md`（遵決策閘門預算原則 lazy 化）
 

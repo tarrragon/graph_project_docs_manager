@@ -2,7 +2,7 @@
 
 各線以自動產生的衍生名稱（例如 `<repo>-3e`）互稱時，用戶切換終端機無法分辨哪一個 session 是哪條線。本檔規定：一個 session 只持有一條線、以線主題命名、線完結或轉階段時換 session，以及改名後必須同步的位置。
 
-**用語**：「協調票」指主控記錄各線目標與佇列的那張票；「現行佇列行」指協調票中 `**L<n> 現行佇列**（<session 名稱>）：<票序>` 格式的行，每條線以最後一行為準。看板與狀態列從現行佇列行取得線號與 session 名稱的對應。
+**用語**：「協調票」指主控記錄各線目標與佇列的那張票；「現行佇列行」指協調票中 `**L<n> 現行佇列**（<session 名稱>）：<票序>` 格式的行，每條線以最後一行為準。看板與狀態列從現行佇列行取得線號與 session 名稱的對應。票序中的票號一律可寫完整票號；協調票是舊格式時，同版本同波次可只寫序號（三位以上），協調票是新格式（`<標籤>-<流水號>`）時，同標籤可只寫流水號（四位以上）。
 
 **量測版本**（2026-10-20，macOS）：行為實測在 Claude Code 2.1.303 的行程上進行，依據是 sessions 檔的 `version` 欄位；CLI 說明與 binary 字串來自 2.1.304。改名與定址行為屬 Claude Code 內部實作，沒有相容承諾；升版後依本檔末的確認方式重新核對。
 
@@ -16,7 +16,7 @@
 | 以線主題命名 | 名稱要讓人一看就知道是哪條線的主題，格式只守下方的命名底線；要不要放線號、用中文或英文，由命名者自定 | 衍生名稱與線無關，用戶與各線只能靠記憶對照代號與線號 |
 | 主控線命名為「主控」，且長駐 | 名稱是「主控」的 session 就是主控線（用戶裁定，2026-10-31）。主控 session 長駐：不例行 `/clear` 或 `/compact`，也不比照一般線在線完結時換 session（SKILL.md〈開線與分線〉的換 session 分流不適用於主控）。例外清除後名稱不變，接續依 `line-continuity.md` §4。本專案沒有任何 session 叫「主控」時，不要自行認定，請用戶指定一個 session 並由用戶 `/rename 主控`。每個專案的主控都叫「主控」，本機同時有多個「主控」是常態，傳訊時依下方〈主控的定址〉以 ref 區分 | 例外清除後只能靠用戶提示才知道自己是主控；其他線也無法確定該向誰回報。主控若比照一般線換 session，協調脈絡每換一次就要從票面重建一次 |
 | 名稱與線不一致時，主控提醒用戶改名 | 某 session 的主軸換成另一條線時，請用戶 `/rename <新線主題>`；要開新 session 時，先告訴用戶新 session 的名稱。提醒時寫出具體名稱，判讀方式見 `line-continuity.md` §4 | 用戶與主控各自以為在討論同一條線，實際上不是同一條 |
-| 依主軸是否改變決定怎麼換 | 三種情況各有處置（用戶裁定，2026-11-03）：**主軸不變**（同一條線續做，包含轉階段、context 達門檻要交接）時，舊 session 收尾後，由用戶在原 session 執行 `/clear`，主控再傳訊重新派發；名稱不變，不關閉重開。**主軸改變**（session 改做另一條線）時，請用戶 `/rename <新線主題>`，或另開 `claude -n <新線主題>`。**線完結**（佇列寫上 `（無）`）時，收線後由用戶關閉 session | 主軸不變時關閉重開，用戶要多做開終端機、輸入指令兩步，名稱和線號也都沒變，換來的只是一個新 pid。`/clear` 已足以清掉前一階段的 context，名稱也照樣反映目前在做的事 |
+| 依有沒有在途工作決定怎麼換 | 用戶裁定（2026-12-24、2026-12-27）。**沒有在途工作**（沒有進行中的票、代理人、閘門）而換 session 要用戶動手時：主控收線（佇列行寫 `（無）`），依新佇列的內容取新名稱，請用戶關閉舊 session，再以 §2 的命令開新 session。**仍有在途工作而到 context 門檻**時：以 §2 命令啟動的線會自動壓縮，壓縮後重讀自己的票與佇列續做，不停派，也不請用戶動手。用戶要讓 session 改做另一條線時，請用戶 `/rename <新線主題>` | 在原 session `/clear` 續做，名稱與線號停在舊主題，用戶分不出是哪一段工作 |
 
 **命名底線**（用戶裁定，2026-10-20）：
 
@@ -25,6 +25,8 @@
 | 以線主題命名 | 名稱的用途就是讓用戶與各線不必對照代號就知道是哪條線 |
 | 本機唯一（「主控」除外） | `ListAgents` 列出本機所有專案的 session，其他專案可能已有同名的 session。改名後以 `ListAgents` 的自稱為準。依 2.1.304 的 binary 字串，撞名時 `/rename` 回應改為 `Session renamed to: <實際名稱> ("<要求的名稱>" is held by another live session on this machine)`，`nameSource` 記為 `collision`；但 2026-11-09 實測有兩個 `nameSource` 皆為 `user` 的「主控」並存，見〈主控的定址〉。「主控」不受本條約束：程式以這個字面判定主控（`scripts/master_resume_hint.py`、line-board 的 `contextJudge.ts` 與 `resumeNotice.ts`），每個專案的主控都要叫「主控」，同名改以 ref 區分 |
 | 不含全形右括號「）」與換行 | 現行佇列行以全形括號包住 session 名稱，看板解析時遇到第一個「）」就截斷；換行會讓佇列行斷成兩行 |
+| 不含空白與 shell 特殊字元 | `claude -n <名稱>` 不加引號時，空白之後的部分會變成 session 的第一則輸入 |
+| 依新佇列的內容取名 | 在舊名稱後加序數或字尾，看不出這條線在做什麼 |
 
 **實作限制**：名稱不要以「[6 到 12 位十六進位]」結尾（例如 `xxx [3fa9c1]`）。SendMessage 以 `<名稱> [<ref>]` 表示消歧義，這種名稱會被誤讀成 ref（依 2.1.304 binary 字串，未實測）。
 
@@ -66,7 +68,7 @@
 
 | 時機 | 方法 | 說明 |
 |------|------|------|
-| 開新 session | `claude -n <名稱>`（或 `--name`） | 首選。啟動就定名，不會先以衍生名稱對外一段時間 |
+| 開新 session | `claude -n <名稱> --autocompact 400k --settings '{"autoCompactEnabled":true}'` | 首選。啟動就定名。兩個自動壓縮參數只用在工作線，不改使用者的全域設定；主控不帶。在回覆中給用戶時整條放在獨立的程式碼區塊，名稱在同一則回覆的其他位置不緊接括號或標點 |
 | 已開啟的 session | 用戶在該 session 輸入 `/rename <名稱>`（別名 `/name`） | 這是內建 CLI 命令，模型無法自行觸發；需要時請用戶輸入 |
 
 **同一行程內換 session（例如 `/clear`）不換名**：名稱記在 `~/.claude/sessions/<pid>.json`，跟著行程走。實測：一個衍生名稱的行程在同一行程內換成新 session（sessionId 改變）後，名稱仍是原本的衍生名稱；當時換 session 的操作是否為 `/clear` 沒有記錄，`/clear` 的行為由 §5 第 3 步確認。2026-10-31 實測（2.1.314）：名稱來源為 `user`（以 `-n` 或 `/rename` 設定）的 session 執行 `/clear` 後，`sessionId` 換新，但 `name` 與 `nameSince` 都不變，判讀方式見 `line-continuity.md` §1。所以換線時要開新行程（`claude -n`），或請用戶 `/rename`；只在原行程換 session 的話，新 session 可能頂著前一條線的名稱。
@@ -87,27 +89,26 @@
 
 ## 4. 換 session 的步驟
 
-第 1 步三種情況都要做，第 2 步以後依主軸是否改變分流（判準見 §1〈依主軸是否改變決定怎麼換〉）。
+第 1 步都要做，第 2 步以後依情況分流（判準見 §1「依有沒有在途工作決定怎麼換」）。
 
 1. 舊 session 依 `wrap-up-and-handoff.md` §1 收尾：寫票面〈階段收尾狀態〉，把發現建成票，推送票面 commit。
 
-**主軸不變**（同一條線續做）：
+**沒有在途工作**：
 
-2. 用戶在原 session 執行 `/clear`。名稱跟著行程走，不必改名（§2〈同一行程內換 session 不換名〉）。
-3. 主控在協調票寫該線的現行佇列行（佇列有變動時才寫；名稱不變），再傳訊給同一個名稱重新派發，寫明線號、協調票與交接段位置。
-4. `/clear` 後的 session 只讀票面接手，不依賴清除前的對話。
-
-**主軸改變**（session 改做另一條線）：
-
-2. 用戶在原 session 輸入 `/rename <新線主題>`，或開新終端機以 `claude -n <新線主題>` 啟動。
-3. 主控在協調票寫該線新的目標行與現行佇列行（括號內填新名），再傳訊給新名稱指派線。
+2. 主控在協調票寫舊線的現行佇列行 `（無）`，再寫兩則用戶待辦：關閉舊 session、以 §2 的命令開新 session。
+3. 新名稱出現在 `ListAgents` 後，主控寫新線的目標行與現行佇列行，再傳訊指派。
 4. 新 session 只讀票面接手，不依賴舊 session 的對話。
+
+從收線到新 session 接手之間，主控先跑前置：重驗備妥、派實作、審查、把自己審查過且票面寫明工作區乾淨的分支送閘。結案留給新線。
+
+**session 改做另一條線**：
+
+2. 用戶在原 session 輸入 `/rename <新線主題>`。
+3. 主控在協調票寫該線新的目標行與現行佇列行（括號內填新名），再傳訊給新名稱指派線。
 
 另開新 session 的話，舊 session 收尾後就關閉。不要讓它繼續持有線，否則兩個 session 都在 `ListAgents` 裡，主控和各線傳訊時可能選錯對象。
 
 **線完結**：佇列寫上 `（無）` 後，請用戶關閉 session，不必 `/clear`。
-
-主控給用戶的指令要對應情況：主軸不變時只寫「在〈名稱〉session 執行 `/clear`」，不寫「關掉舊的再 `claude -n` 同名開新的」。
 
 ---
 
@@ -123,7 +124,7 @@
 
 ## 6. 狀態列
 
-`scripts/statusline_lane.py` 在內層狀態列輸出前加一行 `L<n> │ <名稱>`，讓用戶切換終端機時辨認 session 所屬的線。名稱取 statusLine stdin 的 `session_name`（`/rename` 或 `-n` 設定後才出現），缺席時以 `session_id` 對 `~/.claude/sessions/*.json` 的 `sessionId` 取 `name`。線號從協調票 `## Solution` 段的現行佇列行取得（協調票由 `coordination_ticket.py` 自動解析：active 版本中 frontmatter 帶 `coordination: true` 且 `status: in_progress` 的票；0 張或多張時省略線號並寫一行 stderr；解析由 `scripts/queue_line.py` 負責，與看板 `lanes.ts` 共用 `line-board/tests/queue-line-cases.json` 案例：每線取最後一行；只顯示現行線，票序為 `（結束）`、`（無）`、以它們或「無（」開頭附說明、或拆不出任何票號（空白、只有分隔符、只有文字）的線都不算；名稱精確比對；一個名稱對到多條線時列 `L6·L13`）。對不到線時只印名稱，名稱也沒有時不印前綴。任何解析失敗只省略前綴，內層狀態列照常輸出。
+`scripts/statusline_lane.py` 在內層狀態列輸出前加一行 `L<n> │ <名稱>`，讓用戶切換終端機時辨認 session 所屬的線。名稱取 statusLine stdin 的 `session_name`（`/rename` 或 `-n` 設定後才出現），缺席時以 `session_id` 對 `~/.claude/sessions/*.json` 的 `sessionId` 取 `name`。線號從協調票 `## Solution` 段的現行佇列行取得（協調票由 `coordination_ticket.py` 自動解析：先找 active 版本，沒有時找 planned 版本，取 frontmatter 帶 `coordination: true` 且 `status: in_progress` 的票；0 張或多張時省略線號並寫一行 stderr；解析由 `scripts/queue_line.py` 負責，與看板 `lanes.ts` 共用 `line-board/tests/queue-line-cases.json` 案例：每線取最後一行；只顯示現行線，票序為 `（結束）`、`（無）`、以它們或「無（」開頭附說明、或拆不出任何票號（空白、只有分隔符、只有文字）的線都不算；名稱精確比對；一個名稱對到多條線時列 `L6·L13`）。對不到線時只印名稱，名稱也沒有時不印前綴。任何解析失敗只省略前綴，內層狀態列照常輸出。
 
 **預設啟用**：框架的 `.claude/settings.json` 已設定 `statusLine`，隨 sync 進入每個 consumer 專案，不需另外啟用。專案層設定優先於全域設定，所以這行設定會取代全域 `statusLine`；全域那條命令改由本腳本當作內層呼叫，原本的顯示內容仍在，只是前面多一行前綴。
 
@@ -133,6 +134,7 @@
 |------|------|------|
 | 定位腳本 | 取 `CLAUDE_PROJECT_DIR`，缺席時改讀 stdin 的 `workspace.project_dir` | 不依賴啟動目錄（在子目錄開 session 也找得到），也不寫死本機絕對路徑 |
 | 腳本失敗時 | 腳本缺席、專案目錄解析不出、或以非零結束碼結束，改把同一份 stdin 交給全域 `statusLine.command` | 前綴是附加品；腳本出錯時狀態列退回全域內容，不整條消失 |
+| 取得解譯器 | 一律經 `uv run --no-project --quiet python`，並設 `PYTHONUTF8=1` | Windows 的 `python3` 可能是 Microsoft Store 替身，一執行就失敗；命令內的退回步驟也用同一個方式，否則會一起失敗 |
 
 命令契約由 `tests/test_statusline_settings.py` 守住（直接以 `/bin/sh` 執行 settings.json 中的命令字串，含腳本缺席、專案目錄解析不出、腳本崩潰三個該退回的對照輸入）。
 
@@ -153,7 +155,7 @@
 {
   "statusLine": {
     "type": "command",
-    "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/skills/multi-session-orchestration/scripts/statusline_lane.py\" --coord-ticket <協調票路徑>"
+    "command": "uv run --no-project --quiet python \"$CLAUDE_PROJECT_DIR/.claude/skills/multi-session-orchestration/scripts/statusline_lane.py\" --coord-ticket <協調票路徑>"
   }
 }
 ```

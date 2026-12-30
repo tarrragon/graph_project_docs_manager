@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.9"
 # dependencies = ["pyyaml"]
@@ -61,8 +61,9 @@ Registry Schema 契約：見 .claude/lib/pm_registry.py 模組 docstring（SSOT�
 
 import json
 import sys
+from collections import Counter
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -88,6 +89,7 @@ from lib.hook_ticket import find_ticket_file, parse_ticket_frontmatter
 
 HOOK_NAME = "session-registry-start-hook"
 EXIT_SUCCESS = 0
+SESSION_ID_PREFIX_LENGTH = 8
 
 # 與 .claude/skills/ticket/ticket_system/constants.py 的 TERMINAL_STATUSES
 # 對齊（本檔 uv script dependencies 僅宣告 pyyaml，不耦合 skills/ 套件，
@@ -159,17 +161,31 @@ def _resolve_ticket_status(ticket_id: str, project_root: Path, logger) -> str:
 _classify_ownership = classify_ownership
 
 
-def _format_candidate_line(entry: Dict, ticket_status: str, ownership: str) -> str:
-    name = entry.get("name") or entry.get("agent_description") or "(未命名)"
-    ticket_id = entry.get("ticket_id") or "(無)"
-    session_id = entry.get("session_id") or "(無)"
-    reclaimable = "可清" if ticket_status in TERMINAL_TICKET_STATUSES else "非終止狀態，可能仍在等待下一輪派發"
-    ownership_label = _OWNERSHIP_LABELS.get(ownership, ownership)
-    action = _OWNERSHIP_ACTIONS.get(ownership, "")
+def _format_group(ownership: str, rows: List[Tuple[Dict, str]]) -> str:
+    """同一歸屬的候選合為兩行：清單一行、處置一行。rows 為 (entry, ticket 現況)。"""
+    names = Counter(
+        entry.get("name") or entry.get("agent_description") or "(未命名)"
+        for entry, _ in rows
+    )
+    sessions = dict.fromkeys(
+        (entry.get("session_id") or "(無)")[:SESSION_ID_PREFIX_LENGTH]
+        for entry, _ in rows
+    )
+    tickets = []
+    for entry, status in rows:
+        if not entry.get("ticket_id"):
+            continue
+        reclaimable = "可清" if status in TERMINAL_TICKET_STATUSES else "非終止狀態，可能仍在等待下一輪派發"
+        tickets.append(f"{entry['ticket_id']}（{status}，{reclaimable}）")
+    without_ticket = len(rows) - len(tickets)
+    if without_ticket:
+        tickets.append(f"無票號 {without_ticket} 筆")
+
+    name_text = "、".join(f"{name}×{count}" for name, count in names.items())
     return (
-        f"- {name}｜ticket {ticket_id}（現況：{ticket_status}，{reclaimable}）｜"
-        f"{ownership_label}（session {session_id}）\n"
-        f"  處置：{action}"
+        f"- {_OWNERSHIP_LABELS.get(ownership, ownership)}：{len(rows)} 筆（{name_text}）"
+        f"｜session {'、'.join(sessions)}｜ticket {'、'.join(tickets)}\n"
+        f"  處置：{_OWNERSHIP_ACTIONS.get(ownership, '')}"
     )
 
 
@@ -198,7 +214,7 @@ def scan_idle_agents(
     registry_available = not registry_data.get(DEGRADED_READ_KEY, False)
     registry_sessions = registry_data.get("sessions", {}) or {}
 
-    lines: List[str] = []
+    groups: Dict[str, List[Tuple[Dict, str]]] = {}
     for entry in candidates:
         ticket_status = _resolve_ticket_status(
             entry.get("ticket_id") or "", project_root, logger
@@ -209,12 +225,16 @@ def scan_idle_agents(
             registry_sessions,
             registry_available,
         )
-        lines.append(_format_candidate_line(entry, ticket_status, ownership))
+        groups.setdefault(ownership, []).append((entry, ticket_status))
+
+    # 依 _OWNERSHIP_LABELS 鍵序輸出；未列名的歸屬值排在最後，不得漏列
+    ordered = [k for k in _OWNERSHIP_LABELS if k in groups]
+    ordered += [k for k in groups if k not in _OWNERSHIP_LABELS]
 
     return (
         "## idle agent 回收掃描（{} 筆候選，唯讀回報，未執行任何 TaskStop）\n\n"
-        .format(len(lines))
-        + "\n".join(lines)
+        .format(len(candidates))
+        + "\n".join(_format_group(k, groups[k]) for k in ordered)
         + "\n\n續用/放生完整判準見 "
         "`.claude/references/parallel-dispatch-agent-lifecycle-details.md`"
         "「idle agent 回收 SOP」，不另立平行判準。"

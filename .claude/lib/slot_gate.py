@@ -36,8 +36,11 @@ heavy 命令（全套件測試、編譯）以 flock 取得全機名額後才執�
   SLOT_STALL_SECONDS 即視同離場（順位不計、不刪其排隊檔，並寫一行 stderr）。恢復後第一輪更新心跳即重新計入，
   與新排頭同時 flock 由核心互斥。
 - CLAUDE_SLOT_WAIT_LIMIT、CLAUDE_SLOT_NOTICE_INTERVAL、CLAUDE_SLOT_STALL_SECONDS（秒）可覆寫等待上限、提示間隔與停住門檻（測試用）。
+- Windows：鎖改用 msvcrt.locking（鎖檔第一個位元組），程序存活改以 OpenProcess 查詢，無 load 資訊。
+  目錄只檢查「是目錄且非 symlink」，略過擁有者與權限位檢查：Windows 沒有 getuid，st_mode 的群組與其他人
+  位元不反映 ACL，照 POSIX 判斷會一律不通過。預設目錄在使用者家目錄下，存取控制由家目錄的 ACL 承擔。
+  O_NOFOLLOW 不存在，開檔時不帶此旗標。
 """
-import fcntl
 import contextlib
 import json
 import os
@@ -48,7 +51,22 @@ import sys
 import time
 from typing import Callable, List, Optional, Tuple
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # Windows：改走 msvcrt
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None  # POSIX：走 fcntl
+
+# Windows 沒有此旗標，以 0 代入等於不帶
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
 SLOT_WAIT_EXIT_CODE = 125
+# 放棄等待時單獨印一行的標記：命令自己也可能以 125 結束，呼叫端靠這一行區分。
+# 不接在說明訊息結尾，因為說明含持有者的命令文字，可能換行
+SLOT_REFUSED_MARK = "[slot-refused]"
 # 同時執行的 heavy 命令數（全機）；2026-10-14 swap 耗盡事件後定為 1
 SLOT_COUNT = 1
 # 持有者超出自身預估的容忍秒數：超過代表持有者異常久，與其無限掛起不如回報讓呼叫端決策
@@ -96,20 +114,59 @@ HELD_ENV = "CLAUDE_SLOT_HELD_BY"
 HELD_CHILD_WAIT_LIMIT_SECONDS = 30
 
 
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def try_lock(fd: int) -> bool:
+    """非阻塞取得 fd 的獨占鎖；已被他方持有回 False，其他失敗拋 OSError。fd 須為剛開啟（位置在 0）。"""
+    if fcntl is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+    if msvcrt is None:
+        raise OSError("此平台沒有 fcntl 也沒有 msvcrt，無法取得檔案鎖")
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except PermissionError:
+        return False  # EACCES：該位元組已被他方鎖住
+    return True
+
+
+def lock_blocking(fd: int) -> None:
+    """等到取得 fd 的獨占鎖為止。"""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+    # 不用 msvcrt.LK_LOCK：它重試 10 次後就拋錯，不是一直等
+    while not try_lock(fd):
+        time.sleep(SLOT_POLL_INTERVAL)
+
+
+def close_locked(fd: int) -> None:
+    """釋放鎖並關閉 fd。Windows 關閉 fd 後由系統釋放鎖的時點不保證，故先明確解鎖。"""
+    if fcntl is None and msvcrt is not None:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass  # 沒有持有鎖（取鎖失敗後的關閉），無需解鎖
+    os.close(fd)
+
+
 def _all_slots_busy(directory: str) -> bool:
     """每個名額的鎖檔目前都被某程序持有（不符合即立刻放回剛取得的鎖）。"""
     for index in range(SLOT_COUNT):
         try:
-            fd = os.open(os.path.join(directory, f"heavy-slot-{index}.lock"), os.O_RDWR | os.O_NOFOLLOW)
+            fd = os.open(os.path.join(directory, f"heavy-slot-{index}.lock"), os.O_RDWR | _O_NOFOLLOW)
         except OSError:
             return False  # 鎖檔不存在或不可開：沒有人持有
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return False
-        except BlockingIOError:
-            pass  # 此名額有人持有，檢查下一個
+            if try_lock(fd):
+                return False
         finally:
-            os.close(fd)
+            close_locked(fd)
     return True
 
 
@@ -198,6 +255,8 @@ def _prepare_dir(directory: str) -> None:
     info = os.lstat(directory)  # lstat 不跟隨 symlink
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
         raise PermissionError(f"{directory} 不是一般目錄（symlink 或其他類型），不使用")
+    if _is_windows():
+        return  # 擁有者與權限位在 Windows 無對應，理由見檔頭〈Windows〉
     if info.st_uid != _owner_uid():
         raise PermissionError(f"{directory} 不屬於目前使用者，不使用")
     if info.st_mode & 0o077:
@@ -215,7 +274,37 @@ def _holder_path(directory: str, index: int) -> str:
     return os.path.join(directory, f"heavy-slot-{index}.holder.json")
 
 
+_SYNCHRONIZE = 0x00100000
+_ERROR_INVALID_PARAMETER = 87
+_WAIT_OBJECT_0 = 0
+
+
+def _windows_pid_gone(pid: int) -> bool:
+    """以 OpenProcess 查詢 pid；確定不存在或已結束才回 True，無權限或無法判定視為存在。"""
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    # 明寫型別：handle 在 64 位元系統是指標寬度，用預設的 int 會截斷
+    kernel32.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+    kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    handle = kernel32.OpenProcess(_SYNCHRONIZE, 0, pid)
+    if not handle:
+        return ctypes.get_last_error() == _ERROR_INVALID_PARAMETER
+    try:
+        # 已結束但仍有 handle 未關的程序也開得起來，須再查是否已進入結束狀態
+        return kernel32.WaitForSingleObject(handle, 0) == _WAIT_OBJECT_0
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _pid_gone(pid: int) -> bool:
+    """pid 確定不存在才回 True；存活、無權限或無法判定一律回 False。"""
+    if _is_windows():
+        # 不可用 os.kill(pid, 0)：Windows 上 0 等於 CTRL_C_EVENT，會送出 Ctrl+C
+        return _windows_pid_gone(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -225,12 +314,22 @@ def _pid_gone(pid: int) -> bool:
     return False
 
 
+_LOAD_UNAVAILABLE = "不可得"
+
+
+def _load_text() -> str:
+    """load 的文字形式；平台沒有 getloadavg（Windows）回「不可得」，讀取失敗照拋 OSError。"""
+    if not hasattr(os, "getloadavg"):
+        return _LOAD_UNAVAILABLE
+    return "/".join(f"{x:.2f}" for x in os.getloadavg())
+
+
 def _current_load() -> str:
     """當下 load（每次印出時重新取，不沿用持有者記錄的值）。"""
     try:
-        return "/".join(f"{x:.2f}" for x in os.getloadavg())
+        return _load_text()
     except OSError:
-        return "不可得"
+        return _LOAD_UNAVAILABLE
 
 
 def describe_holder(directory: str) -> str:
@@ -249,15 +348,36 @@ def describe_holder(directory: str) -> str:
     return "持有者資訊暫不可讀"
 
 
-def _write_holder(directory: str, index: int, command: List[str], estimate: float) -> Optional[str]:
+def read_holders(directory: str) -> List[Tuple[str, Optional[dict]]]:
+    """列出每個存在的 holder 檔：(路徑, 內容)；檔案存在但讀不出 dict 時內容為 None。
+
+    供 reference-transaction 守衛判斷閘門是否持有名額；檔不存在的名額不列入。
+    """
+    out = []  # type: List[Tuple[str, Optional[dict]]]
+    for index in range(SLOT_COUNT):
+        path = _holder_path(directory, index)
+        if not os.path.lexists(path):
+            continue
+        try:
+            with open(path) as fh:
+                info = json.load(fh)
+            out.append((path, info if isinstance(info, dict) else None))
+        except (OSError, ValueError):
+            out.append((path, None))
+    return out
+
+
+def _write_holder(directory: str, index: int, command: List[str], estimate: float,
+                  extra: Optional[dict] = None) -> Optional[str]:
     path = _holder_path(directory, index)
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
         entry = {"pid": os.getpid(), "cwd": os.getcwd(), "command": command,
                  "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                  "started_epoch": time.time(), "estimate": estimate,
-                 "load": "/".join(f"{x:.2f}" for x in os.getloadavg())}
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                 "load": _load_text()}
+        entry.update(extra or {})
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as fh:
             json.dump(entry, fh)
         os.replace(tmp, path)
@@ -318,7 +438,7 @@ def _enqueue(directory: str, command: List[str], estimate: float, extra: Optiona
         seq = max([s for s, _ in _live_queue(directory)] + [0]) + 1
         name = f"queue-{seq:012d}-{os.getpid()}.json"
         try:
-            fd = os.open(os.path.join(directory, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            fd = os.open(os.path.join(directory, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
         except FileExistsError:
             continue  # 他人同時取得同一序號
         with os.fdopen(fd, "w") as fh:
@@ -344,6 +464,24 @@ def list_waiting(directory: str) -> List[dict]:
     return out
 
 
+def command_present(directory: str, command_head: str) -> bool:
+    """排隊中（心跳未過期）或持有中且 pid 存活的命令，是否有 command[0] 等於 command_head 者。
+
+    供定期全套件讓位判定。鎖目錄不存在回 False；其他讀目錄失敗照拋 OSError。
+    """
+    def matches(info) -> bool:
+        command = info.get("command") if isinstance(info, dict) else None
+        return isinstance(command, list) and command[:1] == [command_head]
+
+    try:
+        if any(matches(w) for w in list_waiting(directory)):
+            return True
+    except FileNotFoundError:
+        return False
+    return any(matches(info) and isinstance(info.get("pid"), int) and not _pid_gone(info["pid"])
+               for _path, info in read_holders(directory))
+
+
 def queue_entry_alive(directory: str, name: str) -> bool:
     """排隊檔仍存在且其 pid 存活。"""
     m = _QUEUE_RE.match(name)
@@ -364,7 +502,7 @@ def write_sidecar(directory: str, kind: str, pid: int, key: str, data: dict) -> 
     path = _sidecar_path(directory, kind, pid, key)
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as fh:
             json.dump(data, fh)
         os.replace(tmp, path)
@@ -537,12 +675,10 @@ def estimate_wait(directory: str, name: str) -> Tuple[int, float]:
 def _try_acquire(directory: str) -> Optional[Tuple[int, int]]:
     """依序嘗試各名額；回 (fd, index) 或 None。"""
     for index in range(SLOT_COUNT):
-        fd = os.open(os.path.join(directory, f"heavy-slot-{index}.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fd = os.open(os.path.join(directory, f"heavy-slot-{index}.lock"), os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o600)
+        if try_lock(fd):
             return fd, index
-        except BlockingIOError:
-            os.close(fd)
+        os.close(fd)
     return None
 
 
@@ -559,7 +695,7 @@ class SlotHold:
                 os.unlink(self.holder_path)
             except OSError:
                 pass  # 資訊檔已不存在；鎖由 close 釋放，不影響正確性
-        os.close(self.fd)
+        close_locked(self.fd)
 
     def set_estimate(self, seconds: float) -> None:
         """改寫持有者檔的預估持有秒數（批次合併後依候選套件聯集重估）；失敗只警告。"""
@@ -570,7 +706,7 @@ class SlotHold:
             with open(self.holder_path) as fh:
                 info = json.load(fh)
             info["estimate"] = float(seconds)
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "w") as fh:
                 json.dump(info, fh)
             os.replace(tmp, self.holder_path)
@@ -582,7 +718,8 @@ def acquire_slot(command: List[str],
                  interrupted: Callable[[], Optional[int]],
                  label: str = "run-with-timeout",
                  estimate_seconds: Optional[float] = None,
-                 queue_extra: Optional[dict] = None) -> Tuple[Optional[SlotHold], Optional[int]]:
+                 queue_extra: Optional[dict] = None,
+                 holder_extra: Optional[dict] = None) -> Tuple[Optional[SlotHold], Optional[int]]:
     """排隊取得名額；回 (SlotHold 或 None, 提前結束碼或 None)。
 
     interrupted 回傳等待期間收到的訊號編號（無則 None）。label 為提示行前綴，讓不同呼叫端的等待提示可區分來源。estimate_seconds 為本次預計持有秒數（未傳用命令預設值），供後方排隊者估算等待。持有者為 None 且無結束碼表示閘門失效而略過。
@@ -622,18 +759,20 @@ def acquire_slot(command: List[str],
                 if waited >= WAITED_REPORT_THRESHOLD:
                     _warn(f"取得名額，已等待 {waited:.1f} 秒", label)
                 _remove_stale_tmp(directory)
-                return SlotHold(fd, _write_holder(directory, index, command, estimate)), None
+                return SlotHold(fd, _write_holder(directory, index, command, estimate, holder_extra)), None
             signum = interrupted()
             if signum is not None:
                 return None, 128 + signum
             now = time.monotonic()
             if capped and now - waited_since >= limit:
                 _warn(f"等待名額超過 {limit:g} 秒，放棄執行。{describe_holder(directory)}", label)
+                _warn(SLOT_REFUSED_MARK, label)
                 return None, SLOT_WAIT_EXIT_CODE
             running = _holder_overrun(directory)
             if running is not None and running[0] - running[1] > limit:
                 _warn(f"持有者已持有 {running[0]:.0f} 秒，超出自身預估 {running[1]:.0f} 秒逾 {limit:g} 秒，"
                       f"疑似卡住，放棄等待。{describe_holder(directory)}", label)
+                _warn(SLOT_REFUSED_MARK, label)
                 return None, SLOT_WAIT_EXIT_CODE
             if now >= next_notice:
                 _, remaining = estimate_wait(directory, queue_name)

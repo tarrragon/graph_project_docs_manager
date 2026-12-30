@@ -8,10 +8,16 @@ hook-dispatcher 測試
 """
 
 import importlib.util
+import io
 import json
+import logging
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tomllib
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -25,6 +31,23 @@ disp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(disp)
 
 HookResult = disp.HookResult
+
+# 改為分派前 settings.json 的 UserPromptSubmit 註冊順序
+USER_PROMPT_SUBMIT_HOOKS = [
+    "hooks/command-entrance-gate-hook.py",
+    "hooks/prompt-submit-hook.py",
+    "hooks/language-guard-hook.py",
+    "skills/ticket/hooks/handoff-prompt-reminder-hook.py",
+    "hooks/parallel-suggestion-hook.py",
+    "hooks/dispatch-stall-reminder-hook.py",
+    "hooks/process-skip-guard-hook.py",
+    "hooks/dispatch-count-guard-hook.py",
+    "hooks/auq-option-pattern-detector-hook.py",
+    "skills/wrap-decision/hooks/wrap-decision-tripwire-hook.py",
+    "hooks/session-registry-heartbeat-hook.py",
+    "hooks/hook-nonblocking-error-relay-hook.py",
+    "hooks/deferred-stop-reminder-inject-hook.py",
+]
 
 
 def _deny_json(reason, level="deny"):
@@ -401,6 +424,165 @@ class TestChildProcessOutputIsolation:
         assert (os.fstat(1).st_ino, os.fstat(2).st_ino) == before
 
 
+# ---------- 無 SIGALRM 平台（Windows，#161） ----------
+
+class TestNoSigalrmWatchdog:
+    BUDGET = INPROC_BUDGET
+
+    def test_runs_inprocess_without_fallback(self, tmp_path, monkeypatch):
+        """無 SIGALRM 時 hook 在同程序執行，不經例外退回子程序"""
+        monkeypatch.delattr(disp.signal, "SIGALRM", raising=False)
+        monkeypatch.delattr(disp.signal, "setitimer", raising=False)
+
+        def no_fallback(*a, **k):
+            raise AssertionError("不應退回子程序")
+        monkeypatch.setattr(disp, "run_subprocess", no_fallback)
+        probe = _pid_probe(tmp_path)
+        r = disp.dispatch([probe], "{}", tmp_path, self.BUDGET)[0]
+        _assert_ran_in_process(r)
+
+    def test_with_sigalrm_behaviour_unchanged(self, tmp_path):
+        """對照：有 SIGALRM 時仍由 SIGALRM 中斷單支，分派器不被結束"""
+        if not disp._has_sigalrm():
+            pytest.skip("平台無 SIGALRM")
+        hang = _write_hook(tmp_path, "hang", "import time\ntime.sleep(5)\n")
+        hang["timeout"] = 0.3
+        rs = disp.dispatch([hang, _pid_probe(tmp_path)], "{}", tmp_path, self.BUDGET)
+        assert rs[0].error and "逾時" in rs[0].error
+        _assert_ran_in_process(rs[1])
+
+    # 子程序驅動：刪掉 SIGALRM 後經 run_group 執行；逾時收尾以 os._exit 結束，不能在測試程序內跑
+    PREAMBLE = (
+        "import importlib.util, sys, signal\n"
+        "from pathlib import Path\n"
+        "del signal.SIGALRM\n"
+        "del signal.setitimer\n"
+        "spec = importlib.util.spec_from_file_location('d', sys.argv[1])\n"
+        "d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)\n"
+        "root = Path(sys.argv[2])\n"
+    )
+    RUN_GROUP = (
+        "code, out, err = d.run_group('PreToolUse:Bash', '{}', root / 'registry.json', root)\n"
+        "sys.stdout.write(out); sys.stderr.write(err)\n"
+        "sys.exit(code)\n"
+    )
+    HANG = "import time\ntime.sleep(30)\n"
+    CLOSED_MARK = "# run_hook_safely(main, 'g', fail_closed=True)\n"
+    SAY_OK = "import sys\nsys.stderr.write('second-ran')\n"
+    BLOCK_EXIT2 = "import sys\nsys.stderr.write('guard-reason')\nsys.exit(2)\n"
+    BLOCK_JSON = "print({!r})\n".format(_deny_json("guard-reason"))
+
+    def _hang(self, tmp_path, body=None, name="hang"):
+        entry = _write_hook(tmp_path, name, body or self.HANG)
+        entry["timeout"] = 0.5
+        return entry
+
+    def _drive(self, tmp_path, body):
+        return subprocess.run(
+            [sys.executable, "-c", self.PREAMBLE + body, str(HOOKS_DIR / "hook-dispatcher.py"), str(tmp_path)],
+            capture_output=True, text=True, timeout=20)
+
+    def _run_without_sigalrm(self, tmp_path, entries):
+        (tmp_path / "registry.json").write_text(json.dumps(
+            {"groups": {"PreToolUse:Bash": {"budget": 600, "hooks": entries}}}), encoding="utf-8")
+        return self._drive(tmp_path, self.RUN_GROUP)
+
+    def test_hung_advisory_hook_exit_1_and_rest_still_run(self, tmp_path):
+        p = self._run_without_sigalrm(tmp_path, [
+            self._hang(tmp_path), _write_hook(tmp_path, "second", self.SAY_OK)])
+        assert p.returncode == 1, p.stderr
+        assert "second-ran" in p.stderr
+        assert "逾時" in p.stderr and "可重試" in p.stderr and "[hang]" in p.stderr
+
+    def test_user_prompt_submit_timeout_is_exit_1_and_other_eleven_outputs_survive(self, tmp_path):
+        entries = [_write_hook(tmp_path, "h%02d" % i, "print('out-%02d')\n" % i) for i in range(11)]
+        entries.insert(1, self._hang(tmp_path))
+        (tmp_path / "registry.json").write_text(json.dumps(
+            {"groups": {"UserPromptSubmit": {"budget": 600, "hooks": entries}}}), encoding="utf-8")
+        p = self._drive(tmp_path, self.RUN_GROUP.replace("PreToolUse:Bash", "UserPromptSubmit"))
+        assert p.returncode == 1, p.stderr
+        assert [i for i in range(11) if "out-%02d" % i not in p.stdout] == []
+
+    def test_hung_fail_closed_guard_still_exit_2(self, tmp_path):
+        p = self._run_without_sigalrm(tmp_path, [
+            self._hang(tmp_path, self.HANG + self.CLOSED_MARK), _write_hook(tmp_path, "second", self.SAY_OK)])
+        assert p.returncode == 2, p.stderr
+        assert "second-ran" in p.stderr
+
+    @pytest.mark.parametrize("guard_body", [BLOCK_EXIT2, BLOCK_JSON], ids=["exit2", "json_deny"])
+    def test_guard_after_hung_advisory_hook_still_blocks_with_reason(self, tmp_path, guard_body):
+        p = self._run_without_sigalrm(tmp_path, [
+            _write_hook(tmp_path, "first", "pass\n"), self._hang(tmp_path),
+            _write_hook(tmp_path, "guard", guard_body)])
+        assert p.returncode == 2, p.stderr
+        assert "[guard] guard-reason" in p.stderr
+
+    @pytest.mark.parametrize("guard_body", [BLOCK_EXIT2, BLOCK_JSON], ids=["exit2", "json_deny"])
+    def test_guard_before_hung_advisory_hook_keeps_blocking(self, tmp_path, guard_body):
+        p = self._run_without_sigalrm(tmp_path, [
+            _write_hook(tmp_path, "guard", guard_body), self._hang(tmp_path)])
+        assert p.returncode == 2, p.stderr
+        assert "[guard] guard-reason" in p.stderr
+
+    def test_merged_json_uses_group_event(self, tmp_path):
+        other = json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "ctx"}})
+        p = self._run_without_sigalrm(tmp_path, [
+            _write_hook(tmp_path, "ctx", "print({!r})\n".format(other)), self._hang(tmp_path)])
+        hso = json.loads(p.stdout)["hookSpecificOutput"]
+        assert hso == {"hookEventName": "PreToolUse", "additionalContext": "ctx"}
+
+    def test_later_hooks_do_not_see_hung_hook_env_and_cwd(self, tmp_path):
+        mutate = "import os, time\nos.environ['DISP_LEAK']='1'\nos.chdir('/')\ntime.sleep(30)\n"
+        probe = ("import os, sys\n"
+                 "sys.stderr.write('leak=%s cwd=%s' % (os.environ.get('DISP_LEAK'), os.getcwd()))\n")
+        p = self._run_without_sigalrm(tmp_path, [
+            self._hang(tmp_path, mutate), _write_hook(tmp_path, "probe", probe)])
+        assert "leak=None cwd=" + os.getcwd() in p.stderr, p.stderr
+
+    def test_second_timeout_in_tail_and_missing_file_are_reported(self, tmp_path):
+        p = self._run_without_sigalrm(tmp_path, [
+            self._hang(tmp_path), self._hang(tmp_path, name="hang2"), {"path": "nope.py"}])
+        assert p.returncode == 1, p.stderr
+        assert "[hang2] 分派器: 逾時" in p.stderr and "[nope] 分派器: hook 檔案不存在" in p.stderr
+
+    BROKEN = "import no_such_module_disp_test\n"
+
+    def test_broken_fail_closed_guard_after_hung_hook_blocks(self, tmp_path):
+        """正向對照：守衛載入失敗代表判定未完成，不得因逾時收尾改走子程序而放行"""
+        p = self._run_without_sigalrm(tmp_path, [
+            self._hang(tmp_path), _write_hook(tmp_path, "guard", self.BROKEN + self.CLOSED_MARK)])
+        assert p.returncode == 2, p.stderr
+        assert "no_such_module_disp_test" in p.stderr
+        assert "[guard] 分派器: 子程序結束碼 1" in p.stderr
+
+    @pytest.mark.parametrize("has_broken_advisory", [True, False], ids=["broken_advisory", "hang_only"])
+    def test_advisory_failures_after_timeout_stay_exit_1(self, tmp_path, has_broken_advisory):
+        entries = [self._hang(tmp_path)]
+        if has_broken_advisory:
+            entries.append(_write_hook(tmp_path, "advisory", self.BROKEN))
+        p = self._run_without_sigalrm(tmp_path, entries)
+        assert p.returncode == 1, p.stderr
+
+    def test_hook_finishing_after_expiry_does_not_override_settlement(self, tmp_path):
+        """逾時那支在收尾期間自己結束：主執行緒停住，結束碼與輸出仍由收尾決定"""
+        late = _write_hook(tmp_path, "late", "import time\ntime.sleep(1)\n")
+        late["timeout"] = 0.3
+        slow = _write_hook(tmp_path, "slow", "import sys, time\ntime.sleep(2)\nsys.stderr.write('slow-done')\n")
+        p = self._run_without_sigalrm(tmp_path, [late, slow])
+        assert p.returncode == 1, p.stderr
+        assert "slow-done" in p.stderr and "[late] 分派器: 逾時" in p.stderr
+
+    def test_settlement_failure_exits_2(self, tmp_path):
+        """收尾本身拋例外時無法確認守衛結果，維持阻擋"""
+        self._hang(tmp_path)
+        p = self._drive(tmp_path, (
+            "def boom(*a): raise RuntimeError('settle-boom')\n"
+            "d.run_inprocess(root / 'hang.py', '{}', 0.5, on_expire=boom)\n"
+            "sys.exit(0)\n"))
+        assert p.returncode == 2, p.stderr
+        assert "settle-boom" in p.stderr
+
+
 # ---------- 失敗語意 ----------
 
 class TestFailureSemantics:
@@ -459,14 +641,87 @@ class TestRegistry:
 
     def test_settings_timeout_covers_group_budget(self):
         hooks = json.loads((PROJECT_ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
-        for event, group in (("PreToolUse", "PreToolUse:Bash"), ("PostToolUse", "PostToolUse:Bash")):
-            bash = [g for g in hooks[event] if g.get("matcher") == "Bash"][0]
-            assert bash["hooks"][0]["timeout"] > self._reg()[group]["budget"]
+        for event, matcher, group in (("PreToolUse", "Bash", "PreToolUse:Bash"),
+                                      ("PostToolUse", "Bash", "PostToolUse:Bash"),
+                                      ("UserPromptSubmit", None, "UserPromptSubmit")):
+            entry = [g for g in hooks[event] if g.get("matcher") == matcher][0]
+            assert entry["hooks"][0]["timeout"] > self._reg()[group]["budget"]
+
+    def test_settings_has_single_dispatcher_entry_for_user_prompt_submit(self):
+        hooks = json.loads((PROJECT_ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
+        commands = [h["command"] for g in hooks["UserPromptSubmit"] for h in g["hooks"]]
+        assert len(commands) == 1, commands
+        assert commands[0].endswith("hook-dispatcher.py --group UserPromptSubmit")
+
+    def test_user_prompt_submit_group_keeps_paths_order_and_timeouts(self):
+        entries = self._reg()["UserPromptSubmit"]["hooks"]
+        assert [e["path"] for e in entries] == [".claude/" + p for p in USER_PROMPT_SUBMIT_HOOKS]
+        assert [e.get("timeout") for e in entries] == [30] * len(USER_PROMPT_SUBMIT_HOOKS)
 
     def test_pre_test_hook_keeps_mcp_registration(self):
         hooks = json.loads((PROJECT_ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
         mcp = [g for g in hooks["PreToolUse"] if g.get("matcher") == "mcp__dart__run_tests"]
         assert any("pre-test-hook.py" in h["command"] for g in mcp for h in g["hooks"])
+
+
+# ---------- 分派器的依賴宣告涵蓋所有被分派的 hook ----------
+
+def _declared_dependencies(path):
+    """PEP 723 區塊的 dependencies，回傳 {套件名: 原始宣告}；無區塊或無欄位回空"""
+    block = re.search(r"^# /// script\n(.*?)^# ///$", Path(path).read_text(encoding="utf-8"), re.M | re.S)
+    if not block:
+        return {}
+    meta = tomllib.loads("\n".join(line[2:] for line in block.group(1).splitlines()))
+    return {re.split(r"[<>=!~\[; ]", d, maxsplit=1)[0].lower(): d for d in meta.get("dependencies", [])}
+
+
+def _uncovered_dependencies(registry_path, root):
+    have = _declared_dependencies(HOOKS_DIR / "hook-dispatcher.py")
+    groups = json.loads(Path(registry_path).read_text(encoding="utf-8"))["groups"]
+    return sorted({(e["path"], dep) for g in groups.values() for e in g["hooks"]
+                   for name, dep in _declared_dependencies(root / e["path"]).items() if name not in have})
+
+
+class TestDispatcherDependencies:
+    def test_every_dispatched_hook_dependency_is_declared_by_dispatcher(self):
+        assert _uncovered_dependencies(HOOKS_DIR / "hook-dispatch-registry.json", PROJECT_ROOT) == []
+
+    def test_e2_hook_with_undeclared_dependency_is_reported(self, tmp_path):
+        entry = _write_hook(tmp_path, "needs", '# /// script\n# dependencies = ["requests>=2"]\n# ///\n')
+        reg = tmp_path / "registry.json"
+        reg.write_text(json.dumps({"groups": {"UserPromptSubmit": {"hooks": [entry]}}}), encoding="utf-8")
+        assert _uncovered_dependencies(reg, tmp_path) == [("needs.py", "requests>=2")]
+
+    def test_dispatcher_declares_filelock_for_handoff_reminder(self):
+        assert _declared_dependencies(HOOKS_DIR / "hook-dispatcher.py").get("filelock") == "filelock>=3.12"
+
+
+# ---------- UserPromptSubmit 分組（無 matcher） ----------
+
+class TestUserPromptSubmitGroup:
+    GROUP = "UserPromptSubmit"
+
+    def _run(self, tmp_path, entries):
+        reg = tmp_path / "registry.json"
+        reg.write_text(json.dumps({"groups": {self.GROUP: {"budget": 60, "hooks": entries}}}), encoding="utf-8")
+        return disp.run_group(self.GROUP, "{}", reg, tmp_path)
+
+    def test_e2_exit2_hook_blocks_and_other_output_survives(self, tmp_path):
+        code, out, err = self._run(tmp_path, [
+            _write_hook(tmp_path, "plain", "print('plain-reminder')\n"),
+            _write_hook(tmp_path, "blocker", "import sys\nsys.stderr.write('block-reason')\nsys.exit(2)\n"),
+            _write_hook(tmp_path, "later", "print('{\"suppressOutput\": true}')\n")])
+        assert code == 2
+        assert "[blocker] block-reason" in err
+        assert "plain-reminder" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+    def test_plain_text_with_suppress_output_json_names_the_event(self, tmp_path):
+        code, out, _ = self._run(tmp_path, [
+            _write_hook(tmp_path, "plain", "print('plain-reminder')\n"),
+            _write_hook(tmp_path, "quiet", "print('{\"suppressOutput\": true}')\n")])
+        assert code == 0
+        assert json.loads(out)["hookSpecificOutput"] == {
+            "hookEventName": "UserPromptSubmit", "additionalContext": "[plain] plain-reminder"}
 
 
 # ---------- 正向對照：已知應被攔下的輸入 ----------
@@ -503,3 +758,131 @@ class TestKnownBlockedInputStillBlocked:
         if p.stdout.strip():
             assert json.loads(p.stdout)["hookSpecificOutput"].get("permissionDecision") != "deny"
         assert p.returncode != 2
+
+
+# ---------- 每日計數與分組名稱（3.12.0-W1-002） ----------
+
+COUNTED_GUARD = """import sys
+from pathlib import Path
+sys.path.insert(0, {claude!r})
+from lib import hook_observation, run_hook_safely
+
+hook_observation.CONFIG_PATH = Path({config!r})
+# is_fail_closed 的樣式不接受引數內含括號
+ROOT = Path({root!r})
+
+
+def main():
+    sys.stderr.write("擋下原因")
+    return 2
+
+
+sys.exit(run_hook_safely(main, "counted-guard", project_root=ROOT{extra}))
+"""
+
+
+def _counted_guard(tmp_path, observe, extra=""):
+    config = tmp_path / "observe.json"
+    config.write_text(json.dumps({"observe": observe}), encoding="utf-8")
+    body = COUNTED_GUARD.format(claude=str(HOOKS_DIR.parent), config=str(config),
+                                root=str(tmp_path), extra=extra)
+    return _write_hook(tmp_path, "counted_guard", body)
+
+
+def _count_rows(tmp_path):
+    files = (tmp_path / ".claude" / "hook-logs" / "_counts").glob("*.jsonl")
+    return [json.loads(line) for f in files for line in f.read_text(encoding="utf-8").splitlines()]
+
+
+class TestDailyCounts:
+    def test_dispatched_and_direct_runs_each_count_once(self, tmp_path):
+        entry = _counted_guard(tmp_path, [])
+        dispatched = disp.dispatch([entry], "{}", tmp_path, INPROC_BUDGET)
+        assert dispatched[0].code == 2
+        assert len(_count_rows(tmp_path)) == 1
+        direct = subprocess.run([sys.executable, str(tmp_path / entry["path"])], input="{}",
+                                capture_output=True, text=True, timeout=60)
+        assert direct.returncode == 2
+        assert [r["would_block"] for r in _count_rows(tmp_path)] == [True, True]
+
+    @pytest.mark.parametrize("inprocess", [True, False], ids=["in-process", "subprocess"])
+    def test_observed_fail_closed_guard_exits_0_and_is_not_scored(self, tmp_path, inprocess):
+        entry = _counted_guard(tmp_path, ["counted-guard"], extra=", fail_closed=True")
+        assert disp.is_fail_closed(tmp_path / entry["path"])
+        result = disp.dispatch([entry], "{}", tmp_path, INPROC_BUDGET, inprocess=inprocess)[0]
+        assert (result.code, result.stdout, result.stderr, result.error) == (0, "", "", "")
+        assert [(r["would_block"], r["observed"]) for r in _count_rows(tmp_path)] == [(True, True)]
+
+    def test_unwritable_log_keeps_member_output_and_code(self, monkeypatch, capsys):
+        import lib
+
+        class Unwritable(logging.Logger):
+            def info(self, *args, **kwargs):
+                raise IsADirectoryError("當日日誌路徑不可寫")
+
+        monkeypatch.setattr(lib, "setup_hook_logging", lambda name: Unwritable(name))
+        monkeypatch.setattr(disp, "run_group",
+                            lambda *a, **kw: (2, _deny_json("不行"), "擋下原因"))
+        monkeypatch.setattr(sys, "argv", ["hook-dispatcher.py", "--group", "PreToolUse:Bash"])
+        monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+
+        assert disp.main() == 2
+        captured = capsys.readouterr()
+        assert captured.out == _deny_json("不行") + "\n"
+        assert captured.err == "擋下原因\n"
+
+    @pytest.mark.parametrize("read_only", [False, True], ids=["writable", "read-only"])
+    def test_unwritable_daily_log_keeps_block_with_failing_member(self, tmp_path, read_only):
+        """一支擋下、一支拋例外：分派器當日日誌唯讀時，結束碼與兩支的輸出都要保留。"""
+        claude = tmp_path / ".claude"
+        shutil.copytree(HOOKS_DIR.parent / "lib", claude / "lib",
+                        ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        hooks = claude / "hooks"
+        hooks.mkdir()
+        shutil.copy(HOOKS_DIR / "hook-dispatcher.py", hooks)
+        (hooks / "blocks.py").write_text(
+            "import sys\nprint('BLOCK-OUT')\nsys.stderr.write('BLOCK-REASON')\nsys.exit(2)\n",
+            encoding="utf-8")
+        (hooks / "breaks.py").write_text("raise RuntimeError('MEMBER-BROKEN')\n", encoding="utf-8")
+        (hooks / "hook-dispatch-registry.json").write_text(json.dumps({"groups": {
+            "PreToolUse:Bash": {"budget": 200, "hooks": [
+                {"path": ".claude/hooks/blocks.py"}, {"path": ".claude/hooks/breaks.py"}]}}}),
+            encoding="utf-8")
+        if read_only:
+            log = claude / "hook-logs" / "hook-dispatcher" / "hook-dispatcher-{}.log".format(
+                datetime.now().strftime("%Y%m%d"))
+            log.parent.mkdir(parents=True)
+            log.write_text("", encoding="utf-8")
+            log.chmod(0o444)
+        env = dict(os.environ, HOOK_TEST_ISOLATION="1", CLAUDE_PROJECT_DIR=str(tmp_path))
+
+        result = subprocess.run(
+            [sys.executable, str(hooks / "hook-dispatcher.py"), "--group", "PreToolUse:Bash"],
+            input="{}", capture_output=True, text=True, env=env, timeout=240)
+
+        assert result.returncode == 2, result.stderr
+        assert "BLOCK-OUT" in result.stdout
+        assert "BLOCK-REASON" in result.stderr
+        assert "MEMBER-BROKEN" in result.stderr
+
+    def test_dispatch_failure_log_names_group_once(self, tmp_path):
+        env = dict(os.environ, HOOK_TEST_ISOLATION="1", CLAUDE_PROJECT_DIR=str(tmp_path))
+        subprocess.run([sys.executable, str(HOOKS_DIR / "hook-dispatcher.py"), "--group", "No:Such"],
+                       input="{}", capture_output=True, text=True, env=env, timeout=240)
+        logs = (tmp_path / ".claude" / "hook-logs" / "hook-dispatcher").glob("*.log")
+        lines = [ln for f in logs for ln in f.read_text(encoding="utf-8").splitlines()
+                 if "分派失敗" in ln]
+        # 例外訊息本身可含分組鍵；只計 group= 前綴
+        assert lines and all(ln.count("group=No:Such") == 1 for ln in lines), lines
+
+    def test_dispatcher_log_names_the_group(self, tmp_path):
+        env = dict(os.environ, HOOK_TEST_ISOLATION="1", CLAUDE_PROJECT_DIR=str(tmp_path))
+        payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                              "tool_input": {"command": "echo hi"},
+                              "session_id": "pytest-group-log"})
+        result = subprocess.run(
+            [sys.executable, str(HOOKS_DIR / "hook-dispatcher.py"), "--group", "PreToolUse:Bash"],
+            input=payload, capture_output=True, text=True, env=env, timeout=240)
+        logs = (tmp_path / ".claude" / "hook-logs" / "hook-dispatcher").glob("*.log")
+        text = "".join(f.read_text(encoding="utf-8") for f in logs)
+        assert "[group=PreToolUse:Bash] 分派完成，結束碼 {}".format(result.returncode) in text

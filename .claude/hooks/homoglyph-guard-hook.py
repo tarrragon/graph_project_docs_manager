@@ -14,6 +14,11 @@
     - PC-150（subagent 形似字 normalize 誤替換，案例實測 33% 錯誤率）
     - PC-150 防護方案 A
 
+共用：
+    事件層守衛 git-ref-transaction-content-guard.py 經
+    `.claude/lib/commit_content_guards.py` 的 `_check_homoglyph` 呼叫本檔的
+    配對判定與阻擋訊息，涵蓋不含 `git commit` 字面的提交路徑。
+
 混淆對清單（可擴充）：
     定義於 `HOMOGLYPH_PAIRS`，每組為 (誤改字, 候選正確字集合)。
     僅當「同一 hunk 內有 +line 含誤改字 且 -line 含候選正確字」才阻擋，
@@ -32,6 +37,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -47,6 +53,7 @@ from lib import (  # noqa: E402
     read_json_from_stdin,
     get_project_root,
 )
+from lib.command_target import checked_checkout_note, resolve_git_targets  # noqa: E402
 from lib.git_command_parse import match_git_commit  # noqa: E402
 
 
@@ -188,22 +195,21 @@ def main() -> int:
         logger.info("命令含 %s，跳過 homoglyph 檢查", SKIP_MARKER)
         return EXIT_OK
 
-    project_dir = get_project_root()
-    diff_text = _get_staged_diff(project_dir, logger)
-    if not diff_text:
-        logger.debug("無 staged diff，跳過")
-        return EXIT_OK
-
-    hits = _scan_diff_for_homoglyph(diff_text)
-    if not hits:
-        logger.info("homoglyph 檢查通過（無命中混淆對）")
-        return EXIT_OK
-
-    msg = _format_block_message(hits)
-    logger.info("homoglyph 阻擋：命中 %d 處", len(hits))
-    # stderr 可見（規則 4）
-    sys.stderr.write(msg + "\n")
-    return EXIT_BLOCK
+    # session 所在 checkout 照查，另追加命令指向的 checkout；目標不屬於同 repo 時仍查 session 所在者
+    host = os.path.realpath(get_project_root())
+    targets = resolve_git_targets(
+        command, input_data, host, {"commit"}, host_expected=True)
+    for root in targets.roots or (host,):
+        hits = _scan_diff_for_homoglyph(_get_staged_diff(Path(root), logger))
+        if not hits:
+            logger.info("homoglyph 檢查通過（無命中混淆對）：%s", root)
+            continue
+        logger.info("homoglyph 阻擋：命中 %d 處，checkout=%s", len(hits), root)
+        # stderr 可見（規則 4）
+        note = checked_checkout_note(root, targets.undecided)
+        sys.stderr.write(f"{_format_block_message(hits)}\n{note}\n")
+        return EXIT_BLOCK
+    return EXIT_OK
 
 
 if __name__ == "__main__":

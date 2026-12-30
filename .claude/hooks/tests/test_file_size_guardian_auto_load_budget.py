@@ -157,6 +157,72 @@ class TestMeasureAutoLoadBudget:
         assert per_file == []
 
 
+PATHS_HEADER = '---\npaths: ["**/*.py"]\n---\n'
+
+
+class TestConditionalFiles:
+    def test_file_with_paths_is_not_resident(self, hook_mod, project_root):
+        rule = project_root / ".claude" / "rules" / "core" / "rule-a.md"
+        resident_before, _ = hook_mod.measure_auto_load_budget(project_root)
+        size = int(len(rule.read_text(encoding="utf-8")) / hook_mod.CHARS_PER_TOKEN)
+        rule.write_text(PATHS_HEADER + rule.read_text(encoding="utf-8"), encoding="utf-8")
+
+        resident, resident_files = hook_mod.measure_auto_load_budget(project_root)
+        conditional, conditional_files = hook_mod.measure_conditional_budget(project_root)
+
+        assert resident == resident_before - size
+        assert ".claude/rules/core/rule-a.md" not in dict(resident_files)
+        assert [name for name, _ in conditional_files] == [".claude/rules/core/rule-a.md"]
+        assert conditional > 0
+
+    @pytest.mark.parametrize("header", [
+        "", "---\ntitle: a\n---\n", "---\npaths: []\n---\n", "---\npaths: [\n---\n", '---\npaths: ["**/*.py"]\n',
+        '---\npaths: [""]\n---\n', "---\npaths:\n  -\n---\n",
+        '---\nupdated: 2026-02-30\npaths: ["**/*.py"]\n---\n',
+    ])
+    def test_file_without_usable_paths_stays_resident(self, hook_mod, project_root, header):
+        rule = project_root / ".claude" / "rules" / "core" / "rule-a.md"
+        rule.write_text(header + "rule a content\n", encoding="utf-8")
+        assert ".claude/rules/core/rule-a.md" in dict(hook_mod.measure_auto_load_budget(project_root)[1])
+        assert hook_mod.measure_conditional_budget(project_root) == (0, [])
+
+    def test_at_referenced_file_with_paths_stays_resident(self, hook_mod, project_root):
+        (project_root / "CLAUDE.md").write_text("@.claude/rules/core/rule-a.md\n", encoding="utf-8")
+        rule = project_root / ".claude" / "rules" / "core" / "rule-a.md"
+        rule.write_text(PATHS_HEADER + "rule a content\n", encoding="utf-8")
+        assert ".claude/rules/core/rule-a.md" in dict(hook_mod.measure_auto_load_budget(project_root)[1])
+
+
+def _write_config(root, text):
+    path = root / ".claude" / "config" / "auto-load-budget.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+class TestBudgetConfig:
+    def test_missing_config_uses_defaults(self, hook_mod, tmp_path, capsys):
+        expected = ([hook_mod.AUTO_LOAD_BUDGET_TOKENS], hook_mod.REVIEW_HEADROOM_TOKENS)
+        assert hook_mod.load_budget_config(tmp_path) == expected
+        assert capsys.readouterr().err == ""
+
+    def test_config_values_are_used(self, hook_mod, tmp_path):
+        _write_config(tmp_path, "ceiling_history:\n  - {date: a, tokens: 300}\n  - {date: b, tokens: 200}\nreview_headroom_tokens: 50\n")
+        assert hook_mod.load_budget_config(tmp_path) == ([300, 200], 50)
+
+    @pytest.mark.parametrize("text", [
+        "[", "ceiling_history: 3\n", "ceiling_history: []\nreview_headroom_tokens: x\n",
+        "ceiling_history: []\nreview_headroom_tokens: 1500\n", "ceiling_history: {}\nreview_headroom_tokens: 1500\n",
+    ])
+    def test_broken_config_falls_back_with_stderr(self, hook_mod, tmp_path, capsys, text):
+        _write_config(tmp_path, text)
+        assert hook_mod.load_budget_config(tmp_path)[0] == [hook_mod.AUTO_LOAD_BUDGET_TOKENS]
+        assert "讀取失敗" in capsys.readouterr().err
+
+    def test_ceiling_history_check(self, hook_mod):
+        assert hook_mod.check_ceiling_history([300, 300, 200]) is None
+        assert "調高" in hook_mod.check_ceiling_history([300, 200, 201])
+
+
 # ============================================================
 # State 檔
 # ============================================================
@@ -204,10 +270,19 @@ class TestBudgetReportOutput:
         # 預算內只輸出一行摘要
         assert len(out.strip().splitlines()) == 1
 
+    @pytest.mark.parametrize("headroom, hinted", [(49, True), (50, False)])
+    def test_review_line_hint(self, hook_mod, project_root, quiet_logger, capsys, headroom, hinted):
+        total, _ = hook_mod.measure_auto_load_budget(project_root)
+        _write_config(project_root, f"ceiling_history:\n  - {{date: a, tokens: {total + headroom}}}\nreview_headroom_tokens: 50\n")
+        hook_mod.report_auto_load_budget(project_root, quiet_logger)
+        out = capsys.readouterr().out
+        assert ("低於檢討線 50" in out) is hinted
+        assert "WARNING" not in out
+
     def test_over_budget_warning_with_top_files(
         self, hook_mod, project_root, quiet_logger, capsys
     ):
-        # 寫入超過 45k tokens（> 45k * CHARS_PER_TOKEN ≈ 58.5k chars）的內容
+        # 寫入超過預設上限（AUTO_LOAD_BUDGET_TOKENS * CHARS_PER_TOKEN 約 59k 字元）的內容
         (project_root / "CLAUDE.md").write_text("x" * 200_000, encoding="utf-8")
         hook_mod.report_auto_load_budget(project_root, quiet_logger)
         out = capsys.readouterr().out

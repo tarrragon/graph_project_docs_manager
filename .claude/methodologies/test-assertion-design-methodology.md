@@ -5,7 +5,7 @@
 | 層級 | 位置 | 內容 |
 |------|------|------|
 | 跨專案通用概念框架 | `.claude/skills/test-assertion-design/SKILL.md` | 9 類型斷言問題、斷言品質三問（確定性／聚焦性／隔離性）、判斷決策表 |
-| 本專案（Chrome Extension / JS / Jest）專屬規則 | `.claude/rules/core/test-assertion-design-rules.md` | 具體精度數字、`tests/perf/` 目錄規定、實證案例 |
+| JS／Jest 專屬規則 | `.claude/skills/test-assertion-design/references/javascript.md` | 具體精度數字、`tests/perf/` 目錄規定、實證案例 |
 
 **背景**：本方法論原與 rules 檔重疊約 70%。一次 ANA 將通用概念收斂為 `.claude/skills/test-assertion-design/` skill，本檔改為路由 stub，避免內容重複與跨專案 sync 污染。
 

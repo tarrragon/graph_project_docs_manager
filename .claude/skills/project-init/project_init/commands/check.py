@@ -68,11 +68,12 @@ class CheckResult:
     """簡單摘要 (如 '6/6 項目正常')."""
 
 
-def run_check(project_root: Path) -> CheckResult:
+def run_check(project_root: Path, problems_only: bool = False) -> CheckResult:
     """掃描並輸出環境完整狀態.
 
     Args:
         project_root: 專案根目錄。
+        problems_only: 只輸出狀態不是 [OK] 的區段與總結。
 
     Returns:
         CheckResult: 檢查結果物件。同時輸出格式化文字到 stdout。
@@ -88,7 +89,7 @@ def run_check(project_root: Path) -> CheckResult:
     result = CheckResult(all_ok=all_ok, sections=sections, summary=summary)
 
     # 輸出格式化結果
-    _print_check_result(result)
+    _print_check_result(result, problems_only)
 
     return result
 
@@ -446,7 +447,7 @@ def _count_outdated_packages(result: CheckResult) -> int:
     return 0
 
 
-def _print_check_result(result: CheckResult) -> None:
+def _print_check_result(result: CheckResult, problems_only: bool = False) -> None:
     """輸出格式化的檢查結果到 stdout."""
     print()
     print(SEPARATOR)
@@ -455,6 +456,8 @@ def _print_check_result(result: CheckResult) -> None:
     print()
 
     for section in result.sections:
+        if problems_only and section.status == STATUS_OK:
+            continue
         print(f"[{section.name}]")
         if section.details:
             for detail in section.details:

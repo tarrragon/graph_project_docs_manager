@@ -1,6 +1,6 @@
 # 主線程角色行為準則（完整 substance）
 
-本檔為 `.claude/rules/core/pm-role.md` 的完整 substance。該 stub 保留角色辨識、核心禁令表、行為循環速查、情境觸發路由與檢查清單；本檔承載邊界判準、情境 SOP，以及部分條款的 Why/Consequence 論證。
+本檔為 `.claude/pm-rules/pm-role.md`（主線程 PM 於 session 啟動與決策時按需讀取）的完整 substance。該 stub 保留角色辨識、核心禁令表、行為循環速查、情境觸發路由與檢查清單；本檔承載邊界判準、情境 SOP，以及部分條款的 Why/Consequence 論證。
 
 > **讀取時機**：見 stub 的「何時讀完整版」路由表。日常派發與驗收依 stub 即可，遇到邊界爭議或首次執行某情境流程時讀本檔對應章節。
 
@@ -12,15 +12,17 @@
 
 **產品程式碼** = `src/` 下任何程式檔案。
 
-**PM 不可直接寫入 `test/`**——`main-thread-edit-restriction-hook` 對 `test/*`、`*.dart` 一律 deny（實測確認，與 `pm-rules/skip-gate.md` 規則 5 一致）。
+**PM 不可直接寫入 `test/`**——`main-thread-edit-restriction-hook` 對專案內的 `test/*`、`*.dart` 一律 deny（實測確認，與 `pm-rules/skip-gate.md` 規則 5 一致）。
 
 RED 測試仍屬 Phase 2 規格定義由 PM 起草，但須寫成 `docs/` 下 companion doc（內含程式碼區塊），派發代理人材料化進 `test/`；GREEN 實作一律派發。
 
 **companion doc 路徑**：`docs/work-logs/v{major}/v{major.minor}/v{major.minor.patch}/companions/<ticket-id>-red-tests.md`（版本目錄與 `tickets/` 平行的 `companions/` 子目錄）。**Why**：`tickets/` 目錄受 ticket 檔案守衛管轄，Write 該目錄下任何檔案會被擋下（「禁止直接建立或覆寫 ticket 檔案」），companion doc 不是 ticket，不應放在其下。**Consequence**：寫入 `tickets/` 會撞守衛，PM 需改路徑重寫。**Action**：起草前確認 `companions/` 存在（不存在則 Write 時一併建立），路徑以版本目錄為準。
 
-**PM 實際可寫路徑**：`.claude/**`、`docs/**`、`CLAUDE.md`、`CHANGELOG.md`、`package.json`、`manifest.json`、`.gitignore`、`.gitattributes`、任意層級 `README.md`。
+**PM 實際可寫路徑**：`.claude/**`、`docs/**`、`CLAUDE.md`、`CHANGELOG.md`、`package.json`、`manifest.json`、`.gitignore`、`.gitattributes`、`.worktreeinclude`、任意層級 `README.md`、專案外的 session 暫存區（scratchpad）。
 
-**同屬禁止範圍**：scratchpad（`/private/tmp/...`）與 `test/`、`lib/`、`*.dart`，不可繞道。完整允許/禁止清單見 `pm-rules/skip-gate.md` 規則 5。
+**session 暫存區可寫**：scratchpad 須同時符合三項（位於系統暫存根下、父目錄含名為 `scratchpad` 的目錄段、不屬任何 git repo），`.dart` 檔亦可；以 Bash 寫入時用絕對路徑。**Why**：平台指示暫存檔放 scratchpad。**Action**：暫存檔寫在這裡，不寫進專案。
+
+**禁止範圍不變**：專案內的 `test/`、`lib/`、`*.dart`，不可繞道。完整允許/禁止清單見 `pm-rules/skip-gate.md` 規則 5。
 
 ### 實機驗證屬 PM 職責（用戶裁示 2026-08-11）
 
@@ -106,13 +108,7 @@ SOP 詳見 `.claude/references/agent-dispatch-template.md`「tests/ 修改派發
 
 ### AUQ 強制觸發條件
 
-列選項時必用 AskUserQuestion。任一成立即必用：
-
-- 回覆含 2 個以上候選項
-- 以「要繼續嗎？先做 X 還是 Y？」等問句結尾
-- 純文字問句讓用戶自由輸入
-
-禁止用 Markdown 列表列選項，或替用戶做選擇。
+先依 `.claude/pm-rules/askuserquestion-rules.md`〈前置關卡〉判定該不該交用戶。要交出的題目必用 AskUserQuestion，不用 Markdown 列表或純文字問句；由主控決定的，回覆寫結論，不列選項。
 
 反模式與完整 SOP → `.claude/pm-rules/behavior-loop-details.md`
 
@@ -155,6 +151,25 @@ SOP 詳見 `.claude/references/agent-dispatch-template.md`「tests/ 修改派發
 
 **Action**：4 步驟在 Re-center Protocol 之前先做一次；之後每次 commit 前再 `git status` 確認範圍。
 
+### 代理人可派清單比對（每次啟動都做）
+
+**每個 session 啟動後、派發任何自訂代理人之前，比對 Agent 工具的可派清單與 `.claude/agents/` 的定義；全部在清單中才算完整。** 已完整的 session 因其他理由重開，重開後同樣要比對。
+
+**Why**：同一 repo、同一版本的 session，啟動時的可派清單可能殘缺，且每次啟動彼此獨立（2026-11 實測，32 次啟動中殘缺 15 次，殘缺時只看得到 4～6 個專案代理人）。殘缺只能從清單本身看出來，定義檔與 hook 輸出都正常。
+
+**Consequence**：不比對就派發，會在派發時才收到 `Agent type ... not found`；若此時改派 general-purpose，代理人定義的授權、偏好與身份會靜默消失。
+
+**Action**：
+
+| 步驟 | 動作 |
+|------|------|
+| 1 | 由檔案推算期望清單（不寫死數字）：`for f in .claude/agents/*.md; do awk '/^---$/{n++; next} n==1 && /^name:/{sub(/^name:[ ]*/,""); print; exit}' "$f"; done \| sort`。範本檔以 frontmatter 的 `name`（如 `{language}-developer`）比對，不用檔名 |
+| 2 | 與本 session Agent 工具的可派清單逐一比對；期望清單的每個名稱都在可派清單中，判定完整 |
+| 3 | 不完整：列出缺少的名稱，請用戶重開 session（`/exit` 後重新啟動；`/clear` 不保證恢復），重開後從步驟 1 再比對。最多重開 3 次 |
+| 4 | 重開 3 次仍不完整：告知用戶，本 session 不派發自訂代理人，也不改派 general-purpose（`.claude/pm-rules/agent-failure-sop.md`〈派發被拒：Agent type not found（強制）〉），由用戶決定繼續重開或改在其他 session 執行 |
+
+**邊界：啟動時完整不保證之後可派。** 清單可能在 session 執行中途縮小，期間不需要 `/clear`、`/compact` 或重開（2026-11 實測：一個 session 中途由全數可派縮為 5 個）。中途收到 not found 時，不重做本節比對來找替代代理人，直接依 agent-failure-sop 同名節停手回報；判讀成因見 `.claude/skills/system-misjudgment/references/agent-type-not-found.md`。
+
 ---
 
 ## Re-center Protocol
@@ -181,7 +196,10 @@ SOP 詳見 `.claude/references/agent-dispatch-template.md`「tests/ 修改派發
 
 ---
 
-**Last Updated**: 2026-10-15
+**Last Updated**: 2026-12-27
+**Version**: 1.5.0 — 〈AUQ 強制觸發條件〉改為先過前置關卡，要交用戶的才用 AskUserQuestion
+**Version**: 1.4.0 — 〈產品程式碼與測試的寫入邊界〉：專案外的 session 暫存區（scratchpad）由禁止改為可寫；專案內的 `test/`、`lib/`、`*.dart` 限制不變。
+**Version**: 1.3.0 — 〈Session-start 全量清點〉下新增〈代理人可派清單比對（每次啟動都做）〉：期望清單由 `.claude/agents/*.md` 的 frontmatter `name` 推算，與可派清單逐一比對；不完整時請用戶重開，最多 3 次，仍不完整則不派自訂代理人也不改派；另寫明啟動時完整不保證之後可派。依據：2026-11 實測。
 **Version**: 1.2.0 — 〈產品程式碼與測試的寫入邊界〉companion doc 路徑由 `tickets/` 下改為版本目錄的 `companions/`，並補三明示（`tickets/` 受 ticket 檔案守衛管轄，原路徑 Write 被擋）。
 **Version**: 1.1.0 — 〈tests/ 修改派發 SOP〉加註已被 `.claude/pm-rules/parallel-dispatch.md`〈禁止在共用主工作樹切換或建立分支（強制）〉取代，改路由至〈派發位置判準（強制）〉（框架 issue 101）。
-**Version**: 1.0.0 — 初始建立：承接 `rules/core/pm-role.md` 外移的 substance（職責邊界完整判準、行為循環執行細節、Caveat 判讀、Session-start 清點、Re-center Protocol）。外移依據 `rules/README.md`「自動載入預算原則」與 `references/auto-load-stub-conventions.md` 外移 SOP。
+**Version**: 1.0.0 — 初始建立：承接 `pm-rules/pm-role.md`（當時位於 rules/core/）外移的 substance（職責邊界完整判準、行為循環執行細節、Caveat 判讀、Session-start 清點、Re-center Protocol）。外移依據 `rules/README.md`「自動載入預算原則」與 `references/auto-load-stub-conventions.md` 外移 SOP。

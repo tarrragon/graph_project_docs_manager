@@ -1,3 +1,7 @@
+---
+paths: ["**/*.py", "**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx", "**/*.dart", "**/*.go", "**/*.sh"]
+---
+
 # 通用品質基線（指標）
 
 > **完整規則**：`.claude/references/quality-common.md`（按需讀取）。本檔僅保留觸發指標。
@@ -25,6 +29,4 @@
 
 ---
 
-**Last Updated**: 2026-04-19 | **Version**: 2.1.0 - 1.6 註解標準索引補列「業務情境聚焦」與「抽象層級貼合」兩條款（substance 在 references/quality-common.md §1.6 與 methodologies/comment-writing-methodology.md）
-
-**Version**: 2.0.0 - 完全外移至 references/
+**Last Updated**: 2026-12-30 | **Version**: 2.2.0（版本歷史：`.claude/references/auto-load-version-history.md`）

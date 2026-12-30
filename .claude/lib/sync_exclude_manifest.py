@@ -85,6 +85,8 @@ LOCAL_ONLY_PATTERNS = GITIGNORED_TOOL_ARTIFACT_PATTERNS | frozenset({
     "dispatch-active.json",
     "dispatch-active.lock",    # dispatch tracker advisory lock（.json 已排除，.lock 補齊）
     "scheduled_tasks.lock",    # scheduled tasks runtime lock（session-local）
+    ".allocator.lock",         # error-pattern 編號配發互斥鎖（用完不刪，#151）
+    ".readme-index.lock",      # error-pattern README 索引重建互斥鎖（用完不刪，#151）
     "hook-state",
     # 工具產物（Python 快取）見 GITIGNORED_TOOL_ARTIFACT_PATTERNS，以聯集併入
     # 類型 B - Local-only settings
@@ -190,6 +192,11 @@ PER_PROJECT_ROOT_DIRS = frozenset({
     "analyses",           # 專案分析報告產物
     "plans",              # 專案計畫 / 設計 / 遷移文件
 })
+
+# 類型 E 的根層錨定檔案：.claude/.gitignore 由拉取腳本依各專案狀態產生
+# （lib/framework_gitignore.py），專案要追蹤它；不推送、不被拉取覆蓋或移走。
+# 只比對根層，skill 內的同名檔照常同步。
+PER_PROJECT_ROOT_FILES = frozenset({".gitignore"})
 
 # 類型 F - 發佈通道資產（只作用於 pull，push 不排除）
 # 發佈通道資產，不屬框架資產：.github/ 隨發版推送到 canonical 根目錄（issue 範本），
@@ -309,10 +316,10 @@ SYNC_EXCLUDE_ALL = (
 # 正常 track，列入會要求 consumer 忽略自己的計畫、分析與發版設定。
 GITIGNORE_EXPECTED = LOCAL_ONLY_PATTERNS | LOCAL_ONLY_ROOT_DIRS
 
-# 不屬 sync manifest、但同樣必須寫進 .gitignore 的本機產物：專案根層的測試覆蓋率報告，
-# 以及 Claude Code 寫在 .claude/ 下的工具輸出暫存。兩者不在 should_exclude 範圍內，
-# 只要求 .gitignore 宣告，故與 GITIGNORE_EXPECTED 分開列。
-GITIGNORE_EXTRA_ENTRIES = frozenset({"coverage/", ".claude/tool-results/"})
+# 不屬 sync manifest、但同樣必須寫進 .gitignore 的本機產物：專案根層的測試覆蓋率報告、
+# Claude Code 寫在 .claude/ 下的工具輸出暫存，以及專案根的排查檔目錄 scratch/。
+# 三者不在 should_exclude 範圍內，只要求 .gitignore 宣告，故與 GITIGNORE_EXPECTED 分開列。
+GITIGNORE_EXTRA_ENTRIES = frozenset({"coverage/", ".claude/tool-results/", "/scratch/"})
 
 
 def required_gitignore_entries() -> frozenset[str]:
@@ -358,7 +365,8 @@ def gitignore_probe_paths(entry: str) -> tuple[str, ...]:
         bases = (f".claude/{name}", f".claude/_a/{name}", f".claude/_a/_b/{name}")
         is_dir = name in NESTED_LOCAL_ONLY_DIR_NAMES
     else:
-        stripped = entry.rstrip("/")
+        # 前後斜線都去掉：保留開頭斜線會探測到 repo 外的絕對路徑
+        stripped = entry.strip("/")
         name = stripped.split("/")[-1]
         bases = (stripped,)
         is_dir = entry.endswith("/") or name in LOCAL_ONLY_ROOT_DIRS
@@ -371,7 +379,8 @@ _SYNC_EXCLUDE_ALL_LOWER = frozenset(p.lower() for p in SYNC_EXCLUDE_ALL)
 # should_exclude 規則 5 的根層錨定集合：local-only（須 gitignore）與 per-project（可 track）
 # 兩者在 sync 上同樣排除。
 _SYNC_EXCLUDE_ROOT_DIRS_LOWER = frozenset(
-    p.lower() for p in LOCAL_ONLY_ROOT_DIRS | PER_PROJECT_ROOT_DIRS
+    p.lower()
+    for p in LOCAL_ONLY_ROOT_DIRS | PER_PROJECT_ROOT_DIRS | PER_PROJECT_ROOT_FILES
 )
 _EXCLUDE_SUFFIXES_LOWER = frozenset(s.lower() for s in EXCLUDE_SUFFIXES)
 _EXCLUDE_NAME_PREFIXES_LOWER = frozenset(p.lower() for p in EXCLUDE_NAME_PREFIXES)
@@ -504,8 +513,8 @@ def should_exclude(path: Path) -> bool:
       3. 檔名前綴命中 EXCLUDE_NAME_PREFIXES（.env. / secret 變體）
       4. 路徑任一目錄段命中名稱黑名單（排除整個 hook-state/ secrets/ 目錄），
          或以 TOOL_ARTIFACT_DIR_SUFFIXES 結尾（<套件>.egg-info/）
-      5. 路徑第一段命中 LOCAL_ONLY_ROOT_DIRS 或 PER_PROJECT_ROOT_DIRS（僅 root-anchored，避免誤殺 skill
-         內部同名目錄如 skills/*/state/）
+      5. 路徑第一段命中 LOCAL_ONLY_ROOT_DIRS、PER_PROJECT_ROOT_DIRS 或 PER_PROJECT_ROOT_FILES
+         （僅 root-anchored，避免誤殺 skill 內部同名項目如 skills/*/state/）
 
     規則 1 與規則 4 的關係：規則 1 是規則 4 的嚴格子集，不是第二種比對語意。
     path.name 恆為 path.parts 的末元素（例外僅 Path(".")
