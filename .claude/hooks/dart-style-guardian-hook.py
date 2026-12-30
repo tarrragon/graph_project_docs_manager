@@ -9,6 +9,10 @@ Dart Style Guardian PostEdit Hook
 Automatically checks edited files for style violations.
 Integrated with the dart-style-guardian SKILL.
 
+為何需要: presentation 層的樣式違規在寫入當下提示，修正成本低於審查時退回。
+來源: 不明，由行為反推
+對應規則: .claude/skills/dart-style-guardian/SKILL.md〈五類約束與按需讀取〉
+
 Hook Type: PostToolUse (Edit, Write, MultiEdit)
 Trigger: When editing files in lib/presentation/
 
@@ -54,6 +58,7 @@ try:
         build_exempt_pattern,
         build_exception_patterns,
         build_pattern_groups,
+        is_line_exempt,
         load_config,
         should_skip_line,
     )
@@ -146,7 +151,9 @@ def check_file_for_violations(file_path: Path) -> list[dict]:
         exempt_pattern = None
 
     for line_num, line in enumerate(lines, 1):
-        line_is_exempt = bool(exempt_pattern and re.search(exempt_pattern, line))
+        line_is_exempt = STYLE_CHECKER_AVAILABLE and is_line_exempt(
+            lines, line_num - 1, exempt_pattern
+        )
 
         if not line_is_exempt and not should_skip_line_safe(line, exception_patterns):
             for category, patterns in style_groups.items():

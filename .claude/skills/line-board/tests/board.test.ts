@@ -1,4 +1,4 @@
-// Pane 的端到端繪製：線群組的標題列（session 狀態、目標）與票序、可折疊的各 session 與合併閘門兩區塊、協調票的兩種空狀態，
+// Pane 的端到端繪製：線群組的標題列（結論狀態、目標）與票序、可折疊的各 session 與合併閘門兩區塊、協調票的兩種空狀態，
 // 以及專案設定（協調票）的讀取：有設定才自動開 Pane、沒有設定時 /board 顯示設定提示、協調票與佇列票的票檔路徑推導。
 // 群組的派發列、活動計數、預設展開與手動切換在 boardDispatch.test.ts；佇列細節在 boardQueue.test.ts；各 domain 的純函式在同名的 *.test.ts。
 // 每個 test 以 { timeoutMs: PANE_TEST_TIMEOUT_MS } 設逾時，數值與依據見 paneHarness.ts 的 PANE_TEST_TIMEOUT_MS。
@@ -22,6 +22,7 @@ import {
 import { GROUP_BORDER_COLUMNS } from '../hooks/lanesView'
 import { GROUP_INDENT, MERGE_GATE_GROUP_ID, SESSIONS_GROUP_ID, groupToggleKey, laneGroupId } from '../hooks/layout'
 import { MERGE_LOG_PATH } from '../hooks/mergeGate'
+import { IDLE_CONFIG_PATH } from '../hooks/waiting'
 import {
   COORDINATION_TICKET,
   COORDINATION_TICKET_FILE,
@@ -120,11 +121,11 @@ describe('Pane', () => {
     await ui.unmount()
   })
 
-  test('線標題列 session 旁標狀態：存活者取其 status，pid 已結束或找不到的為離線', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+  test('線標題列標結論狀態：session 存活且未完成為進行中，停下等回話為等你，pid 已結束或找不到的為待開線', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
     const { ui } = await startBoard($, on, sessionStub({ [`/repo/${COORDINATION_TICKET_FILE}`]: TICKET_349 }))
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L7 graph-project-docs-manager-f9［busy］$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L13 graph-project-docs-manager-1b［waiting：input needed］$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L9 graph-project-docs-manager-3e［離線］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L7 graph-project-docs-manager-f9［進行中 0／2］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L13 graph-project-docs-manager-1b［等你：input needed］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L9 graph-project-docs-manager-3e［待開線・請開 session］$/ })).toBeDefined()
     await ui.unmount()
   })
 
@@ -155,10 +156,10 @@ describe('Pane', () => {
     await ui.unmount()
   })
 
-  test('sessions 目錄無法列出時，各 session 區塊顯示讀取失敗，線標題列標狀態不明', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+  test('sessions 目錄無法列出時，各 session 區塊顯示讀取失敗，線標題列不判待開線',{ timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
     const { ui } = await startBoard($, on, { files: { [`/repo/${COORDINATION_TICKET_FILE}`]: TICKET_349 } })
     expect(await ui.find({ type: 'Text', text: /^讀取 ~\/\.claude\/sessions 失敗/ })).toBeDefined()
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L7 graph-project-docs-manager-f9［狀態不明］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L7 graph-project-docs-manager-f9［進行中 0／2］$/ })).toBeDefined()
     await ui.unmount()
   })
 
@@ -319,6 +320,45 @@ describe('Pane', () => {
     }
     await ui.unmount()
   })
+
+  describe('閒置無進度：看板線標題與 line_status 過期項同一份判定', () => {
+    // d7 為 idle 且 statusUpdatedAt 在 2 小時前（paneHarness SESSION_FILES），f9 為 busy
+    const coordination = [
+      '## Solution',
+      '**L7 現行佇列**（graph-project-docs-manager-d7）：351',
+      '**L8 現行佇列**（graph-project-docs-manager-d7）：352',
+      '**L9 現行佇列**（graph-project-docs-manager-f9）：353',
+      '',
+    ].join('\n')
+    const holdingTicket = ['---', 'status: in_progress', '---', '## Solution', '**等候**：主控｜整合裁定', ''].join('\n')
+    const idleFiles = (extra: Record<string, string> = {}) =>
+      sessionStub({
+        [`/repo/${COORDINATION_TICKET_FILE}`]: coordination,
+        [`/repo/${TICKET_FOLDER}/0.5.0-W1-351.md`]: ticketFile('in_progress'),
+        [`/repo/${TICKET_FOLDER}/0.5.0-W1-352.md`]: holdingTicket,
+        [`/repo/${TICKET_FOLDER}/0.5.0-W1-353.md`]: ticketFile('in_progress'),
+        ...extra,
+      })
+
+    test('E2 正向對照：idle 超過門檻且無標記的線標［閒置無進度］，line_status 列同一條線；有等候標記與 busy 的線兩處都不列（E1 對照）', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+      const { ui } = await startBoard($, on, idleFiles())
+      expect((await titleOf(ui, laneGroupId(7)))?.[0]).toContain('［閒置無進度 120 分］')
+      for (const lane of [8, 9]) expect((await titleOf(ui, laneGroupId(lane)))?.[0]).not.toContain('閒置無進度')
+      const text = await callLineStatus($)
+      expect(text).toContain('- L7 閒置無進度：session idle 已 120 分鐘（門檻 30 分鐘），佇列仍有 1 張未完成的票，且沒有等用戶或等候標記')
+      expect(text).not.toContain('L8 閒置無進度')
+      expect(text).not.toContain('L9 閒置無進度')
+      await ui.unmount()
+    })
+
+    test('門檻覆寫：multi-session.json 的 idleNoProgressMinutes 為 180 時兩處都不列', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+      const config = { [`/repo/${IDLE_CONFIG_PATH}`]: '{"idleNoProgressMinutes":180}' }
+      const { ui } = await startBoard($, on, idleFiles(config))
+      expect((await titleOf(ui, laneGroupId(7)))?.[0]).not.toContain('閒置無進度')
+      expect(await callLineStatus($)).not.toContain('閒置無進度')
+      await ui.unmount()
+    })
+  })
 })
 
 describe('專案設定', () => {
@@ -384,7 +424,7 @@ describe('專案設定', () => {
     await ui.unmount()
   })
 
-  const NONE_REASON = /^尚未設定協調票：active 版本沒有標記 `coordination: true` 的進行中票$/
+  const NONE_REASON = /^尚未設定協調票：active 與 planned 版本都沒有標記 `coordination: true` 的進行中票$/
 
   /** 協調票不成立的情形：名稱、解析 CLI 的回應、提示行的原因、另須出現的行。 */
   const UNSET_CASES: [string, { projectConfig?: string; cliFailure?: CliFailure }, RegExp, (string | RegExp)[]][] = [
@@ -427,14 +467,14 @@ describe('專案設定', () => {
 
   {
     const cases: [{ projectConfig?: string; cliFailure?: CliFailure }, RegExp][] = [
-      // 先問用戶再補法（line-continuity §3）：舊版「；補法：」緊接成因，不符本 regex 的順序
+      // 規劃期預設單一線、凍結後列開線計畫表（line-continuity §3）：舊版要求先問用戶，不符本 regex
       [
         { projectConfig: cliNone() },
-        /^line_status 無法判讀：active 版本沒有標記 `coordination: true` 的進行中票；不自行判定單一線，先以 AskUserQuestion 問用戶開工作線或單一線.*；用戶選開工作線時才建協調票，補法：.*ticket create --coordination/,
+        /^line_status 無法判讀：active 與 planned 版本都沒有標記 `coordination: true` 的進行中票；規劃期（版本未凍結）預設單一線，不詢問用戶；版本已凍結時建協調票並列多線開線計畫表請用戶確認.*，補法：.*ticket create --coordination/,
       ],
       [
         { projectConfig: cliMultiple(['0.5.0-W1-349', '0.6.0-W1-099']) },
-        /^line_status 無法判讀：active 版本有多張標記 coordination: true 的進行中票，不自行擇一，請用戶裁定：0\.5\.0-W1-349、0\.6\.0-W1-099/,
+        /^line_status 無法判讀：有多張標記 coordination: true 的進行中票，不自行擇一，請用戶裁定：0\.5\.0-W1-349、0\.6\.0-W1-099/,
       ],
       [{ cliFailure: { throws: 'spawn python3 ENOENT' } }, /^line_status 無法判讀：協調票解析失敗：python3 無法執行（.*spawn python3 ENOENT/],
       [{ projectConfig: cliError('todolist 不可用：ENOENT') }, /^line_status 無法判讀：協調票解析失敗：todolist 不可用：ENOENT/],
@@ -457,6 +497,18 @@ describe('專案設定', () => {
     expect(text).toContain(`協調票解析警告：${warning}`)
     await ui.unmount()
   })
+
+  for (const [versionStatus, isNoted] of [['planned', true], ['active', false]] as const) {
+    test(`line_status：協調票在 ${versionStatus} 版本時${isNoted ? '註明' : '不註明'}登記在 planned 版本`, { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+      const projectConfig = JSON.stringify({ kind: 'ok', ticket: COORDINATION_TICKET, warnings: [], version_status: versionStatus })
+      const { ui } = await startBoard($, on, { ...sharedFiles(), sessionRoot: '/repo', projectConfig })
+      const text = await callLineStatus($)
+      expect(text).toContain(`各線接續狀態（協調票 ${COORDINATION_TICKET}`)
+      expect(text.includes(`協調票 ${COORDINATION_TICKET} 登記在 planned 版本`)).toBe(isNoted)
+      expect(text).not.toContain('協調票解析警告')
+      await ui.unmount()
+    })
+  }
 
   test('對照：協調票 0 張時執行 /board 顯示提示；標記補上後再執行 /board 畫出各線', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
     const stub = { ...sharedFiles(), projectConfig: null as string | null }

@@ -14,8 +14,11 @@ Hook liveness 訊號測試
   未傳時兩者維持現行 get_project_root() 行為（向後相容，逐字不變）
 """
 
+import errno
 import json
 import logging
+import sys
+from datetime import datetime
 
 import pytest
 
@@ -232,3 +235,104 @@ class TestProjectRootOverride:
             "未傳 project_root 時，業務日誌目錄仍應由 get_project_root()"
             "（已由 liveness_dir fixture 隔離至 tmp_path）解析建立"
         )
+
+
+LOG_HOOK = "unwritable-log-hook"
+
+
+def _prepare_log(root, situation):
+    """把當日日誌檔做成指定的不可寫情形；writable 不處理。"""
+    logs = root / ".claude" / "hook-logs"
+    today = datetime.now().strftime(hook_logging.TIMESTAMP_FORMAT)
+    log_file = logs / LOG_HOOK / "{}-{}.log".format(LOG_HOOK, today)
+    if situation == "read_only":
+        log_file.parent.mkdir(parents=True)
+        log_file.write_text("", encoding="utf-8")
+        log_file.chmod(0o444)
+    elif situation == "is_directory":
+        log_file.mkdir(parents=True)
+    elif situation == "root_read_only":
+        logs.mkdir(parents=True)
+        logs.chmod(0o555)
+
+
+def _return(code):
+    return code
+
+
+def _log_then_return(code):
+    logging.getLogger(LOG_HOOK).info("判定前的日誌")
+    return code
+
+
+def _log_then_exit(code):
+    logging.getLogger(LOG_HOOK).info("判定前的日誌")
+    sys.exit(code)
+
+
+def _exit_without_log(code):
+    sys.exit(code)
+
+
+class TestUnwritableLog:
+    """日誌寫入失敗時判定照原本結果，失敗只寫 stderr。"""
+
+    @pytest.fixture
+    def root(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(hook_logging, "get_project_root", lambda: tmp_path)
+        yield tmp_path
+        logs = tmp_path / ".claude" / "hook-logs"
+        if logs.is_dir():
+            logs.chmod(0o755)  # 還原權限，讓 tmp_path 可清除
+
+    def _run(self, main, code, fail_closed=False):
+        try:
+            return hook_logging.run_hook_safely(lambda: main(code), LOG_HOOK, fail_closed=fail_closed)
+        except SystemExit as exc:
+            return exc.code
+
+    @pytest.mark.parametrize("fail_closed", [False, True])
+    @pytest.mark.parametrize("code", [0, 2])
+    @pytest.mark.parametrize("main", [_return, _log_then_return, _log_then_exit])
+    @pytest.mark.parametrize("situation,message", [
+        ("writable", None),
+        ("read_only", "日誌寫入失敗"),
+        ("is_directory", "日誌寫入失敗"),
+        ("root_read_only", "liveness 訊號寫入失敗"),
+    ])
+    def test_verdict_survives_and_failure_is_visible(
+        self, root, capsys, situation, message, main, code, fail_closed
+    ):
+        _prepare_log(root, situation)
+
+        assert self._run(main, code, fail_closed) == code
+
+        err = capsys.readouterr().err
+        assert (message in err) if message else ("寫入失敗" not in err)
+
+    @pytest.mark.parametrize("code", [0, 2])
+    @pytest.mark.parametrize("situation", ["read_only", "is_directory", "root_read_only"])
+    def test_exit_without_logging_keeps_verdict(self, root, situation, code):
+        """run_hook_safely 的 SystemExit 分支不寫日誌；沒有寫入就沒有失敗訊息，只驗結束碼。"""
+        _prepare_log(root, situation)
+
+        assert self._run(_exit_without_log, code) == code
+
+    @pytest.mark.parametrize("code", [0, 2])
+    def test_flush_failure_on_close_does_not_raise(self, root, monkeypatch, capsys, code):
+        """磁碟寫滿：寫入與關檔都失敗，主函式內重設 logger 會先關閉舊 handler。"""
+        class FullDisk:
+            def _fail(self, *_args):
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+            write = flush = close = _fail
+
+        monkeypatch.setattr(logging.FileHandler, "_open", lambda self: FullDisk())
+
+        def main(exit_code):
+            hook_logging.setup_hook_logging(LOG_HOOK).info("第一次")
+            hook_logging.setup_hook_logging(LOG_HOOK).info("第二次")
+            return exit_code
+
+        assert self._run(main, code, fail_closed=True) == code
+        assert "日誌寫入失敗" in capsys.readouterr().err

@@ -9,6 +9,10 @@ Ticket Path Guard Hook - PreToolUse Hook
 
 功能: 阻止在 .claude/tickets/ 路徑下建立或編輯檔案，引導使用 /ticket 指令
 
+為何需要: .claude/tickets/ 不是票的存放處，寫到該處的票不會被 ticket CLI 讀到。
+來源: 不明，由行為反推
+對應規則: .claude/rules/core/document-format-rules.md〈適用範圍〉（最接近的規則：只定義票的存放位置，沒有明文禁止寫到別處）
+
 背景:
   代理人曾繞過 ticket 系統，直接使用 Write 工具在 .claude/tickets/ 路徑下建立檔案。
   正確的 Ticket 存放位置是 docs/work-logs/v{version}/tickets/
@@ -40,7 +44,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks"))
 
-from lib import setup_hook_logging, run_hook_safely, get_project_root, save_check_log, read_json_from_stdin, emit_hook_output
+from lib import setup_hook_logging, run_hook_safely, save_check_log, read_json_from_stdin, emit_hook_output
+from lib.hook_base import get_target_root
 from lib.hook_messages import GateMessages, CoreMessages, format_message
 
 from datetime import datetime
@@ -64,17 +69,19 @@ CORRECT_TICKET_PATH = r"^docs/work-logs/v.*/tickets/.*\.md$"
 # ============================================================================
 
 def normalize_path(file_path: str, logger) -> str:
-    """正規化為相對於專案根目錄的路徑。
+    """正規化為相對於 file_path 所屬 checkout 根的路徑。
 
     Edit／Write 工具傳入絕對路徑；FORBIDDEN_TICKET_PATH 以 ^\\.claude/ 錨定，
-    不剝除專案根時絕對路徑永遠比對不到，守衛恆放行。做法與
-    ticket-file-access-guard 的 normalize_path 相同。相對路徑（含 ./ 前綴，
-    commit 階段由 commit_content_guards 傳入）行為不變。
+    不剝除根時絕對路徑永遠比對不到，守衛恆放行。根取 get_target_root(file_path)：
+    session 在主 checkout、file_path 在同 repo 的 linked worktree 時剝 worktree
+    根；他 repo、相對路徑、不在 repo 時回退 session 專案根，與修改前相同。
+    相對路徑（含 ./ 前綴，commit 階段由 commit_content_guards 傳入）行為不變。
     """
     normalized = file_path.replace("\\", "/")
-    project_root = str(get_project_root()).replace("\\", "/")
-    if normalized.startswith(project_root + "/"):
-        normalized = normalized[len(project_root) + 1:]
+    target_root = str(get_target_root(file_path)).replace("\\", "/")
+    logger.debug(f"前綴剝除根（get_target_root）: {target_root}")
+    if normalized.startswith(target_root + "/"):
+        normalized = normalized[len(target_root) + 1:]
     if normalized.startswith("./"):
         normalized = normalized[2:]
     return normalized

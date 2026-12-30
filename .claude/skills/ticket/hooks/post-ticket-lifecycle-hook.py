@@ -7,6 +7,10 @@
 """
 Ticket 生命週期合併 Hook - PostToolUse Hook
 
+為何需要: 票結案後容易停下來，不接佇列的下一張，也漏記這次的錯誤模式。
+來源: PC-010（pm-skipped-checkpoint-after-ticket-complete）
+對應規則: .claude/pm-rules/work-selection-priority.md〈選票：只讀欄位排序〉
+
 合併自:
 - post-ticket-complete-checkpoint-hook.py（Ticket complete 後的 Checkpoint 1/1.5 提醒）
 

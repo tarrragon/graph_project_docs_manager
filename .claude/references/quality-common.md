@@ -527,7 +527,7 @@
 ## 相關文件
 
 - .claude/references/quality-common-details.md - 詳細指引、程式碼範例、檢查清單
-- .claude/rules/core/quality-common.md - 骨架指標（自動載入，指向本檔）
+- .claude/rules/core/quality-common.md - 骨架指標（讀寫程式碼檔時載入，指向本檔）
 
 ---
 

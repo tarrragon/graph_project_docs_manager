@@ -1,7 +1,8 @@
 """
 派發條目明示釋放與恢復測試（3.3.0-W1-120.2）
 
-- dispatch_tracker.release_dispatch：只釋放本 session 的無票、非隔離條目
+- dispatch_tracker.release_dispatch：只釋放本 session、非隔離、回合已結束的條目
+- dispatch_tracker.release_ticket_dispatches：一次釋放本 session 某票的條目
 - dispatch_tracker.restore_released：SendMessage 送往已釋放代理人時放回條目
 - active-dispatch-tracker-hook 的 PostToolUse(SendMessage) 路徑串起兩者
 
@@ -26,7 +27,6 @@ sys.path.insert(0, str(_HOOKS_DIR))
 from lib import dispatch_tracker as dt  # noqa: E402
 from lib.dispatch_tracker import (  # noqa: E402
     RELEASE_AMBIGUOUS,
-    RELEASE_HAS_TICKET,
     RELEASE_IN_TURN,
     RELEASE_ISOLATED,
     RELEASE_NO_SESSION,
@@ -39,6 +39,7 @@ from lib.dispatch_tracker import (  # noqa: E402
     mark_turn_ended_by_handle,
     record_dispatch,
     release_dispatch,
+    release_ticket_dispatches,
     restore_released,
 )
 
@@ -119,11 +120,31 @@ class TestReleaseDispatch:
         assert len(get_active_dispatches(root)) == 1
         assert "released" not in _state(root)
 
-    def test_ticket_bound_entry_is_refused(self, root):
+    def test_ticket_bound_entry_is_released_and_restorable(self, root):
         _record(root, handle="probe", ticket_id="3.3.0-W1-001")
         status, entries = release_dispatch(root, "probe", SID)
-        assert status == RELEASE_HAS_TICKET
+        assert status == RELEASE_OK
         assert entries[0]["ticket_id"] == "3.3.0-W1-001"
+        assert get_active_dispatches(root) == []
+        assert _state(root)["released"][0]["ticket_id"] == "3.3.0-W1-001"
+
+        restored = restore_released(root, "probe", SID)
+        assert restored["ticket_id"] == "3.3.0-W1-001"
+        assert restored["turn_ended_at"] is None
+        assert len(get_active_dispatches(root)) == 1
+
+    @pytest.mark.parametrize(
+        "kwargs,expected",
+        [
+            ({"turn_ended": False}, RELEASE_IN_TURN),
+            ({"session_id": OTHER}, RELEASE_OTHER_SESSION),
+            ({"branch_name": "worktree"}, RELEASE_ISOLATED),
+        ],
+    )
+    def test_ticket_bound_entry_still_refused(self, root, kwargs, expected):
+        _record(root, handle="probe", ticket_id="3.3.0-W1-001", **kwargs)
+        status, _ = release_dispatch(root, "probe", SID)
+        assert status == expected
         assert len(get_active_dispatches(root)) == 1
 
     def test_isolated_entry_is_refused(self, root):
@@ -357,3 +378,120 @@ class TestHookSendMessage:
         rc, called = _run_hook(monkeypatch, root, payload)
         assert rc == 0
         assert "record" in called
+
+
+# ---------------------------------------------------------------------------
+# release_ticket_dispatches
+# ---------------------------------------------------------------------------
+
+
+class TestReleaseTicketDispatches:
+    TICKET = "3.3.0-W1-001"
+
+    def _seed(self, root):
+        _record(root, handle="done-a", ticket_id=self.TICKET)
+        _record(root, handle="done-b", ticket_id=self.TICKET)
+        _record(root, handle="busy", ticket_id=self.TICKET, turn_ended=False)
+        _record(root, handle="theirs", ticket_id=self.TICKET, session_id=OTHER)
+        _record(root, handle="iso", ticket_id=self.TICKET, branch_name="worktree")
+        _record(root, handle="unrelated", ticket_id="3.3.0-W1-002")
+
+    def test_releases_ended_own_entries_and_keeps_the_rest(self, root):
+        self._seed(root)
+        released, kept = release_ticket_dispatches(root, self.TICKET, SID)
+        assert [e["agent_handle"] for e in released] == ["done-a", "done-b"]
+        assert [(code, e["agent_handle"]) for code, e in kept] == [
+            (RELEASE_IN_TURN, "busy"),
+            (RELEASE_OTHER_SESSION, "theirs"),
+            (RELEASE_ISOLATED, "iso"),
+        ]
+        assert [e["agent_handle"] for e in get_active_dispatches(root)] == [
+            "busy", "theirs", "iso", "unrelated",
+        ]
+        assert [r["agent_handle"] for r in _state(root)["released"]] == ["done-a", "done-b"]
+        assert restore_released(root, "done-b", SID)["turn_ended_at"] is None
+
+    @pytest.mark.parametrize(
+        "ticket_id,session_id",
+        [("", SID), ("3.3.0-W1-001", ""), ("9.9.9-W1-001", SID)],
+    )
+    def test_no_match_does_not_write(self, root, ticket_id, session_id):
+        _record(root, handle="ticketless")
+        self._seed(root)
+        before = get_state_file_path(root).read_text(encoding="utf-8")
+        assert release_ticket_dispatches(root, ticket_id, session_id) == ([], [])
+        assert get_state_file_path(root).read_text(encoding="utf-8") == before
+
+
+# ---------------------------------------------------------------------------
+# 結案（conclude_ticket_dispatches）與恢復、隔離守衛
+# ---------------------------------------------------------------------------
+
+
+_guard_spec = importlib.util.spec_from_file_location(
+    "isolated_guard_hook_release",
+    _HOOKS_DIR / "isolated-subagent-main-write-guard-hook.py",
+)
+_guard = importlib.util.module_from_spec(_guard_spec)
+_guard_spec.loader.exec_module(_guard)
+
+ISO_AGENT = "aiso-73070ca5c1d3f849"
+
+
+def _guard_decision(monkeypatch, capsys, root) -> str:
+    """隔離代理人對主 checkout 寫檔，回傳守衛的 permissionDecision（放行為空字串）。"""
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Edit",
+        "tool_input": {"file_path": str(root / "docs" / "a.md")},
+        "cwd": str(root),
+        "agent_id": ISO_AGENT,
+    }
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    capsys.readouterr()
+    assert _guard.main() == 0
+    out = capsys.readouterr().out.strip()
+    if not out:
+        return ""
+    return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "")
+
+
+class TestConcludedTicketDispatch:
+    TICKET = "3.3.0-W1-001"
+
+    def _seed(self, root):
+        _record(
+            root, handle="iso", ticket_id=self.TICKET,
+            branch_name="worktree", turn_ended=False,
+        )
+
+    def test_restore_after_conclude_then_turn_end_moves_out_again(self, root):
+        self._seed(root)
+        dt.conclude_ticket_dispatches(root, self.TICKET)
+        mark_turn_ended_by_handle(root, ISO_AGENT)
+        assert get_active_dispatches(root) == []
+
+        restored = restore_released(root, "iso", SID)
+
+        assert restored["turn_ended_at"] is None
+        assert restored["ticket_concluded_at"]
+        assert len(get_active_dispatches(root)) == 1
+        mark_turn_ended_by_handle(root, ISO_AGENT)
+        assert get_active_dispatches(root) == []
+
+    def test_guard_denies_concluded_entry_still_in_turn(self, root, monkeypatch, capsys):
+        self._seed(root)
+        dt.conclude_ticket_dispatches(root, self.TICKET)
+
+        assert _guard_decision(monkeypatch, capsys, root) == "deny"
+
+    def test_guard_denies_agent_resumed_after_conclude(self, root, monkeypatch, capsys):
+        self._seed(root)
+        mark_turn_ended_by_handle(root, ISO_AGENT)
+        dt.conclude_ticket_dispatches(root, self.TICKET)
+        # 對照：條目已移出、尚未恢復時守衛認不出它
+        assert _guard_decision(monkeypatch, capsys, root) == ""
+
+        _run_hook(monkeypatch, root, _send_message_payload("iso"))
+
+        assert _guard_decision(monkeypatch, capsys, root) == "deny"

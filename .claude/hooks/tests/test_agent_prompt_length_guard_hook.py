@@ -11,6 +11,8 @@ Agent Prompt Length Guard Hook 測試
 import importlib.util
 import io
 import json
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -466,13 +468,15 @@ _ENTRY_VARIANTS = {
 
 _ALL_COMBOS = list(itertools.product(
     (False, True), ("none", "worktree"), tuple(_ENTRY_VARIANTS), (False, True),
-    ("agent", "pm", "none"),
+    ("agent", "pm", "none"), ("complete", "report"),
 ))
 _AGENT_COMBOS = [c for c in _ALL_COMBOS if c[4] == "agent"]
-_COMBO_PARAMS = "hook_scope, isolation, entry_key, red_run, commit_policy"
+_COMBO_PARAMS = "hook_scope, isolation, entry_key, red_run, commit_policy, closing"
 
 
-def _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy="agent") -> str:
+def _build_combo(
+    hook_scope, isolation, entry_key, red_run, commit_policy="agent", closing="complete",
+) -> str:
     module = _load_dispatch_skeleton_module()
     return module.build_skeleton(
         kind="normal",
@@ -484,18 +488,20 @@ def _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy="agent
         isolation=isolation,
         require_red_run=red_run,
         test_entries=_ENTRY_VARIANTS[entry_key],
+        closing=closing,
     )
 
 
 @pytest.mark.parametrize(_COMBO_PARAMS, _ALL_COMBOS)
 def test_every_skeleton_variant_leaves_room_for_pm(
-    hook_scope, isolation, entry_key, red_run, commit_policy,
+    hook_scope, isolation, entry_key, red_run, commit_policy, closing,
 ):
-    skeleton = _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy)
+    skeleton = _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy, closing)
     count = _skeleton_line_count(skeleton)
     assert count <= SKELETON_MAX_LINES, (
         f"骨架組合 hook_scope={hook_scope} isolation={isolation} "
         f"entries={entry_key} red_run={red_run} commit_policy={commit_policy} "
+        f"closing={closing} "
         f"為 {count} 行，超過 {SKELETON_MAX_LINES}；PM 填寫空間不足 {PM_RESERVED_LINES} 行"
     )
 
@@ -513,7 +519,7 @@ _GATE_VARIANTS = {
 @pytest.mark.parametrize("gate_key", tuple(_GATE_VARIANTS))
 @pytest.mark.parametrize(_COMBO_PARAMS, _ALL_COMBOS)
 def test_every_skeleton_variant_with_gate_checks_leaves_room_for_pm(
-    hook_scope, isolation, entry_key, red_run, commit_policy, gate_key,
+    hook_scope, isolation, entry_key, red_run, commit_policy, closing, gate_key,
 ):
     skeleton = _load_dispatch_skeleton_module().build_skeleton(
         kind="normal",
@@ -526,6 +532,7 @@ def test_every_skeleton_variant_with_gate_checks_leaves_room_for_pm(
         require_red_run=red_run,
         test_entries=_ENTRY_VARIANTS[entry_key],
         gate_checks=_GATE_VARIANTS[gate_key],
+        closing=closing,
     )
     count = _skeleton_line_count(skeleton)
     assert count <= SKELETON_MAX_LINES, (
@@ -543,18 +550,18 @@ def test_review_skeleton_leaves_room_for_pm():
 
 
 @pytest.mark.parametrize(_COMBO_PARAMS, _AGENT_COMBOS)
-def test_every_skeleton_variant_passes_staging_phrase_guard(
-    hook_scope, isolation, entry_key, red_run, commit_policy,
+def test_every_skeleton_variant_has_staging_phrases(
+    hook_scope, isolation, entry_key, red_run, commit_policy, closing,
 ):
-    """壓縮後 Commit 區塊仍含 Category A/B/C 片語與 no fallback。"""
-    spec = importlib.util.spec_from_file_location(
-        "dispatch_staging_phrase_guard_hook_403",
-        _HOOKS_DIR / "dispatch-staging-phrase-guard-hook.py",
+    """壓縮後 Commit 區塊仍含四個提交要求片語與 no fallback。"""
+    skeleton = _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy, closing)
+    phrases = (
+        "precise staging",
+        "git diff --cached --name-only",
+        "verified bare commit",
+        "no pathspec",
     )
-    phrase_hook = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(phrase_hook)
-    skeleton = _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy)
-    assert phrase_hook._missing_categories(skeleton.lower()) == []
+    assert [p for p in phrases if p not in skeleton.lower()] == []
     assert "no fallback" in skeleton
 
 
@@ -575,3 +582,103 @@ def test_none_and_review_skeletons_lack_sibling_test_search_sentence():
         kind="review", ticket_id="T-1", task_summary="x",
     )
     assert _SIBLING_SEARCH_MARK not in review
+
+
+# ----------------------------------------------------------------------------
+# 派發改寫 hook 接手範圍內讓位（3.12.0-W1-005）
+# ----------------------------------------------------------------------------
+
+_YIELD_TICKET = "0.0.0-W1-001"
+_YIELD_CLAIM = f"認領：`ticket track claim {_YIELD_TICKET} --as thyme-python-developer`"
+_CHECKOUT = _HOOKS_DIR.parents[1]
+
+
+def _yield_project(tmp_path, monkeypatch, status: str) -> Path:
+    from lib import hook_base
+
+    (tmp_path / "CLAUDE.md").write_text("# t\n", encoding="utf-8")
+    directory = tmp_path / "docs" / "work-logs" / "v0" / "v0.0" / "v0.0.0" / "tickets"
+    directory.mkdir(parents=True)
+    path = directory / f"{_YIELD_TICKET}.md"
+    path.write_text(
+        f"---\nid: {_YIELD_TICKET}\ntitle: t\ntype: IMP\nstatus: {status}\n---\n\n"
+        "# Execution Log\n\n## Problem Analysis\n\n占位。\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    monkeypatch.setenv("HOOK_TEST_ISOLATION", "1")
+    hook_base.clear_project_root_cache()
+    return path
+
+
+def _long_prompt(first: str, second: str) -> str:
+    return "\n".join([first, second] + [f"約束 {i}" for i in range(34)])
+
+
+def test_yields_to_rewrite_hook_for_pending_claim_prompt(tmp_path, monkeypatch):
+    _yield_project(tmp_path, monkeypatch, "pending")
+    prompt = _long_prompt(f"Ticket: {_YIELD_TICKET}", _YIELD_CLAIM)
+    tool_input = {"prompt": prompt, "subagent_type": "thyme-python-developer"}
+    assert _run_hook(monkeypatch, tool_input) == 0
+
+
+@pytest.mark.parametrize(
+    "status,first,second,tool_name",
+    [
+        ("pending", f"Ticket: {_YIELD_TICKET}", "無認領行", "Agent"),
+        ("in_progress", f"Ticket: {_YIELD_TICKET}", _YIELD_CLAIM, "Agent"),
+        ("pending", "無票號", _YIELD_CLAIM, "Agent"),
+        ("pending", "Dispatch-Mode: readonly", f"Ticket: {_YIELD_TICKET}", "Agent"),
+        ("pending", f"Ticket: {_YIELD_TICKET}", _YIELD_CLAIM, "Task"),
+    ],
+    ids=["no-claim", "in-progress", "no-ticket", "review", "task-tool"],
+)
+def test_still_blocks_outside_takeover(
+    tmp_path, monkeypatch, status, first, second, tool_name
+):
+    _yield_project(tmp_path, monkeypatch, status)
+    tool_input = {
+        "prompt": _long_prompt(first, second),
+        "subagent_type": "thyme-python-developer",
+    }
+    assert _run_hook(monkeypatch, tool_input, tool_name=tool_name) == 2
+
+
+def test_still_blocks_negated_claim_mention(tmp_path, monkeypatch):
+    _yield_project(tmp_path, monkeypatch, "pending")
+    prompt = _long_prompt(
+        f"Ticket: {_YIELD_TICKET}", f"不要執行 ticket track claim {_YIELD_TICKET}"
+    )
+    assert len(prompt.splitlines()) == 36
+    tool_input = {"prompt": prompt, "subagent_type": "thyme-python-developer"}
+    assert _run_hook(monkeypatch, tool_input) == 2
+
+
+def test_takeover_failure_keeps_length_check(monkeypatch, capsys):
+    def _boom(_):
+        raise RuntimeError("故障注入")
+
+    monkeypatch.setattr(_hook, "takeover", _boom)
+    assert _run_hook(monkeypatch, {"prompt": _make_prompt(35)}) == 2
+    assert "故障注入" in capsys.readouterr().err
+
+
+def test_block_message_section_passes_context_bundle_check(tmp_path, monkeypatch, capsys):
+    ticket_path = _yield_project(tmp_path, monkeypatch, "pending")
+    _run_hook(monkeypatch, {"prompt": _make_prompt(35)})
+    section = re.search(r'--section "([^"]+)"', capsys.readouterr().err).group(1)
+    assert section == "Context Bundle"
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    ticket_cli = ["uv", "run", "--quiet", "--project",
+                  str(_CHECKOUT / ".claude" / "skills" / "ticket"), "ticket", "track"]
+    appended = subprocess.run(
+        ticket_cli + ["append-log", _YIELD_TICKET, "--section", section, "約束內容"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert "約束內容" in ticket_path.read_text(encoding="utf-8"), appended.stdout + appended.stderr
+    validated = subprocess.run(
+        ticket_cli + ["dispatch-validate", _YIELD_TICKET],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert "Context Bundle section 存在且非空" in validated.stdout + validated.stderr

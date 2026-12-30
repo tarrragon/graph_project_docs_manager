@@ -715,16 +715,19 @@ class TestUnaffectedCommands:
 # ============================================================================
 
 
+def _context(capsys) -> str:
+    """stdout 的 additionalContext；沒有輸出時回空字串。"""
+    out = capsys.readouterr().out.strip()
+    return json.loads(out)["hookSpecificOutput"].get("additionalContext", "") if out else ""
+
+
 class TestUnparsableCommandExplicitFailureSemantics:
-    def test_denied_when_parallel_and_unparsable(self, monkeypatch, capsys):
-        exit_code = _run_hook(
-            monkeypatch,
-            'git commit -m "unterminated',
-            dispatches=[_dispatch("T-1", ["a.py"])],
-        )
-        assert exit_code == 2
-        err = capsys.readouterr().err
-        assert "無法安全解析" in err
+    def test_reminded_when_parallel_and_unparsable(self, monkeypatch, capsys):
+        dispatches = [_dispatch("T-1", ["a.py"])]
+        assert _run_hook(monkeypatch, 'git commit -m "unterminated', dispatches=dispatches) == 0
+        assert "無法安全解析" in _context(capsys)
+        assert _run_hook(monkeypatch, 'git commit -m "x && git push', dispatches=dispatches) == 2
+        assert "無法安全解析" in capsys.readouterr().err
 
     def test_warned_when_not_parallel_and_unparsable(self, monkeypatch, capsys):
         exit_code = _run_hook(
@@ -1354,11 +1357,11 @@ _SCAN_ONLY_COMMANDS = [
 
 class TestScanOnlyTreatedAsUnparsable:
     @pytest.mark.parametrize("command", _SCAN_ONLY_COMMANDS)
-    def test_parallel_blocks(self, monkeypatch, capsys, command):
-        exit_code = _run_hook(
-            monkeypatch, command, dispatches=[_dispatch("T-1", ["a.py"])]
-        )
-        assert exit_code == 2
+    def test_parallel_reminds(self, monkeypatch, capsys, command):
+        dispatches = [_dispatch("T-1", ["a.py"])]
+        assert _run_hook(monkeypatch, command, dispatches=dispatches) == 0
+        assert "無法安全解析" in _context(capsys)
+        assert _run_hook(monkeypatch, command + " && git push", dispatches=dispatches) == 2
         assert "無法安全解析" in capsys.readouterr().err
 
     @pytest.mark.parametrize("command", _SCAN_ONLY_COMMANDS)
@@ -1386,7 +1389,7 @@ class TestScanOnlyTreatedAsUnparsable:
         assert _run_hook(monkeypatch, 'git commit -m "x"', dispatches=[]) == 0
         assert "無法安全解析" not in capsys.readouterr().err
 
-    def test_mutation_without_scan_parallel_scan_only_slips_through(self, monkeypatch):
+    def test_mutation_without_scan_parallel_scan_only_slips_through(self, monkeypatch, capsys):
         """變異確認：移除 scan=True 後，僅掃描命中輸入在並行期放行（證明測試有鑑別力）。"""
         orig = hook_module.find_git_invocations
         monkeypatch.setattr(
@@ -1398,6 +1401,7 @@ class TestScanOnlyTreatedAsUnparsable:
             dispatches=[_dispatch("T-1", ["a.py"])],
         )
         assert exit_code == 0
+        assert _context(capsys) == ""  # 有 scan 時會提醒，只看結束碼分不出來
 
 
 # ============================================================================
@@ -1410,7 +1414,7 @@ class TestParseCauseMessages:
     def test_tokenize_failure_message(self, monkeypatch, capsys, parallel):
         dispatches = [_dispatch("T-1", ["a.py"])] if parallel else []
         _run_hook(monkeypatch, 'git commit -m "unterminated', dispatches=dispatches)
-        err = capsys.readouterr().err
+        err = _context(capsys) if parallel else capsys.readouterr().err
         assert "未閉合引號" in err
         assert "非命令位置" not in err
 
@@ -1418,7 +1422,7 @@ class TestParseCauseMessages:
     def test_scan_only_message(self, monkeypatch, capsys, parallel):
         dispatches = [_dispatch("T-1", ["a.py"])] if parallel else []
         _run_hook(monkeypatch, "find . -exec git commit -m x \\;", dispatches=dispatches)
-        err = capsys.readouterr().err
+        err = _context(capsys) if parallel else capsys.readouterr().err
         assert "非命令位置" in err
         assert "未閉合引號" not in err
 
@@ -1663,3 +1667,260 @@ class TestLiveScopeReadsSharedStateRoot:
         _, wt = real_wt
         monkeypatch.setattr(hook_module, "get_shared_state_root", lambda root=None: root, raising=False)
         assert self._run(monkeypatch, wt, ["x.py", "y.py"]) == 2
+
+
+# ============================================================================
+# commit 以分號或換行接 push（與並行期無關）
+# ============================================================================
+
+
+class TestCommitPushBreakBlocked:
+    @pytest.mark.parametrize("command", [
+        "git commit -m x; git push",
+        "git commit -m x\ngit push",
+        "git commit -m x; echo rc=$?; git push",
+        "(git -C /repo commit -m x; git push)",
+    ])
+    @pytest.mark.parametrize("dispatches", [[], [_dispatch("T-1", ["a.py"])]])
+    def test_blocked_with_both_exits(self, monkeypatch, capsys, command, dispatches):
+        assert _run_hook(monkeypatch, command, dispatches=dispatches) == 2
+        err = capsys.readouterr().err
+        assert "提交失敗後仍會推送" in err
+        assert "&&" in err
+        assert "兩個 Bash 呼叫" in err
+
+    @pytest.mark.parametrize("command", [
+        "git commit -m x && git push",
+        "git commit -m x && echo ok && git push",
+        "git commit -m x && git push; echo done",
+        "git add a && git commit -m x",
+        "git push",
+        "git commit -m \"$(cat <<'EOF'\nnote; git push\nEOF\n)\"",
+    ])
+    def test_allowed(self, monkeypatch, command):
+        assert _run_hook(monkeypatch, command) == 0
+
+
+# ============================================================================
+# 訊息指向不經共用 index 的命令
+# ============================================================================
+
+
+@pytest.mark.parametrize("builder, args", [
+    ("_build_deny_message", ([], [])),
+    ("_build_all_flag_deny_message", ([], [])),
+    ("_build_index_discarding_deny_message", (1,)),
+    ("_build_warn_message", ()),
+    ("_build_index_discarding_warn_message", ()),
+])
+def test_message_points_to_cli_commit_commands(builder, args):
+    from bare_commit_guard import messages
+
+    text = getattr(messages, builder)(*args)
+    assert "ticket track commit <票號>" in text
+    assert "ticket track commit-files" in text
+    assert "&& git push" in text
+
+
+def test_commit_push_break_message_lists_cli_exit():
+    from bare_commit_guard.messages import _build_commit_push_break_deny_message
+
+    text = _build_commit_push_break_deny_message()
+    assert "三個出口擇一" in text
+    assert "ticket track commit-files" in text
+
+
+# ============================================================================
+# 依 commit 目標 checkout 判定（真實 git repo 與 linked worktree，兩個方向）
+# 只替換活躍派發清單；staged 清單讀真實 index
+# ============================================================================
+
+_BOTH = ["main", "linked"]
+_LEAVING = "cd {t} && git commit -m x"
+_TO_TARGET = {"dash_c": "git -C {t} commit -m x", "subshell": "(cd {t} && git commit -m x)",
+              "cd": _LEAVING}
+_KEEP_HOST = {"dash_c": "git -C {t} commit -m x", "subshell": "(cd {t} && git commit -m x)",
+              "cd_semicolon": "cd {t}; git commit -m x"}
+
+
+def _other(name):
+    return "linked" if name == "main" else "main"
+
+
+def _xg(cwd, *args):
+    subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+        check=True, capture_output=True,
+    )
+
+
+@pytest.fixture
+def xco(tmp_path, monkeypatch):
+    """主 checkout 與其 linked worktree，兩者皆乾淨；並行期（一筆派發）。"""
+    main_root, linked = tmp_path.resolve() / "co" / "main", tmp_path.resolve() / "co" / "linked"
+    main_root.mkdir(parents=True)
+    (main_root / "declared.txt").write_text("base", encoding="utf-8")
+    _xg(main_root, "init", "-q")
+    _xg(main_root, "add", "-A")
+    _xg(main_root, "commit", "-qm", "base")
+    _xg(main_root, "worktree", "add", "-q", "-b", "linked-branch", str(linked))
+    monkeypatch.setattr(
+        hook_module, "_get_active_dispatches_safe",
+        lambda root: [_dispatch("", ["declared.txt"])])
+    return {"main": main_root, "linked": linked}
+
+
+def _violate(root):
+    """staged 與派發宣告部分重疊（不相交或子集皆屬安全，不構成違規）。"""
+    (root / "declared.txt").write_text("changed", encoding="utf-8")
+    (root / "intruder.txt").write_text("x", encoding="utf-8")
+    _xg(root, "add", "declared.txt", "intruder.txt")
+
+
+def _xrun(monkeypatch, session, command):
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(session)}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(session))
+    monkeypatch.setenv("HOOK_TEST_ISOLATION", "1")
+    return main()
+
+
+def _xlog(session):
+    files = (session / ".claude" / "hook-logs" / "bare-commit-guard").glob("*.log")
+    return "".join(f.read_text(encoding="utf-8") for f in files)
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+@pytest.mark.parametrize("form", _TO_TARGET)
+def test_target_checkout_violation_denied(monkeypatch, capsys, xco, bad, form):
+    _violate(xco[bad])
+    command = _TO_TARGET[form].format(t=xco[bad])
+    assert _xrun(monkeypatch, xco[_other(bad)], command) == 2
+    assert "intruder.txt" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+@pytest.mark.parametrize("form", _KEEP_HOST)
+def test_session_violation_still_denied(monkeypatch, xco, bad, form):
+    _violate(xco[bad])
+    command = _KEEP_HOST[form].format(t=xco[_other(bad)])
+    assert _xrun(monkeypatch, xco[bad], command) == 2
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+def test_proven_leaving_command_allowed(monkeypatch, xco, bad):
+    """唯一放寬：cd <絕對路徑> && git commit 不查 session checkout。"""
+    _violate(xco[bad])
+    assert _xrun(monkeypatch, xco[bad], _LEAVING.format(t=xco[_other(bad)])) == 0
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+def test_plain_commit_in_violating_session_denied(monkeypatch, xco, bad):
+    _violate(xco[bad])
+    assert _xrun(monkeypatch, xco[bad], "git commit -m x") == 2
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+def test_undecided_target_reminds(monkeypatch, capsys, xco, bad):
+    _violate(xco[bad])
+    assert _xrun(monkeypatch, xco[bad], 'git -C "$R" commit -m x') == 0
+    assert "看不出這次提交" in _context(capsys)
+    assert _xrun(monkeypatch, xco[bad], 'git -C "$R" commit -m x && git push') == 2
+    assert "出現推送字樣" in capsys.readouterr().err
+    # 看不出目標的提交之後，看得出目標的提交照常判定
+    assert _xrun(monkeypatch, xco[bad], 'git -C "$R" commit -m a; git commit -m b') == 2
+
+
+def test_non_parallel_warns_once_for_other_checkout(monkeypatch, capsys, xco):
+    monkeypatch.setattr(hook_module, "_get_active_dispatches_safe", lambda root: [])
+    assert _xrun(monkeypatch, xco["main"], f"git -C {xco['linked']} commit -m x") == 0
+    assert capsys.readouterr().err.strip() == hook_module._build_warn_message().strip()
+
+
+@pytest.mark.parametrize("session_violates, expected", [(False, 0), (True, 2)])
+def test_undecodable_target_git_file_checks_session_only(
+    monkeypatch, xco, session_violates, expected
+):
+    if session_violates:
+        _violate(xco["main"])
+    # 不帶 gitdir: 前綴：git 的錯誤訊息不回吐內容，只有 checkout 身分判定讀到無法解碼的位元組
+    (xco["linked"] / ".git").write_bytes(b"\xff\xfe\n")
+    assert _xrun(monkeypatch, xco["main"], f"git -C {xco['linked']} commit -m x") == expected
+    assert "目標 checkout 無法判定" in _xlog(xco["main"])
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+def test_deny_by_target_names_checkout(monkeypatch, capsys, xco, bad):
+    _violate(xco[bad])
+    assert _xrun(monkeypatch, xco[_other(bad)], f"git -C {xco[bad]} commit -m x") == 2
+    assert f"被檢查的 checkout：{xco[bad]}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+def test_deny_by_session_omits_checkout(monkeypatch, capsys, xco, bad):
+    _violate(xco[bad])
+    assert _xrun(monkeypatch, xco[bad], f"git -C {xco[_other(bad)]} commit -m x") == 2
+    assert "被檢查的 checkout" not in capsys.readouterr().err
+
+
+def test_other_repo_staged_is_not_judged(monkeypatch, tmp_path, xco):
+    other = tmp_path.resolve() / "other"
+    other.mkdir()
+    (other / "declared.txt").write_text("base", encoding="utf-8")
+    _xg(other, "init", "-q")
+    _xg(other, "add", "-A")
+    _xg(other, "commit", "-qm", "base")
+    _violate(other)
+    assert _xrun(monkeypatch, xco["main"], f"git -C {other} commit -m x") == 0
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("git commit -m x", 2),
+    ("W={main}; git -C $W commit -m x", 2),
+    ("git -C $W commit -m x; version-release finish", 2),
+    ("git commit -m x; git push", 2),
+    ("git -C $W commit -m x; git push", 2),
+    ("git -C {temp} commit -m a; git commit -m b", 2),
+    ("git -C {temp} commit -m x", 0),
+    # 整條證明不出，而同命令的字面賦值或 cd 看得出是本 repo：照已知目標判定
+    ("W={main}; (git -C $W commit -m x)", 2),
+    ("W={main}; {{ git -C $W commit -m x; }}", 2),
+    ("W={main}; for i in 1; do git -C $W commit -m x; done", 2),
+    ("W={main}; git -C $W commit -m x || true", 2),
+    ('W={main}; git -C $W commit -m "$(date)"', 2),
+    ("cd {main} || exit 1; git commit -m x", 2),
+    ("(cd {main} || exit; git commit -m x)", 2),
+    ("W={temp}; (git -C $W commit -m x)", 0),
+])
+def test_decision_table_in_violating_session(monkeypatch, tmp_path, xco, command, expected):
+    """session 的 checkout 有跨票 staged 檔；temp 是系統暫存區內的獨立 repo。"""
+    _violate(xco["main"])
+    temp = tmp_path.resolve() / "area" / "temp"
+    temp.mkdir(parents=True)
+    _xg(temp, "init", "-q")
+    monkeypatch.setattr(hook_module, "get_project_root", lambda: xco["main"])
+    monkeypatch.setenv("HOOK_TEST_TEMP_ROOT", str(tmp_path.resolve() / "area"))
+    assert _xrun(monkeypatch, xco["main"], command.format(temp=temp, **xco)) == expected
+
+
+def test_undecided_commit_during_pending_operation_still_denied(monkeypatch, capsys, xco):
+    """進行中操作時，看不出目標的提交仍擋下，不改為提醒。"""
+    head = subprocess.run(
+        ["git", "-C", str(xco["main"]), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout
+    (xco["main"] / ".git" / "MERGE_HEAD").write_text(head, encoding="utf-8")
+    assert _xrun(monkeypatch, xco["main"], 'git -C "$R" commit -m x') == 2
+    assert "MERGE_HEAD" in capsys.readouterr().err
+
+
+def test_several_undecided_commits_share_one_json(monkeypatch, capsys, xco):
+    _violate(xco["main"])
+    assert _xrun(monkeypatch, xco["main"], 'git -C "$A" commit -m a; git -C "$B" commit -m b') == 0
+    context = _context(capsys)
+    assert "$A" in context
+    assert "$B" in context
+
+
+def test_parse_failure_of_push_break_check_is_written_to_guard_log(monkeypatch, xco):
+    assert _xrun(monkeypatch, xco["main"], 'git commit -m "x && git push') == 2
+    assert "commit_push_break check skipped" in _xlog(xco["main"])

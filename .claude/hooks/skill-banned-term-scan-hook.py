@@ -82,6 +82,21 @@ FILE_LEVEL_ALLOWLIST: Set[str] = {
 
 INLINE_MARKER = "banned-term-exempt"
 
+# 「代碼」只在指程式碼時算違規。識別代碼（國家代碼、內建代碼表、控制代碼）
+# 是正確用語；清單外的搭配不報。
+CODE_SENSE_RE = re.compile(
+    r"(?:源|原始|這段|一段|該段|段|程式|示例|範例|偽|冗餘|重複|遺留|編寫|撰寫|修改|重構"
+    r"|審查|閱讀|執行|運行|編譯|提交|測試|業務|前端|後端|生成|行)代碼(?!表)"
+    r"|代碼(?:塊|庫|行|段|片段|審查|評審|風格|品質|質量|倉|重構|覆蓋|註釋|注釋|註解"
+    r"|結構|邏輯|實現|實作|生成|補全|提交|規範|示例|範例|異味)"
+)
+
+
+def _is_term_hit(term: str, text: str) -> bool:
+    if term == "代碼":
+        return bool(CODE_SENSE_RE.search(text))
+    return term in text
+
 _INLINE_CODE_SPAN_RE = re.compile(r"`[^`]*`")
 _FENCE_RE = re.compile(r"^\s*```")
 
@@ -149,7 +164,7 @@ def scan_file(
 
         scannable = _strip_inline_code_spans(raw_line)
         for term in BANNED_TERMS:
-            if term in scannable:
+            if _is_term_hit(term, scannable):
                 hits.append(BannedTermHit(path, line_no, term, raw_line.strip()))
 
     return hits

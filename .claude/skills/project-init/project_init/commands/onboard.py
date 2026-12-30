@@ -160,6 +160,10 @@ def _collect_gitignore_items(gitignore_info) -> list[TodoItem]:
     if gitignore_info.retired_rules:
         hint = f"移除: {', '.join(gitignore_info.retired_rules)}，再把宣告檔 git add"
         items.append(TodoItem(description=".gitignore 有可移除的舊規則（宣告檔已改為進版控）", hint=hint))
+    if gitignore_info.unversioned_declarations:
+        paths = [path for path, _, _ in gitignore_info.unversioned_declarations]
+        hint = f"{', '.join(paths[:3])}{'...' if len(paths) > 3 else ''} — 移除忽略規則後 git add"
+        items.append(TodoItem(description=f"有 {len(paths)} 個專案宣告檔沒有進版控", hint=hint))
     return items
 
 
@@ -613,6 +617,8 @@ def _print_gitignore_section(gitignore_info) -> None:
             f"無法判定以下規則：{', '.join(gitignore_info.undetermined_rules)}"
             f"（{gitignore_info.undetermined_reason}）",
         )
+    if gitignore_info.unversioned_notice:
+        _print_status_line(STATUS_TODO, gitignore_info.unversioned_notice)
     print()
 
 

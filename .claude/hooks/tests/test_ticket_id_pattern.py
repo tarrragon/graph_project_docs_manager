@@ -6,14 +6,19 @@
 - extract_ticket_id_anchored 的標籤錨定優先語意（多票號同行殘留缺口修正）
 """
 
+import itertools
+import string
 import sys
 from pathlib import Path
+
+import pytest
 
 _hooks_dir = Path(__file__).resolve().parent.parent  # .claude/hooks
 if str(_hooks_dir) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 sys.path.insert(0, str(_hooks_dir))
 
+from lib import ticket_id_pattern as P  # noqa: E402
 from lib.ticket_id_pattern import (  # noqa: E402
     SEARCH_NO_SUFFIX_RE,
     SEARCH_SINGLE_SUFFIX_RE,
@@ -25,6 +30,25 @@ from lib.ticket_id_pattern import (  # noqa: E402
     BARE_START_BOUNDED_RE,
     BARE_BOTH_BOUNDED_RE,
     extract_ticket_id_anchored,
+    SEARCH_LOOKBEHIND_RE,
+    SEARCH_LOOKAROUND_RE,
+    FEAT_BRANCH_ANCHORED_RE,
+    SHORT_ID_ANCHORED_RE,
+    WAVE_ONLY_BOUNDED_RE,
+    PREFIX_WAVE_TAIL_RE,
+    PREFIX_WAVE_SPLIT_RE,
+    LOOSE_SEQ_VERSIONED_RE,
+    LOOSE_SEQ_BARE_RE,
+    FILENAME_PREFIX_RE,
+    WHEN_TICKET_REF_RE,
+    SCHEMA_LOOSE_PREFIX_STR,
+    RESIDUE_BOUNDED_RE,
+    BARE_SUFFIX_RE,
+    COORDINATOR_ID_ANCHORED_RE,
+    SHORT_ID_TAIL_CAPTURE_RE,
+    FEAT_BRANCH_PREFIX_RE,
+    VERSION_PREFIX_RE,
+    WAVE_INFIX_RE,
 )
 
 import re
@@ -33,26 +57,43 @@ import re
 # --- 各變體字面與原定義點逐一對齊（byte-exact，防後續誤改分歧） ---
 
 
+# 新舊聯集的期望字面
+_NEW_TAG = (
+    r"(?![A-Z]?W[0-9])[A-HJKMNP-TV-Z]"
+    r"(?:[0-9][0-9A-HJKMNP-TV-Z]|[A-HJKMNP-TV-Z][0-9])"
+)
+_NEW_CORE = (
+    r"(?:(?<![0-9A-Za-z_-])|(?<=#Ticket-))" + _NEW_TAG + r"-\d{4,}(?![0-9A-Za-z_])"
+)
+_FULL = r"(?:\d+\.\d+\.\d+-W\d+-\d+|" + _NEW_CORE + ")"
+_FULL_ANCHORED = (
+    r"^(?:(\d+\.\d+\.\d+)-W(\d+)-|" + _NEW_TAG + r"-(?=\d{4,}))"
+    r"(\d+(?:\.\d+)*)(-[a-z0-9][a-z0-9-]{0,59})?$"
+)
+
+
 def test_search_no_suffix_matches_original_literal():
-    assert SEARCH_NO_SUFFIX_RE.pattern == r"\d+\.\d+\.\d+-W\d+-\d+"
+    assert SEARCH_NO_SUFFIX_RE.pattern == _FULL
 
 
 def test_search_single_suffix_matches_original_literal():
-    assert SEARCH_SINGLE_SUFFIX_RE.pattern == r"\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)?"
+    assert SEARCH_SINGLE_SUFFIX_RE.pattern == _FULL + r"(?:\.\d+)?"
 
 
 def test_search_with_suffix_matches_original_literal():
-    assert SEARCH_WITH_SUFFIX_RE.pattern == r"(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)"
+    assert SEARCH_WITH_SUFFIX_RE.pattern == "(" + _FULL + r"(?:\.\d+)*)"
 
 
 def test_search_with_suffix_and_slug_matches_original_literal():
     assert SEARCH_WITH_SUFFIX_AND_SLUG_RE.pattern == (
-        r"\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*(?:-[a-z0-9][a-z0-9-]{0,59})?"
+        _FULL + r"(?:\.\d+)*(?:-[a-z0-9][a-z0-9-]{0,59})?"
     )
 
 
 def test_search_bounded_matches_original_literal():
-    assert SEARCH_BOUNDED_RE.pattern == r"\b\d+\.\d+\.\d+-W\d+-\d+\b"
+    assert SEARCH_BOUNDED_RE.pattern == (
+        r"(?:\b\d+\.\d+\.\d+-W\d+-\d+\b|" + _NEW_CORE + ")"
+    )
 
 
 def test_match_grouped_str_matches_original_literal():
@@ -60,13 +101,11 @@ def test_match_grouped_str_matches_original_literal():
 
 
 def test_full_anchored_matches_original_literal():
-    assert FULL_ANCHORED_RE.pattern == (
-        r"^(\d+\.\d+\.\d+)-W(\d+)-(\d+(?:\.\d+)*)(-[a-z0-9][a-z0-9-]{0,59})?$"
-    )
+    assert FULL_ANCHORED_RE.pattern == _FULL_ANCHORED
 
 
 def test_bare_start_bounded_matches_original_literal():
-    assert BARE_START_BOUNDED_RE.pattern == r"\bW\d+-\d+"
+    assert BARE_START_BOUNDED_RE.pattern == r"(?:\bW\d+-\d+|" + _NEW_CORE + ")"
 
 
 def test_bare_both_bounded_matches_original_literal():
@@ -157,3 +196,287 @@ def test_anchored_multiple_unlabeled_ids_uses_first_positional():
     """多票號同行但皆無標籤時，維持原始純位置優先（第一個命中）。"""
     line = "0.2.1-W3-100 與 0.2.1-W3-200 兩票相關"
     assert extract_ticket_id_anchored(line) == "0.2.1-W3-100"
+
+
+# --- 464.2：唯讀派發首行 Dispatch-Mode 宣告時改讀第二行 ---
+
+
+def test_prompt_ticket_line_readonly_reads_second_line():
+    from lib.ticket_id_pattern import prompt_ticket_line
+
+    assert (
+        prompt_ticket_line("Dispatch-Mode: readonly\nTicket: 1.2.3-W4-5\nx")
+        == "Ticket: 1.2.3-W4-5"
+    )
+
+
+def test_prompt_ticket_line_normal_reads_first_line():
+    from lib.ticket_id_pattern import prompt_ticket_line
+
+    assert (
+        prompt_ticket_line("Ticket: 1.2.3-W4-5\nDispatch-Mode: readonly")
+        == "Ticket: 1.2.3-W4-5"
+    )
+
+
+def test_prompt_ticket_line_readonly_without_second_line():
+    from lib.ticket_id_pattern import prompt_ticket_line
+
+    assert prompt_ticket_line("Dispatch-Mode: readonly") == ""
+    assert prompt_ticket_line("") == ""
+
+
+# ---- B0 新增常數：每個常數一個該命中、一個不該命中（E2） ----
+
+def test_search_lookbehind():
+    assert SEARCH_LOOKBEHIND_RE.search("see 1.2.3-W4-5.6 x").group(1) == "1.2.3-W4-5.6"
+    assert SEARCH_LOOKBEHIND_RE.search("see W4-5 x").group(1) == "W4-5"
+    assert SEARCH_LOOKBEHIND_RE.search("x-1.2.3-W4-5") is None
+
+
+def test_search_lookaround():
+    assert SEARCH_LOOKAROUND_RE.search("a 1.2.3-W4-5.1 b").group(1) == "1.2.3-W4-5.1"
+    assert SEARCH_LOOKAROUND_RE.search("a1.2.3-W4-5") is None
+
+
+def test_feat_branch_anchored():
+    assert FEAT_BRANCH_ANCHORED_RE.match("feat/1.2.3-W4-5.1").group(1) == "1.2.3-W4-5.1"
+    assert FEAT_BRANCH_ANCHORED_RE.match("fix/1.2.3-W4-5") is None
+
+
+def test_short_id_anchored():
+    assert SHORT_ID_ANCHORED_RE.match("W4-5.1")
+    assert SHORT_ID_ANCHORED_RE.match("1.2.3-W4-5") is None
+
+
+def test_wave_only_bounded():
+    assert WAVE_ONLY_BOUNDED_RE.search("in W12 now")
+    assert WAVE_ONLY_BOUNDED_RE.search("AW12 x") is None
+
+
+def test_prefix_wave_tail():
+    assert PREFIX_WAVE_TAIL_RE.match("1.2.3-W4-").group(1) == "1.2.3"
+    assert PREFIX_WAVE_TAIL_RE.match("1.2.3-W4-5") is None
+
+
+def test_prefix_wave_split():
+    assert PREFIX_WAVE_SPLIT_RE.match("1.2.3-W4-5.1").groups() == ("1.2.3", "W4-")
+    assert PREFIX_WAVE_SPLIT_RE.match("W4-x") is None
+
+
+def test_loose_seq():
+    assert LOOSE_SEQ_VERSIONED_RE.search("1.2.3-W4-abc").groups() == ("1.2.3", "W4-abc")
+    assert LOOSE_SEQ_VERSIONED_RE.search("W4-abc") is None
+    assert LOOSE_SEQ_BARE_RE.search("x W4-5.1 y").group(1) == "W4-5.1"
+    assert LOOSE_SEQ_BARE_RE.search("W4") is None
+
+
+def test_filename_prefix():
+    assert FILENAME_PREFIX_RE.match("1.2.3-W4-foo.md")
+    assert FILENAME_PREFIX_RE.match("foo.md") is None
+
+
+def test_when_ticket_ref():
+    assert WHEN_TICKET_REF_RE.search("after W4-5.1").group(0) == "W4-5.1"
+    assert WHEN_TICKET_REF_RE.search("after W4") is None
+
+
+def test_schema_loose_prefix_str():
+    assert re.match(SCHEMA_LOOSE_PREFIX_STR, "a.b-W4-5.1")
+    assert re.match(SCHEMA_LOOSE_PREFIX_STR, "W4-5") is None
+
+
+def test_full_anchored_equals_legacy_public_string():
+    assert FULL_ANCHORED_RE.pattern == _FULL_ANCHORED
+
+
+# --- 001.2.8：以原 regex 字面為規格的等價對照（同語料 span/groups 相同，含正反對照）---
+
+_CORPUS = [
+    "3.9.0-W1-001", "3.9.0-W1-001.2.8", "v3.9.0-W1-001.2", "x3.9.0-W1-001", "3.9.0-W1-001x",
+    "xW1-001", "W1-1.2.3", "W1-1", "W1", "W1-", "a 3.9.0-W12-34.5 b", "feat/3.9.0-W1-001",
+    "feat/3.9.0-W1-001.2", "feat/v1-W1-1", "xfeat/3.9.0-W1-1", "3.9.0-W", "1.2-W3-4",
+    "foo-W7-bar", "-W9-", "W1-001.2 rest", "W1-001.2.", "", "feat/1.2-W3-4",
+]
+
+
+def _same(new, legacy, method):
+    for text in _CORPUS:
+        a = getattr(new, method)(text)
+        b = getattr(legacy, method)(text)
+        assert (a is None) == (b is None), (new.pattern, text)
+        if a is not None:
+            assert a.span() == b.span() and a.groups() == b.groups(), (new.pattern, text)
+
+
+def test_residue_bounded_equivalent():
+    legacy = re.compile(r"\b(\d+\.\d+\.\d+)-W\d+-\d+(?:\.\d+)*\b")
+    _same(RESIDUE_BOUNDED_RE, legacy, "search")
+    assert RESIDUE_BOUNDED_RE.search("3.9.0-W1-001.2.8").group(1) == "3.9.0"
+    assert RESIDUE_BOUNDED_RE.search("x3.9.0-W1-001") is None
+
+
+def test_bare_suffix_equivalent():
+    legacy = re.compile(r"W\d+-\d+(?:\.\d+)*")
+    _same(BARE_SUFFIX_RE, legacy, "search")
+    assert BARE_SUFFIX_RE.search("xW1-001").group(0) == "W1-001"
+    assert BARE_SUFFIX_RE.search("W1-1.2.3").group(0) == "W1-1.2.3"
+    assert BARE_SUFFIX_RE.search("W1") is None
+
+
+def test_coordinator_id_anchored_equivalent():
+    legacy = re.compile(r"^v?(\d+\.\d+\.\d+)-(W\d+)-\d+(?:\.\d+)*$")
+    _same(COORDINATOR_ID_ANCHORED_RE, legacy, "search")
+    _same(COORDINATOR_ID_ANCHORED_RE, legacy, "match")
+    assert COORDINATOR_ID_ANCHORED_RE.match("v3.9.0-W1-001.2").groups() == ("3.9.0", "W1")
+    assert COORDINATOR_ID_ANCHORED_RE.match("3.9.0-W1-001x") is None
+
+
+def test_short_id_tail_capture_equivalent():
+    legacy = re.compile(r"^(W\d+-\d+(?:\.\d+)*)(.*)$")
+    _same(SHORT_ID_TAIL_CAPTURE_RE, legacy, "match")
+    assert SHORT_ID_TAIL_CAPTURE_RE.match("W1-001.2 rest").groups() == ("W1-001.2", " rest")
+    assert SHORT_ID_TAIL_CAPTURE_RE.match("xW1-001") is None
+
+
+def test_feat_branch_prefix_equivalent():
+    legacy = re.compile(r"feat/(?P<id>[0-9.]+-W\d+-\d+)")
+    _same(FEAT_BRANCH_PREFIX_RE, legacy, "match")
+    assert FEAT_BRANCH_PREFIX_RE.match("feat/3.9.0-W1-001.2").group("id") == "3.9.0-W1-001"
+    assert FEAT_BRANCH_PREFIX_RE.match("xfeat/3.9.0-W1-1") is None
+
+
+def test_version_prefix_equivalent():
+    legacy = re.compile(r"(\d+\.\d+\.\d+)-W")
+    _same(VERSION_PREFIX_RE, legacy, "match")
+    assert VERSION_PREFIX_RE.match("3.9.0-W1-001").group(1) == "3.9.0"
+    assert VERSION_PREFIX_RE.match("1.2-W3-4") is None
+
+
+def test_wave_infix_equivalent():
+    legacy = re.compile(r"-W(\d+)-")
+    _same(WAVE_INFIX_RE, legacy, "search")
+    assert WAVE_INFIX_RE.search("3.9.0-W12-34").group(1) == "12"
+    assert WAVE_INFIX_RE.search("W1-001") is None
+
+
+# --- 新格式票號（示例一律由片段組裝，避免被當成專案票號） ---
+
+
+def _id(tag, seq):
+    return "-".join((tag, seq))
+
+
+_BASE = _id("K7M", "0042")
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (_BASE, _BASE),
+        (_BASE + ".1.2", _BASE + ".1.2"),
+        (_id("K7M", "12345"), _id("K7M", "12345")),
+        ("feat/" + _BASE + ".1", _BASE + ".1"),
+        ("票" + _BASE + "的", _BASE),
+        (_BASE + "-fix-typo", _BASE),
+        ("#Ticket-" + _BASE, _BASE),
+    ],
+)
+def test_new_format_hits(text, expected):
+    assert P.SEARCH_WITH_SUFFIX_RE.search(text).group(1) == expected
+    assert P.SEARCH_BOUNDED_RE.search(text).group(0) == expected.split(".")[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "RFC-2119",
+        "CVE-2024",
+        "ADR-0042",
+        _id("W10", "0001"),
+        _id("KW3", "0042"),
+        "2026-12-29",
+        "PC-GPD-081",
+        "ISO-8601",
+        _id("K7M", "042"),
+        _BASE + "abc",
+        "x-" + _BASE,
+        _id("k7m", "0042"),
+        _id("I7M", "0042"),
+        _BASE + "_x",
+        "line/L92-" + _BASE,
+    ],
+)
+def test_new_format_misses(text):
+    assert P.SEARCH_WITH_SUFFIX_RE.search(text) is None
+    assert P.SEARCH_BOUNDED_RE.search(text) is None
+    assert extract_ticket_id_anchored(text) is None
+
+
+@pytest.mark.parametrize("tag", ["EC2", "MP3", "ES6"])
+def test_new_format_accepted_false_positives(tag):
+    assert P.SEARCH_WITH_SUFFIX_RE.search(_id(tag, "2024"))
+
+
+@pytest.mark.parametrize("label", ["Ticket: {}", "#Ticket-{} x", "[Ticket {}]"])
+def test_new_format_label_anchored(label):
+    assert extract_ticket_id_anchored(label.format(_BASE + ".1")) == _BASE + ".1"
+
+
+def test_tag_enumeration():
+    chars = string.ascii_uppercase + string.digits
+    tags = {
+        "".join(c)
+        for c in itertools.product(chars, repeat=3)
+        if P.TICKET_TAG_RE.match("".join(c))
+    }
+    assert len(tags) == 11340
+    assert not tags & {"W10", "KW3", "WW3"}
+
+
+def test_full_anchored_new_format_groups():
+    match = FULL_ANCHORED_RE.match(_BASE + ".1.2-fix-typo")
+    assert match.groups() == (None, None, "0042.1.2", "-fix-typo")
+
+
+# --- 外流檢查專用樣式（前可接連字號、底線，後可接底線） ---
+
+_LEAK_ONLY = ["feat-" + _BASE, _BASE + "_x", "line/L92-" + _BASE, "wt_" + _BASE, "a%2F" + _BASE]
+
+
+@pytest.mark.parametrize("text", _LEAK_ONLY)
+def test_leak_patterns_hit_where_shared_patterns_miss(text):
+    assert P.SEARCH_BOUNDED_RE.search(text) is None
+    assert P.SEARCH_WITH_SUFFIX_RE.search(text) is None
+    assert P.LEAK_BOUNDED_RE.findall(text) == [_BASE]
+    assert P.LEAK_WITH_SUFFIX_RE.findall(text) == [_BASE]
+
+
+def test_leak_with_suffix_keeps_child_suffix():
+    assert P.LEAK_WITH_SUFFIX_RE.findall("feat-" + _BASE + ".1_x") == [_BASE + ".1"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "RTX-4090", "GPT-4000", "ISO-8859-1", "UTF-0008", "SHA-2560", "x-RTX-4090",
+        "RFC-2119", "CVE-2024-1234", "PC-GPD-081", "2026-12-29", "20261229-1234",
+        "550E8400-E29B-41D4-A716-446655440000", "9f1c2d3e4a5b6c7d", "A100-8000",
+        "x-" + _id("K7M", "042"), "x-" + _id("k7m", "0042"), "x-" + _id("W10", "0001"),
+        "feat-" + _BASE + "abc", "UTF8-0042",
+    ],
+)
+def test_leak_patterns_miss_lookalikes(text):
+    assert P.LEAK_BOUNDED_RE.search(text) is None
+    assert P.LEAK_WITH_SUFFIX_RE.search(text) is None
+
+
+@pytest.mark.parametrize("text", ["3.9.0-W1-001", "x-3.9.0-W1-001.2", "票3.9.0-W1-001的", "3.9.0-W1-001_x"])
+def test_leak_patterns_keep_legacy_results(text):
+    assert P.LEAK_BOUNDED_RE.findall(text) == P.SEARCH_BOUNDED_RE.findall(text)
+    assert P.LEAK_WITH_SUFFIX_RE.findall(text) == P.SEARCH_WITH_SUFFIX_RE.findall(text)
+
+
+def test_search_bounded_legacy_unchanged_next_to_cjk():
+    assert P.SEARCH_BOUNDED_RE.search("票3.9.0-W1-001的") is None
+    assert P.SEARCH_BOUNDED_RE.search("票 3.9.0-W1-001 的").group(0) == "3.9.0-W1-001"

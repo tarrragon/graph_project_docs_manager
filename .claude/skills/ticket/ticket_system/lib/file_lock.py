@@ -39,7 +39,7 @@ from typing import Iterator, Optional
 
 from filelock import FileLock, Timeout
 
-from ticket_system.lib.paths import get_git_common_dir, get_project_root
+from ticket_system.lib.paths import get_git_common_dir, get_project_root, get_ticket_state_root
 
 
 @contextmanager
@@ -168,10 +168,9 @@ def _resolve_shared_lock_path(tickets_dir: Path) -> Path:
     導致本鎖對跨 worktree 並行 create 完全不互斥——兩個 worktree 各自對
     自己的 tickets_dir 取鎖，互不阻擋，get_next_seq 也各自算出同一個
     「下一個可用序號」（配出同一 ID）。改將鎖檔位置錨定在 git-common-dir
-    （git 對整個 repo 唯一、所有 linked worktree 共用同一份），並以
-    tickets_dir 相對於自身專案根目錄的相對路徑作為鎖檔名稱的一部分，維持
-    原本「同版本目錄下所有 create 互斥」的鎖粒度，同時把互斥範圍擴大到
-    「同 repo 下所有 worktree」。
+    （git 對整個 repo 唯一、所有 linked worktree 共用同一份）。鎖檔全 repo
+    只有一把，不分版本目錄：新票號的流水號跨版本遞增，兩個版本同時建票會
+    取到同一個號碼。
 
     降級：非 git 環境 / git-common-dir 無法解析 / tickets_dir 不在專案根
     目錄下（測試常見情境）時，退回原本 tickets_dir 內部落鎖（僅本地互斥，
@@ -188,13 +187,12 @@ def _resolve_shared_lock_path(tickets_dir: Path) -> Path:
     if common_dir is None:
         _warn_create_lock_degraded("git common dir 無法解析，鎖檔退回票目錄（僅本地互斥）")
         return tickets_dir / CREATE_LOCK_FILENAME
-    try:
-        rel = tickets_dir.resolve().relative_to(project_root.resolve())
-    except ValueError:
+    # linked worktree 內 project_root 是 worktree 自己的根，票目錄則在主倉庫，兩個根都算在專案內
+    roots = (project_root.resolve(), get_ticket_state_root().resolve())
+    if not any(tickets_dir.resolve().is_relative_to(root) for root in roots):
         _warn_create_lock_degraded("tickets_dir 不在專案根下，鎖檔退回票目錄（僅本地互斥）")
         return tickets_dir / CREATE_LOCK_FILENAME
-    lock_name = str(rel).replace("/", "__").replace("\\", "__")
-    return common_dir / "ticket-create-locks" / f"{lock_name}{CREATE_LOCK_FILENAME}"
+    return common_dir / "ticket-create-locks" / f"all-versions{CREATE_LOCK_FILENAME}"
 
 
 def _try_acquire_create_lock(tickets_dir: Path) -> Optional[FileLock]:
@@ -240,13 +238,12 @@ def create_id_allocation_lock(tickets_dir: Path) -> Iterator[None]:
 
     與 file_lock 的差異：
     - file_lock 是 per-ticket-file lock（保護單一 ticket 的 load-modify-save）；
-      本 lock 是 per-tickets-dir lock（同版本目錄下所有 create 互斥），且
-      鎖檔位置錨定在 git-common-dir，同 repo 下所有 worktree 共用同一把鎖
-      （見 _resolve_shared_lock_path）。
+      本 lock 全 repo 一把（所有版本、所有 worktree 的 create 互斥），鎖檔
+      位置錨定在 git-common-dir（見 _resolve_shared_lock_path）。
     - file_lock 取鎖失敗阻塞等待；本 lock graceful degradation
       （stderr warn + 無鎖續行），理由見 _try_acquire_create_lock docstring。
 
-    Lock file：優先為 ``{git-common-dir}/ticket-create-locks/{相對路徑}.ticket-create.lock``；
+    Lock file：優先為 ``{git-common-dir}/ticket-create-locks/all-versions.ticket-create.lock``；
     非 git 環境降級為 ``{tickets_dir}/.ticket-create.lock``（`.gitignore` 的
     `docs/**/.ticket-create.lock` 涵蓋；crash 後 OS 自動回收 fd 釋鎖，殘留檔不影響 reuse）。
 
@@ -258,7 +255,7 @@ def create_id_allocation_lock(tickets_dir: Path) -> Iterator[None]:
             save_ticket(ticket, ticket_path)    # 落盤
 
     禁止巢狀：同 process 在本 lock 區塊內再呼叫 create_id_allocation_lock
-    （同 tickets_dir）會 self-block，語意同 file_lock 的巢狀禁令。
+    （不論 tickets_dir 是否相同）會 self-block，語意同 file_lock 的巢狀禁令。
     """
     lock = _try_acquire_create_lock(tickets_dir)
     if lock is None:

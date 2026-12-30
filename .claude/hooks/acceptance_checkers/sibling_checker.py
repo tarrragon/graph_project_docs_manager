@@ -18,7 +18,41 @@ from lib import (
     scan_ticket_files_by_version,
     extract_version_from_ticket_id,
     extract_wave_from_ticket_id,
+    find_ticket_file,
 )
+from lib import work_selection_order
+from lib.hook_ticket import wave_from_frontmatter
+
+
+def rank_sibling_tickets(
+    ticket_id: str,
+    siblings: List[str],
+    project_dir: Path,
+    logger,
+) -> List[str]:
+    """依選票判準排序 pending sibling，排除仍有未完成前置者。
+
+    本函式在 complete 之前執行，故本票視為已完成。失敗時拋例外，由呼叫端
+    決定 fail-open。
+    """
+    version = extract_version_from_ticket_id(ticket_id)
+    tickets = {
+        path.stem: parse_ticket_frontmatter(path, logger)
+        for path in scan_ticket_files_by_version(project_dir, version, logger)
+    }
+
+    def resolve(blocker_id: str):
+        path = find_ticket_file(blocker_id, project_dir, logger)
+        return parse_ticket_frontmatter(path, logger) if path else None
+
+    ranked = work_selection_order.order_candidates(
+        siblings, tickets, resolve=resolve, treat_done=[ticket_id]
+    )
+    logger.info(
+        f"選票排序: pending={len(siblings)}, 可開始={len(ranked)}, "
+        f"建議={ranked[0] if ranked else '無'}"
+    )
+    return ranked
 
 
 def find_pending_sibling_tickets(
@@ -30,8 +64,8 @@ def find_pending_sibling_tickets(
     查詢同 Wave 中的 pending sibling tickets
 
     搜尋邏輯:
-    1. 從 ticket_id 提取 wave 號和版本號
-    2. 掃描 docs/work-logs/v{version}/tickets/ 目錄
+    1. 由票檔欄位取 wave 號和版本號（缺席時退回舊格式票號）
+    2. 以 scan_ticket_files_by_version 掃描該版本目錄（版本取自票檔 version 欄位）
     3. 找出所有同 Wave 且 status=pending 的 tickets
     4. 排除當前 ticket 自身
 
@@ -50,13 +84,7 @@ def find_pending_sibling_tickets(
         logger.warning(f"無法從 {ticket_id} 提取 wave 或 version，返回空清單")
         return []
 
-    tickets_dir = project_dir / "docs" / "work-logs" / f"v{version}" / "tickets"
-
-    if not tickets_dir.exists():
-        logger.debug(f"Tickets 目錄不存在: {tickets_dir}，返回空清單")
-        return []
-
-    logger.info(f"掃描 sibling tickets 在 Wave {wave_num}，目錄: {tickets_dir}")
+    logger.info(f"掃描 sibling tickets 在 Wave {wave_num}，版本: {version}")
 
     sibling_tickets = []
 
@@ -70,13 +98,13 @@ def find_pending_sibling_tickets(
                     logger.debug(f"排除自身 Ticket: {file_ticket_id}")
                     continue
 
-                file_wave = extract_wave_from_ticket_id(file_ticket_id)
+                content = ticket_file.read_text(encoding="utf-8")
+                frontmatter = parse_ticket_frontmatter(content, logger)
+                file_wave = wave_from_frontmatter(frontmatter, file_ticket_id)
                 if file_wave != wave_num:
                     logger.debug(f"不同 Wave: {file_ticket_id} (Wave {file_wave})")
                     continue
 
-                content = ticket_file.read_text(encoding="utf-8")
-                frontmatter = parse_ticket_frontmatter(content, logger)
                 status = frontmatter.get("status", "unknown")
 
                 if status == "pending":

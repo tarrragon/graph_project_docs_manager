@@ -93,7 +93,7 @@ def test_common_dir_failure_in_worktree_degrades_with_stderr(
     real_run = subprocess.run
 
     def fake_run(cmd, *a, **kw):
-        if "--git-common-dir" in cmd and "--path-format=absolute" in cmd:
+        if "--git-common-dir" in cmd and "--git-dir" not in cmd:
             return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="boom")
         return real_run(cmd, *a, **kw)
 
@@ -110,3 +110,67 @@ def test_isolation_flag_returns_project_root(repo_and_worktree, monkeypatch):
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(wt))
     hook_base.clear_project_root_cache()
     assert get_shared_state_root() == wt
+
+
+def _fake_old_git(common_dir_output, seen):
+    """模擬 git 2.30：不認得的 --xxx 選項原樣印成一行（rc=0）。"""
+    real_run = subprocess.run
+
+    def fake_run(cmd, *a, **kw):
+        if "--git-common-dir" in cmd and "--git-dir" not in cmd:
+            seen.append(cmd)
+            lines = [common_dir_output if arg == "--git-common-dir" else arg
+                     for arg in cmd[cmd.index("rev-parse") + 1:]]
+            return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(lines) + "\n", stderr="")
+        return real_run(cmd, *a, **kw)
+
+    return fake_run
+
+
+@pytest.mark.parametrize("relative", [True, False])
+def test_common_dir_relative_and_absolute_output_not_misaligned(
+    repo_and_worktree, monkeypatch, relative
+):
+    main, wt = repo_and_worktree
+    monkeypatch.chdir(wt)
+    out = "../main/.git" if relative else str(main / ".git")
+    seen: list = []
+    monkeypatch.setattr(hook_base.subprocess, "run", _fake_old_git(out, seen))
+    hook_base.clear_project_root_cache()
+    assert get_shared_state_root() == main
+    assert seen and all("--path-format=absolute" not in c for c in seen)
+
+
+# 位置 -> 預期的 linked worktree 根（相對暫存目錄）；None 表示不是 linked worktree
+_LAYOUTS = {
+    "main": None,
+    "main/dir": None,
+    "wt": "wt",
+    "wt/dir": "wt",
+    "main/trees/inner": "main/trees/inner",
+    "main/submodule": None,
+    "wt/nested": None,
+    "wt/empty_dot_git": "wt",
+    "wt/head_only_dot_git": "wt",
+    "plain": None,
+}
+
+
+@pytest.mark.parametrize("where", list(_LAYOUTS))
+def test_linked_worktree_root_layouts(repo_and_worktree, tmp_path, monkeypatch, where):
+    main, wt = repo_and_worktree
+    base = main.parent
+    (main / "dir").mkdir()
+    (wt / "dir").mkdir()
+    _git(main, "worktree", "add", "-q", "-b", "inner", str(main / "trees" / "inner"))
+    # 新版 git 預設拒絕以本機路徑加子模組，須明示允許 file 協定
+    _git(main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(main), "submodule")
+    _git(base, "init", "-q", str(wt / "nested"))
+    (wt / "empty_dot_git" / ".git").mkdir(parents=True)
+    (wt / "head_only_dot_git" / ".git").mkdir(parents=True)
+    (wt / "head_only_dot_git" / ".git" / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
+    (base / "plain").mkdir()
+    monkeypatch.chdir(base / where)
+
+    expected = _LAYOUTS[where]
+    assert hook_base._linked_worktree_root() == (base / expected if expected else None)

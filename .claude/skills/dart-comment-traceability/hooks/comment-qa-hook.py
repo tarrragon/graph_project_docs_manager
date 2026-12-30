@@ -10,6 +10,10 @@
 Comment Quality Assurance Hook - 註解品質保證檢查 (v3.0 多語言支援)
 
 用途: 檢查程式碼的註解品質，確保事件處理函式和重要類別具備完整追溯資訊
+
+為何需要: 事件處理函式缺追溯註解時，需求與程式碼的對應會遺失。
+來源: 不明，由行為反推
+對應規則: .claude/skills/dart-comment-traceability/SKILL.md〈註解完整性判準〉
 觸發: PostToolUse Hook (matcher: Write|Edit|MultiEdit)
 模式: 建議模式（不阻擋開發，提供改善建議）
 

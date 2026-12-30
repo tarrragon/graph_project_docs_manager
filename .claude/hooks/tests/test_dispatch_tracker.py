@@ -20,7 +20,7 @@ from lib.dispatch_tracker import (
     get_state_file_path,
     record_dispatch,
     clear_dispatch,
-    clear_dispatch_by_ticket_id,
+    conclude_ticket_dispatches,
     get_active_dispatches,
     is_file_under_dispatch,
     cleanup_expired,
@@ -135,51 +135,78 @@ class TestClearDispatch:
         assert len(get_active_dispatches(project_root)) == 1
 
 
-class TestClearDispatchByTicketId:
-    """0.2.1-W3-1371：ticket 轉終態（complete）時清除其對應的
-    dispatch-active 條目，取代目前完全沒有清除路徑的狀態（見模組
-    docstring「turn_ended_at 欄位」段——`clear_dispatch_by_id` 等舊有
-    刪除式函式已不由 SubagentStop 呼叫，ticket 綁定派發缺一條由 ticket
-    事件驅動的清除路徑）。"""
+class TestConcludeTicketDispatches:
+    """ticket 轉終態時處理其 dispatch-active 條目：回合已結束者移出，回合中者
+    保留到回合結束。"""
 
-    def test_removes_all_entries_matching_ticket_id(self, project_root: Path):
-        """同一 ticket 有多筆派發記錄（如重派）時全部清除。"""
-        record_dispatch(project_root, "Attempt 1", ticket_id="0.2.1-W3-1371")
-        record_dispatch(project_root, "Attempt 2", ticket_id="0.2.1-W3-1371")
-        record_dispatch(project_root, "Other ticket", ticket_id="0.2.1-W3-9999")
+    TICKET = "0.2.1-W3-1371"
 
-        removed = clear_dispatch_by_ticket_id(project_root, "0.2.1-W3-1371")
+    def _state(self, project_root: Path) -> dict:
+        return json.loads(
+            get_state_file_path(project_root).read_text(encoding="utf-8")
+        )
 
-        assert removed == 2
-        remaining = get_active_dispatches(project_root)
-        assert len(remaining) == 1
-        assert remaining[0]["ticket_id"] == "0.2.1-W3-9999"
+    def test_moves_only_turn_ended_entries_of_the_ticket(self, project_root: Path):
+        record_dispatch(project_root, "Done", ticket_id=self.TICKET, agent_id="a1")
+        record_dispatch(project_root, "Busy", ticket_id=self.TICKET, agent_id="a2")
+        record_dispatch(project_root, "Other", ticket_id="0.2.1-W3-9999")
+        mark_turn_ended_by_id(project_root, "a1")
 
-    def test_no_match_returns_zero_and_does_not_mutate(self, project_root: Path):
+        ended, kept = conclude_ticket_dispatches(project_root, self.TICKET)
+
+        assert [e["agent_description"] for e in ended] == ["Done"]
+        assert [e["agent_description"] for e in kept] == ["Busy"]
+        state = self._state(project_root)
+        assert [e["agent_description"] for e in state["dispatches"]] == ["Busy", "Other"]
+        assert state["dispatches"][0]["ticket_concluded_at"]
+        assert "ticket_concluded_at" not in state["dispatches"][1]
+        assert [e["agent_description"] for e in state["released"]] == ["Done"]
+
+    def test_no_match_returns_empty_and_does_not_write(self, project_root: Path):
         record_dispatch(project_root, "Task A", ticket_id="0.2.1-W3-1")
-        removed = clear_dispatch_by_ticket_id(project_root, "0.2.1-W3-does-not-exist")
-        assert removed == 0
-        assert len(get_active_dispatches(project_root)) == 1
+        before = get_state_file_path(project_root).read_text(encoding="utf-8")
 
-    def test_empty_ticket_id_is_noop_does_not_clear_untagged_entries(
-        self, project_root: Path
-    ):
-        """空字串 ticket_id 一律視為無操作——空 ticket_id 代表無票派發
-        （見 record_dispatch docstring），若不排除會誤刪所有無票派發
-        記錄，這批記錄的清除路徑是 agent 終止事件，不受 ticket 事件
-        驅動（見 TestTurnEndedTtl）。"""
+        assert conclude_ticket_dispatches(project_root, "0.2.1-W3-nope") == ([], [])
+
+        assert get_state_file_path(project_root).read_text(encoding="utf-8") == before
+
+    def test_empty_ticket_id_does_not_write(self, project_root: Path):
+        """空 ticket_id 代表無票派發，不得被當成一張票處理。"""
         record_dispatch(project_root, "No-ticket reviewer", ticket_id="")
-        record_dispatch(project_root, "No-ticket reviewer 2", ticket_id="")
+        before = get_state_file_path(project_root).read_text(encoding="utf-8")
 
-        removed = clear_dispatch_by_ticket_id(project_root, "")
+        assert conclude_ticket_dispatches(project_root, "") == ([], [])
 
-        assert removed == 0
-        assert len(get_active_dispatches(project_root)) == 2
+        assert get_state_file_path(project_root).read_text(encoding="utf-8") == before
 
-    def test_no_state_file_returns_zero(self, project_root: Path):
-        """狀態檔不存在（尚無任何派發記錄）時不報錯，回傳 0。"""
-        removed = clear_dispatch_by_ticket_id(project_root, "0.2.1-W3-1371")
-        assert removed == 0
+    def test_no_state_file_returns_empty(self, project_root: Path):
+        assert conclude_ticket_dispatches(project_root, self.TICKET) == ([], [])
+        assert not get_state_file_path(project_root).exists()
+
+    @pytest.mark.parametrize("path", ["by_id", "by_handle"])
+    def test_kept_entry_moves_out_when_turn_ends(self, project_root: Path, path: str):
+        record_dispatch(
+            project_root, "Busy", ticket_id=self.TICKET,
+            agent_id="a2", agent_handle="busy",
+        )
+        conclude_ticket_dispatches(project_root, self.TICKET)
+
+        if path == "by_id":
+            assert mark_turn_ended_by_id(project_root, "a2")
+        else:
+            assert mark_turn_ended_by_handle(project_root, "abusy-73070ca5c1d3f849")
+
+        state = self._state(project_root)
+        assert state["dispatches"] == []
+        assert state["released"][0]["turn_ended_at"]
+
+    def test_unconcluded_entry_stays_after_turn_end(self, project_root: Path):
+        """對照：未結案的條目回合結束後仍留在 dispatches。"""
+        record_dispatch(project_root, "Busy", ticket_id=self.TICKET, agent_id="a2")
+
+        mark_turn_ended_by_id(project_root, "a2")
+
+        assert len(get_active_dispatches(project_root)) == 1
 
 
 class TestMarkTurnEndedByHandle:
@@ -474,6 +501,19 @@ class TestIsFileUnderDispatch:
         record_dispatch(project_root, "Fix parser", files=["src/parser.py"])
         result = is_file_under_dispatch(project_root, "src/other.py")
         assert result is None
+
+    def test_turn_ended_entry_is_not_reported(self, project_root: Path):
+        """回合已結束的條目不算占用；同檔另有回合中條目時回報後者"""
+        record_dispatch(
+            project_root, "Ended", agent_handle="ended", files=["src/parser.py"]
+        )
+        assert is_file_under_dispatch(project_root, "src/parser.py") is not None
+        mark_turn_ended_by_handle(project_root, "aended-0123abc")
+        assert is_file_under_dispatch(project_root, "src/parser.py") is None
+
+        record_dispatch(project_root, "Running", files=["src/parser.py"])
+        result = is_file_under_dispatch(project_root, "src/parser.py")
+        assert result["agent_description"] == "Running"
 
 
 class TestCleanupExpired:

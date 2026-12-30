@@ -1,5 +1,15 @@
+---
+id: DOMAIN-MAP-{domain}
+domain: "{domain 名稱}"          # 須等於 id 後綴（id 為 DOMAIN-MAP-foo 則 domain 為 foo），doc validate 檢查
+source_specs: [SPEC-NNN]         # §7 表列出的 spec 集合（每個 ### SPEC-NNN 子標題一份），與 §7 子標題一致；填寫時 SPEC-NNN 換成實際編號，如 [SPEC-001]
+related_usecases: []             # 相關 UC，如 [UC-01]
+depends_on_bundles: []           # 選填：本 bundle 依賴的其他 domain-map id，如 [DOMAIN-MAP-{domain}]；彙整見系統層範本
+created: "YYYY-MM-DD"
+updated: "YYYY-MM-DD"
+---
+
 <!--
-Domain Map 範本 — 複製到對應 domain 目錄並重新命名。
+Domain Map 範本 — 複製到對應 domain 目錄並重新命名。frontmatter 必須在檔首，註解置於其後。
   多 domain 專案：docs/spec/{domain}/domain-map.md（與該 domain 的 spec 同層）
   單 domain 專案：docs/domain-map.md（根層退化形式）
 
@@ -13,16 +23,6 @@ Domain Map 範本 — 複製到對應 domain 目錄並重新命名。
 填寫來源：spec FR 列表 + 現有/規劃程式碼結構。domain 派生自 FR（系統計算什麼），
 與 UC 場景（誰怎麼用）正交。切分判準見 .claude/methodologies/domain-bundle-mapping-methodology.md。
 -->
-
----
-id: DOMAIN-MAP-{domain}
-domain: "{domain 名稱}"          # 須等於 id 後綴（id 為 DOMAIN-MAP-foo 則 domain 為 foo），doc validate 檢查
-source_specs: []                 # §7 表列出的 spec 集合（每個 ### SPEC-NNN 子標題一份），如 [SPEC-001]
-related_usecases: []             # 相關 UC，如 [UC-01]
-depends_on_bundles: []           # 選填：本 bundle 依賴的其他 domain-map id，如 [DOMAIN-MAP-{domain}]；彙整見系統層範本
-created: "YYYY-MM-DD"
-updated: "YYYY-MM-DD"
----
 
 # Domain Map — {domain 名稱}
 
@@ -121,10 +121,11 @@ aggregate A  aggregate B（by-id 參照，非直接依賴）
 ### 2.5.3 到達類別與級別實例
 
 <!-- 逐通道列出實際到達的事件／請求，標到達類別與級別。判準見〈到達類別〉〈級別〉；引用來源為 event catalog（EVT-xxx）或 UC 場景，本節不重新推導判準本身。 -->
+<!-- 引用 FR 時在同一列寫 `SPEC-NNN FR-NN`（多個 FR 寫 `SPEC-NNN FR-01、FR-02`）。事件流標定檢核只讀本表的表格列：表後散文與上層標題的 SPEC id 不算標定；本 map 服務多個 spec（source_specs 多值，或檔內已有任一 SPEC 歸屬）時，列內沒有 SPEC id 的 FR 列為「未驗證」。 -->
 
 | 通道 | 事件/請求 | 到達類別 | 級別 | 引用來源 |
 |---|---|---|---|---|
-| {通道名稱} | {事件/請求名稱} | {等待型/自發型/推送型} | {不可棄/須留痕/可棄} | {EVT-xxx 或 UC-xxx} |
+| {通道名稱} | {事件/請求名稱} | {等待型/自發型/推送型} | {不可棄/須留痕/可棄} | {EVT-xxx、UC-xxx 或 SPEC-NNN FR-NN} |
 
 ## 3. Bundle 界定表
 
@@ -208,6 +209,7 @@ Step 5 測試設計逐條列舉為 domain unit test，不靠「剛好出現於 U
 ---
 
 **Last Updated**: YYYY-MM-DD | **Source**: {規劃波 ticket ID}
+**Template Updated**: 2026-12-21 | **Version**: 2.5.2 — §2.5.3 到達類別與級別實例：註解寫明 FR 引用以 `SPEC-NNN FR-NN` 同列格式，事件流標定檢核只讀表格列，多 spec map 中列內無 SPEC id 的 FR 列為未驗證；範例列引用來源欄加 `SPEC-NNN FR-NN`
 **Template Updated**: 2026-11-05 | **Version**: 2.5.1 — §7 註解依三種列型分流（FR 須涵蓋全部、具名判定式、整份 spec 一列），補子標題與 source_specs 必須相等的理由與後果，範例表補具名判定式與全文兩列
 **Template Updated**: 2026-11-05 | **Version**: 2.5.0 — source_specs 註解改「§7 表列出的 spec」、§7 標題改「驗收條文 → Bundle 覆蓋對照」並要求 `### SPEC-NNN` 子標題
 **Template Updated**: 2026-10-07 | **Version**: 2.4.0 — frontmatter 新增選填欄位 `depends_on_bundles`（DomainBundle 出邊，B 層 proposed 邊型 `bundle_dependency`）；檔頭補指向 `system-layer-template.md`，跨 domain 決策改寫在系統層文件

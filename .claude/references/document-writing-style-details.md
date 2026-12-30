@@ -1,6 +1,6 @@
 # 文件撰寫明示性原則（詳細版）
 
-> **定位**：本檔為 `.claude/rules/core/document-writing-style.md`（自動載入速查 stub）的完整 substance。stub 含三明示一表、二次審查觸發時機與撰寫前檢查清單；本檔含二次審查雙清單全文、適用範圍表、正反範例 4 組、反模式句型表、情境速查、quality-baseline 銜接、邊界表。受眾主要為 basil-writing-critic（agent 定義已引用，按需讀取）。
+> **定位**：本檔為 `.claude/rules/core/document-writing-style.md`（自動載入速查 stub）的完整 substance。stub 含三明示一表、與二次審查觸發時機；本檔含二次審查雙清單全文、撰寫前檢查清單、適用範圍表、正反範例 4 組、反模式句型表、情境速查、quality-baseline 銜接、邊界表。受眾主要為 basil-writing-critic（agent 定義已引用，按需讀取）。
 
 本文件規範所有書面文字（規則/方法論/PC error-pattern/skill description/長段註解）的論述明示性，要求每段論述都對讀者明確交代「為何、後果、下一步」三層資訊。
 
@@ -118,7 +118,7 @@
 
 **Action**：為關鍵禁令加一組最小對照，正例在後、反例在前（示例服從資訊優先序：先講原則，再 `反例 → 正例`）；正反例只保留突顯差異的最小碼，刪去無關細節。
 
-**載入層邊界（硬約束）**：正反例僅寫入**按需讀取層**（`references/` / `methodologies/` / `error-patterns/` / 代理人定義 / skill references）。**自動載入層**（`rules/core/` stub、CLAUDE.md、MEMORY.md）**禁止**展開正反例——程式碼區塊 token 成本高，與 45k 自動載入預算直接衝突；stub 只保留禁令一行 + 路由至按需層的正反例（同「載入層邊界」章對三明示的限定）。
+**載入層邊界（硬約束）**：正反例僅寫入**按需讀取層**（`references/` / `methodologies/` / `error-patterns/` / 代理人定義 / skill references）。**自動載入層**（`rules/core/` stub、CLAUDE.md、MEMORY.md）**禁止**展開正反例——程式碼區塊 token 成本高，直接占用常駐上限；stub 只保留禁令一行 + 路由至按需層的正反例（同「載入層邊界」章對三明示的限定）。
 
 ---
 
@@ -214,7 +214,7 @@
 - [ ] 每段論述都能被拆成「為何 / 後果 / 下一步」三層？
 - [ ] 技術解釋的資訊優先序正確：核心原則在前，示例居中，提醒在後？
 - [ ] 無「X 是 Y。它不是單純的…，而是…」這種示例先於原則的句型？
-- [ ] 無「希望」「按理」「自然」「通常」等隱含詞？
+- [ ] 無「希望」「按理」「自然」「通常」等隱含詞？（誠實標示機制的機率性，或作為術語成分時合規；違規限作者以隱含詞迴避判斷）
 - [ ] 條件表達具體到讀者能獨立判別是否適用？
 - [ ] 反模式列表有對應的修正方向（不只禁令）？
 - [ ] 正反範例至少各 1 個，且可辨識差異點？
@@ -243,7 +243,7 @@
 | 自動載入層 | `rules/core/`、CLAUDE.md、`rules/README.md`、MEMORY.md | 禁令速查表 + 觸發路由（Why/Consequence 一行帶過或路由至按需層） | 否（壓縮形態） |
 | 按需讀取層 | `references/`、`methodologies/`、`error-patterns/`、`pm-rules/`、skill references | 完整三明示論證 | 是（完整形態） |
 
-**Why**：三明示讓每條規則約 3 倍 token 化（實測：bash-tool-usage 規則六一條約束 50 行，禁令本身 2 行）。自動載入層每回合注入所有角色 context，受 45k 預算約束（`rules/README.md` 自動載入預算原則 + file-size-guardian 機器量測）；三明示套用於此層是 token 收斂前 82.5k 膨脹的最大單一根因。
+**Why**：三明示讓每條規則約 3 倍 token 化（實測：bash-tool-usage 規則六一條約束 50 行，禁令本身 2 行）。自動載入層每回合注入所有角色 context，受常駐上限約束（`rules/README.md` 自動載入預算原則；上限值在 `.claude/config/auto-load-budget.yaml`，由 file-size-guardian 量測）；三明示套用於此層是 token 收斂前 82.5k 膨脹的最大單一根因。
 
 **Consequence**：若不限定適用範圍，「依規則撰寫」與「預算約束」互相矛盾，且三明示有 basil-writing-critic 執法、預算僅事後告警——矛盾時膨脹方向獲勝，收斂成果回彈。
 

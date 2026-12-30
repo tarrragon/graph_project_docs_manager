@@ -12,7 +12,7 @@ import pytest
 
 from doc_system.commands import create as create_mod
 from doc_system.commands import update as update_mod
-from doc_system.commands.validate import execute, execute_filenames
+from doc_system.commands.validate import EXIT_UNVERIFIED, execute, execute_filenames
 from doc_system.core import tracking_schema
 from doc_system.core.file_locator import FileLocator
 
@@ -47,6 +47,10 @@ _CASES = {
     ),
 }
 
+# 欄位齊全時的預期結束碼：fixture 語料沒有 DomainBundle、UC 沒有 flow 區塊，
+# SPEC／UC 的適用檢查全部略過，故為未驗證（3）而非 0；其他型別維持 0。
+_PASS_CODE = {"SPEC": EXIT_UNVERIFIED, "UC": EXIT_UNVERIFIED}
+
 
 def _doc(root: Path, kind: str, drop: str | None) -> str:
     doc_id, rel, fields, _ = _CASES[kind]
@@ -64,11 +68,11 @@ class TestCompletenessWiring:
 
     @pytest.mark.parametrize("kind", list(_CASES))
     def test_complete_fields_pass(self, tmp_path, kind):
-        assert _validate(tmp_path, _doc(tmp_path, kind, None)) == 0
+        assert _validate(tmp_path, _doc(tmp_path, kind, None)) == _PASS_CODE.get(kind, 0)
 
     def test_null_value_counts_as_present(self, tmp_path):
         _write(tmp_path, "docs/usecases/UC-01-x.md", "---\nid: UC-01\ntitle: t\nstatus: null\n---\n")
-        assert _validate(tmp_path, "UC-01") == 0
+        assert _validate(tmp_path, "UC-01") == _PASS_CODE["UC"]
 
 
 _STEP = (
@@ -152,16 +156,12 @@ class TestCreatedDocsPassValidate:
 
     def test_spec(self, tmp_path):
         self._create(tmp_path, type="spec", id="SPEC-001", title="規格", domain="auth")
-        assert _validate(tmp_path, "SPEC-001") == 0
+        assert _validate(tmp_path, "SPEC-001") == _PASS_CODE["SPEC"]
 
-    # 建出來即紅（既有的 flow 主線 next 檢查對範本佔位步驟判紅，非本票接線造成），已回報 PM，不放寬判定。
-    @pytest.mark.xfail(strict=True, reason="範本佔位 flow 步驟 next 指向自己，主線 next 檢查 exit 1")
     def test_usecase(self, tmp_path):
         self._create(tmp_path, type="usecase", id="UC-01", title="用例", domain=None)
         assert _validate(tmp_path, "UC-01") == 0
 
-    # 範本開頭的 HTML 註解使 frontmatter 不在檔首，parse 不到 -> 找不到文件 exit 2；已回報 PM，不放寬判定。
-    @pytest.mark.xfail(strict=True, reason="範本原樣複製：開頭註解使 frontmatter 解析失敗，exit 2")
     def test_domain_bundle_from_template(self, tmp_path):
         """DomainBundle 無 create 子命令，依範本指示複製後填入 id／domain。"""
         from doc_system.commands.create import _get_templates_dir
@@ -223,7 +223,7 @@ class TestStatusDomainValidation:
         ("UC", "approved"), ("UC", "review"),
     ])
     def test_own_domain_value_passes(self, tmp_path, kind, value):
-        assert _validate(tmp_path, _typed_doc(tmp_path, kind, f"status: {value}")) == 0
+        assert _validate(tmp_path, _typed_doc(tmp_path, kind, f"status: {value}")) == _PASS_CODE.get(kind, 0)
 
     @pytest.mark.parametrize("kind,value", [
         ("PROP", "approved"), ("PROP", "review"), ("PROP", "deprecated"),
@@ -244,7 +244,7 @@ class TestStatusDomainValidation:
 
     @pytest.mark.parametrize("kind", ["PROP", "SPEC", "UC"])
     def test_null_status_stays_present_and_passes(self, tmp_path, kind):
-        assert _validate(tmp_path, _typed_doc(tmp_path, kind, "status:")) == 0
+        assert _validate(tmp_path, _typed_doc(tmp_path, kind, "status:")) == _PASS_CODE.get(kind, 0)
 
     @pytest.mark.parametrize("value", ["draft", "review", "approved", "deprecated"])
     def test_evt_own_domain_passes(self, tmp_path, value):

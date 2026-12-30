@@ -1,6 +1,6 @@
 # 引用穩定性規則
 
-> **本檔承載原 `.claude/rules/core/document-format-rules.md` 規則 7-8**。規則 1-6、YAML frontmatter、檢查清單骨架仍保留在 document-format-rules.md 自動載入。
+> **本檔承載原 `.claude/rules/core/document-format-rules.md` 規則 7-8**。規則 1-6、YAML frontmatter、檢查清單骨架仍保留在 document-format-rules.md，讀寫 `.md` 時載入；規則 8 至 11 的一句摘要另在 document-writing-style.md〈引用與環境事實〉，每回合載入。
 
 本文件定義「引用穩定性」相關規範：規格文件的引用穩定性（規則 7）、框架文件對專案層級識別符的引用禁制（規則 8）、環境事實的記錄形式（規則 9）、可變計數的實例化禁制（規則 10）、行號作為定位符的禁制（規則 11）。上述各規則共享「哪些來源可信、哪些引用會失效」的核心主題，差別在失效軸——規則 7 是時間（臨時文件會消失），規則 8 是跨專案 sync（專案識別符在他專案無意義），規則 9 是跨環境（機器專屬路徑換機後解析不到），規則 10 與規則 11 是跨版本（集合本身的演進使寫死的衍生值失效：前者是集合大小，後者是段落位置）。
 
@@ -89,7 +89,7 @@
 | 框架 error-pattern ID，**已到達共用通道** | `PC-050`、`IMP-003`、`ARCH-002` | **是**（已隨同步送達各 consumer，引用可解析） |
 | 框架 error-pattern ID，**尚未到達共用通道** | 本地新建而尚未推上 canonical 的任何編號，含 consumer 分域形式 `PC-<CONSUMER>-0NN` | **否**（僅本地票面可引；推上共用通道後才可寫進會擴散的框架檔案） |
 | Claude Code 版本號 | `CC 2.1.97` | **是**（外部平台識別） |
-| 框架檔案路徑 | `.claude/rules/core/pm-role.md` | **是**（框架內部結構） |
+| 框架檔案路徑 | `.claude/pm-rules/pm-role.md` | **是**（框架內部結構） |
 
 **consumer 專案名的判準不是懸空，而是視角與一致性。**
 

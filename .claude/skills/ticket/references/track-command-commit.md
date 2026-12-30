@@ -17,11 +17,30 @@ ticket track commit <ticket_id> -m "<commit message>" -- <exact files...>
 ticket track commit <ticket_id> -m "<commit message>" --worktree <worktree 絕對路徑> -- <exact files...>
 ```
 
+`-m` 可重複給，各段以一個空行相接。
+
+沒有對應的票時用 `commit-files`，必須逐檔列出，不接受目錄，也沒有 `where.files` 檢查：
+
+```bash
+ticket track commit-files -m "<commit message>" -- <exact files...>
+ticket track commit-files -F <訊息檔> --worktree <worktree 絕對路徑> -- <exact files...>
+```
+
+它在保護分支上拒絕 `.claude/lib`、`.claude/hooks`、`.claude/skills` 下的 `.py`；分支或檔案類別判定丟例外時同樣拒絕。共用檔（topic-assignments、版本工作日誌）會整檔提交，有票時改用 `commit`。清單橫跨兩筆進行中派發，或派發宣告檔混無人宣告檔時拒絕（判定與裸提交守衛同一個函式；擁有者 session 已結束的派發不計），該票的檔改用 `ticket track commit <票號>`，遺留紀錄由派發它的 session 以 `ticket track dispatch-check --release` 解除。全部落在單一派發宣告內時放行並印 `[WARNING]`。
+
+專案的權限設定允許 `ticket *` 時，執行 `commit-files` 不會出現 `git commit` 的權限詢問。
+
+`-F <path>`（`--file`）自檔案讀取訊息，內容原樣進入提交（歸屬 trailer 仍照下方規則補上），與 `-m` 擇一。票檔放在別的版本目錄時，未帶旗標依票檔 `version` 欄位定位；需要明示時加 `--version <版本>`。
+
+兩個命令都沒有推送選項。要推送時接在後面：`ticket track commit … && git push`。提交失敗時結束碼非 0，推送不會執行；「內容與 HEAD 相同」的結束碼是 0，推送會照常執行。
+
 ### Flag 說明
 
 | Flag | 必要 | 說明 |
 |------|------|------|
-| `-m` / `--message` | 必要 | commit message |
+| `-m` / `--message` | 與 `-F` 擇一 | commit message；可重複，各段以一個空行相接 |
+| `-F` / `--file` | 與 `-m` 擇一 | 自 UTF-8 檔案讀取訊息；讀不到、內容為空或僅空白即拒絕；相對路徑以呼叫者目錄解析 |
+| `--version` | 選用 | 只用於 `commit`：指定票檔所在版本 |
 | `--worktree` | 條件必要 | 檔案實際變更所在的 linked worktree 絕對路徑 |
 | `files`（位置參數） | 必要 | 欲提交的檔案路徑，**須為 ticket `where.files` 寫入子集**，超出範圍整批拒絕提交（不部分提交、不自動裁切清單） |
 
@@ -35,6 +54,17 @@ ticket track commit <ticket_id> -m "<commit message>" --worktree <worktree 絕�
 
 **append-only 共用檔只提交本票的行**：輸入含 `docs/work-logs/topic-assignments.txt` 或票所屬版本工作日誌時，這兩檔不整檔 stage，改以 `commit_files_isolated` 的 `append_lines` 提交「HEAD 各行 + 本票新增的行」。本票的行 = 工作區相對 HEAD 新增、且 topic 行首欄等於票 ID／工作日誌行含票 ID（整詞比對，不命中較長 ID 前綴與 `.N` 子票）者；他票未提交的行留在工作區。共用檔無本票的行時不提交該檔並輸出 `[INFO]`；整批只剩這類檔且全無本票的行時 exit 0 不提交。只剩共用檔有本票的行時，以票自身 md 作主路徑（`commit_files_isolated` 在 paths 為空時直接回 empty、不處理 `append_lines`）；票面不存在於 repo root（例如 `--worktree`）則報錯。副作用：共用檔內對 HEAD 既有行的修改或刪除不會被本命令提交。
 
+### 提交前檢查：hook 測試
+
+範圍判準通過、目錄展開之後，本命令依提交清單做 hook 測試檢查，判定函式與 `git commit` 路徑的 hook 相同。擋下即結束碼 1、不提交；清單不含這類檔時不載入判定模組。帶 `--worktree` 時以該 worktree 的檔案與測試判定。`tracking_schema.json` 是否過期由 doc skill 的 `test_schema_export.py` 在合併閘門檢查。
+
+| 清單含 | 檢查 | 擋下的條件 | 判定無法執行時 |
+|--------|------|-----------|---------------|
+| `.claude/hooks/` 直接子層的 `*.py`（已刪除者不計） | 跑依命名慣例對應的測試檔 | 測試紅燈，或單檔逾時 | 阻擋並印原因 |
+- 沒有對應測試的 hook 檔照常提交，提醒印在 stderr。判定用的 hook 檔不存在時略過該項並印一行。
+- 檢查以清單為準：列入的 hook 檔即使內容與 HEAD 相同也會跑測試。測試總預算 100 秒，呼叫端的逾時須大於此值。
+- 擋下後依訊息修正測試，再重新提交；沒有略過用的旗標。`worktree merge`、rebase、cherry-pick 與直接寫入 ref 的提交不經這項檢查。
+
 ### 歸屬 trailer 自動補全
 
 訊息缺 `Co-Authored-By:` 行時，CLI 讀 transcript 最後一則 assistant 訊息的 `model`，依通則 `claude-<family>-<major>-<minor>` 推為 `Claude <Family> <major>.<minor>`（`lib/commit_attribution.py` 的 `MODEL_DISPLAY_NAMES` 只收通則不正確的例外項），補在訊息最末段（`Co-Authored-By: <顯示名稱> <noreply@anthropic.com>`）。已含該行時不動；有 `Claude-Session:` 行但與 Co-Authored-By 不相鄰時，移到其後相鄰。transcript 位置：主 session 為 `~/.claude/projects/<專案目錄編碼>/<CLAUDE_CODE_SESSION_ID>.jsonl`；子代理人（以 cwd 的 git toplevel 位於 `.claude/worktrees/agent-<id>` 判定，不看 `AI_AGENT`）為 `.../<父 session id>/subagents/agent-<id>.jsonl`。共用 checkout 內的子代理人會被當成主 session（實作代理人由 hook 強制用 worktree，共用 checkout 者僅唯讀審查、不提交）。讀不到 transcript、或 model id 無法推導顯示名稱時，只印 `[WARNING]` 不補，提交照常成立（exit code 不變）；不使用父 session 的值。
@@ -47,16 +77,23 @@ ticket track commit <ticket_id> -m "<commit message>" --worktree <worktree 絕�
 
 本命令、`append-log`（每次寫入自動 commit ticket md）、`complete`（自動以隔離索引 commit ticket metadata）是三條互不重疊的 commit 路徑——本命令提交程式碼變更，另兩者提交 ticket 狀態，三者恆分屬不同 commit（見上方「complete 副作用」節）。
 
+**自動提交最終失敗的接手標記**：`complete` 與票面寫入命令（`append-log`、`set-*`、`claim` 等）的自動提交重試用盡仍失敗時（結束碼 75），在 git common dir 的 `ticket-pending/<票號>-commit.json` 留下標記；`complete` 另在 stdout 印「尚未入庫，已留接手標記」，標記寫不進去時只印「尚未入庫」。Stop hook `ticket-md-auto-commit` 依標記提交票檔與本次追加的工作日誌行，成功或已無差異即刪除標記，失敗則保留、寫 stderr，並在下一則 prompt 提示模型一次。hook 只處理本 session 的標記，或建立超過 30 分鐘的標記；建立時間讀不懂時改看標記檔的修改時間。標記記下每個檔當時的內容：之後被改動的檔不代為提交，等編輯者自己提交時一併入庫，標記只留下那些檔。同票後續寫入提交成功、路徑已改名或刪除、所屬 checkout 已移除時，標記自動刪除；內容損毀的標記改名為 `<原名>.bad`，不再處理。`create` 的提交失敗與提交前行程被終止不留標記，依警告中的補救指令處理。
+
+**共用 index 同步失敗的待補標記**：票務提交成功、但同步共用 index 失敗（例如 `index.lock` 存在）時，結束碼仍為 0，stderr 印 `[WARNING] 共用 index 同步失敗`，並在 `ticket-pending/<首個失敗路徑的檔名主幹>-index-sync.json` 留下標記（同名標記屬另一個 checkout 時，檔名另帶 repo 摘要）。同一 checkout 的下一次成功提交或 Stop hook 依當下 HEAD 重做同步：成功即刪除標記，仍失敗則保留。共用 index 內該路徑有他方另外 stage 的內容時不覆寫，印 WARNING 後刪除標記。標記所屬的 worktree 已移除時直接刪除。本次提交新增的檔案記在標記的 `added_paths`，補同步時共用 index 缺這些檔會補回；沒有這個欄位的舊標記仍依 WARNING 的 `git restore --staged` 指令處置。
+
 ### Fallback 條件
 
-僅當本命令發生**環境性失敗**（隔離索引的 git 步驟失敗、update-ref 撞鎖或 HEAD 競爭；先重跑本命令，持續失敗才降級）或不可用時，才降級為「精確 `git add` + `git diff --cached --name-only` 核對 + 裸 `git commit`」（無 pathspec / `--only` / `-o` / `-a`），見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七。**判準性拒絕不適用 fallback**（worktree 票面、where.files 未宣告、範圍外檔案、提交範圍自我驗證失敗）：這是命令在執行範圍保護，改走裸 commit 等於繞過；應停手回報 PM 以 set-where 補宣告或移除檔案。輸入錯誤（ticket 不存在、`--worktree` 非 git 目錄）修正輸入後重跑本命令。拒絕訊息尾端的 `[NEXT]` 行即依此分類給出指示。本命令走隔離索引、全程不觸碰共用 index，是本框架消除「共用 index 被反覆吸入他票內容」風險的權威路徑，非 fallback 的替代品，不因方便而優先選 fallback。**並行度註記**：fallback 一旦選用即回到共用 index，`append-log`／`complete` 的隔離索引 CAS 可能已在同一視窗把 HEAD 往前推進，使 fallback 前已 `git add` 的 entry 相對新 HEAD 過期；裸 commit 前須先比對 `git show :<path>` 與 `git show HEAD:<path>`，判定過期則 `git restore --staged <path>` 後重新 add，見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七「版本邊界（過期 index 快照）」。
+僅當本命令發生**環境性失敗**（隔離索引的 git 步驟失敗、update-ref 撞鎖或 HEAD 競爭；撞鎖與 HEAD 競爭命令內已自動重試，仍失敗時先重跑本命令，持續失敗才降級）或不可用時，才降級為「精確 `git add` + `git diff --cached --name-only` 核對 + 裸 `git commit`」（無 pathspec / `--only` / `-o` / `-a`），見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七。**判準性拒絕不適用 fallback**（worktree 票面、where.files 未宣告、範圍外檔案、提交範圍自我驗證失敗）：這是命令在執行範圍保護，改走裸 commit 等於繞過；應停手回報 PM 以 set-where 補宣告或移除檔案。**守衛中止同屬判準性拒絕**（git 的 `reference-transaction` hook 中止 update-ref，輸出含 `ref updates aborted by hook`）：不得改走 fallback，原樣立即重跑也會再被擋；依輸出中的守衛訊息處置後重新提交，內容檢查命中時修正內容，合併閘門持有名額時等名額釋放。**提交前檢查擋下亦屬判準性拒絕**（見上方〈提交前檢查：hook 測試〉）：修正後重新提交，不得改走 fallback。輸入錯誤（ticket 不存在、`--worktree` 非 git 目錄）修正輸入後重跑本命令。拒絕訊息尾端的 `[NEXT]` 行即依此分類給出指示。本命令走隔離索引、全程不觸碰共用 index，是本框架消除「共用 index 被反覆吸入他票內容」風險的權威路徑，非 fallback 的替代品，不因方便而優先選 fallback。**並行度註記**：fallback 一旦選用即回到共用 index，`append-log`／`complete` 的隔離索引 CAS 可能已在同一視窗把 HEAD 往前推進，使 fallback 前已 `git add` 的 entry 相對新 HEAD 過期；裸 commit 前須先比對 `git show :<path>` 與 `git show HEAD:<path>`，判定過期則 `git restore --staged <path>` 後重新 add，見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七「版本邊界（過期 index 快照）」。
 
 ### Exit code
 
 | 值 | 說明 |
 |----|------|
 | 0 | commit 成功，或檔案內容與 HEAD 相同（空 tree 短路，視為成功） |
-| 1 | ticket 不存在／`where.files` 未宣告寫入路徑／檔案超出宣告範圍／目標本身是 symlink 或其路徑解 symlink 後落在 repo 之外／`--worktree` 非合法 git 目錄或不屬本 repo 的 `git worktree list --porcelain`（`rev-parse` 或 `worktree list` 查詢失敗時同樣拒絕，保守一側）／提交失敗。symlink 與 worktree 歸屬拒絕屬判準性拒絕，不得改走 fallback，與 `track move-lines` 共用 `lib/write_scope.py` 同一判準 |
+| 2 | 參數錯誤：缺檔案清單、`-m` 與 `-F` 都沒給或同時給 |
+| 1 | `commit-files` 另含：清單含目錄／保護分支上的核心 `.py` 或分支與檔案類別無法判定／清單跨越進行中派發的宣告範圍或該範圍無法判定。兩者共有：`-F` 讀不到或內容空白／`-m` 任一段為空或僅空白／ticket 不存在／`where.files` 未宣告寫入路徑／檔案超出宣告範圍／目標本身是 symlink 或其路徑解 symlink 後落在 repo 之外／`--worktree` 非合法 git 目錄或不屬本 repo 的 `git worktree list --porcelain`（`rev-parse` 或 `worktree list` 查詢失敗時同樣拒絕，保守一側）／提交前檢查未通過／提交失敗。symlink 與 worktree 歸屬拒絕屬判準性拒絕，不得改走 fallback，與 `track move-lines` 共用 `lib/write_scope.py` 同一判準 |
+
+**提交成功時轉印守衛輸出**：`reference-transaction` hook 放行但寫了 stderr 時（提醒、守衛內部錯誤已放行、單支檢查例外已隔離），本命令在 `[OK] 已提交` 之後把全文轉印到 stderr，前置一行 `[track commit] reference-transaction 輸出：`，exit code 維持 0。hook 沒有輸出時不印這一行。看到守衛內部錯誤的訊息，代表該次提交的內容檢查沒有生效。
 
 **exit 0 不等於已產生 commit**：兩種情形皆回傳 0，stdout 卻不同——`[OK] 已提交 <sha>` 才代表真正產生 commit；`[INFO] 檔案內容與 HEAD 相同，無需提交（空 tree 短路）。若變更實際發生在 linked worktree 但未帶 --worktree，本命令對該變更零感知；請確認已加 --worktree <worktree 絕對路徑>。` 代表本次呼叫未產生任何 commit（該 repo root 對比的 HEAD 版本已含此內容，或——見上方 `--worktree` 條件——cwd 誤判導致比對到錯誤 repo 的 HEAD，訊息句尾即為此情形的明確提示）。**Action**：判斷是否已產生 commit 一律讀 stdout 首行字面，不可僅憑 exit code 0 判定「已提交」；看到空 tree 短路訊息且變更確實發生在 worktree 內，依提示補 `--worktree` 重試。
 

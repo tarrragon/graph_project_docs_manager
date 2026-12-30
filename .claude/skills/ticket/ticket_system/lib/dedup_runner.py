@@ -24,6 +24,8 @@ _SCRIPT = (
     / "framework-issue" / "scripts" / "section_comment.py"
 )
 _HIT_LINE = re.compile(r"^\s+- #(\d+) \[[^\]]*\] (.*)$")
+_TOKENS_LINE = re.compile(r"^\s+命中詞：(.*?)｜")
+_NO_TOKENS = "（無）"  # 報告對空命中詞清單的佔位字
 _SKIPPED_LINE = re.compile(r"查詢失敗略過的 token 數：(\d+)")
 # dedup 有 token 查詢失敗被略過時的結束碼（framework-issue 的 EXIT_DEGRADED）：
 # 報告照常完整輸出、命中仍有效，只是涵蓋不完整。依子程序契約寫值，不匯入對方符號。
@@ -32,21 +34,34 @@ _DEDUP_PARTIAL_EXIT = 3
 
 @dataclass
 class DedupOutcome:
-    """hits 為 (issue 號碼, 標題)；error 非 None 表示查重未完成。"""
+    """hits 為 (issue 號碼, 標題)，依命中詞數排序；error 非 None 表示查重未完成。"""
 
     hits: List[Tuple[int, str]] = field(default_factory=list)
     error: Optional[str] = None
     partial: bool = False  # True：部分 token 失敗，hits 仍有效
 
 
-def parse_dedup_report(stdout: str) -> DedupOutcome:
-    """從 dedup 報告取命中清單（依號碼去重）與查詢失敗略過數。"""
-    seen = {}
+def _collect_hits(stdout: str) -> List[Tuple[int, str]]:
+    """依號碼去重取 (號碼, 標題)；跨關鍵字組的命中詞取聯集，多者在前、同數依號碼。"""
+    titles = {}
+    tokens = {}
+    current = None
     for line in stdout.splitlines():
-        m = _HIT_LINE.match(line)
-        if m:
-            seen.setdefault(int(m.group(1)), m.group(2).strip())
-    outcome = DedupOutcome(hits=sorted(seen.items()))
+        hit = _HIT_LINE.match(line)
+        if hit:
+            current = int(hit.group(1))
+            titles.setdefault(current, hit.group(2).strip())
+            tokens.setdefault(current, set())
+            continue
+        matched = _TOKENS_LINE.match(line)
+        if matched and current is not None:
+            tokens[current].update(t for t in matched.group(1).split("、") if t != _NO_TOKENS)
+    return sorted(titles.items(), key=lambda item: (-len(tokens[item[0]]), item[0]))
+
+
+def parse_dedup_report(stdout: str) -> DedupOutcome:
+    """從 dedup 報告取命中清單（依命中詞數排序）與查詢失敗略過數。"""
+    outcome = DedupOutcome(hits=_collect_hits(stdout))
     skipped = _SKIPPED_LINE.search(stdout)
     if skipped and int(skipped.group(1)) > 0:
         outcome.error = f"{skipped.group(1)} 個關鍵字 token 查詢失敗被略過"

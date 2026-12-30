@@ -7,6 +7,10 @@
 測試超時監控 - PreToolUse Hook
 功能: 記錄測試開始時間
 
+為何需要: 沒有開始時間，post-test-hook 算不出測試已跑多久，測試卡住或逾時不會有任何訊號。
+來源: 不明，由行為反推
+無規則依據: 只記錄時間供逾時提醒使用，不擋任何操作。
+
 觸發時機: 執行測試命令（flutter／dart／npm／pytest，含 timeout、fvm、uv run、
           run-with-timeout.py 前綴）或 mcp__dart__run_tests 工具前；判定與 post-test-hook 共用
           lib/test_command_parse.py，寫入端與讀取端集合一致

@@ -44,6 +44,11 @@ class TestInferTopicFromFilesAcceptsListAndString:
         assert ti.infer_topic_from_files([]) == (None, None)
 
 
+def _tid(seq: int) -> str:
+    """固定標籤 T9T 的根票號；由片段組裝，避免原始碼出現完整的新格式票號。"""
+    return "-".join(["T9T", f"{seq:04d}"])
+
+
 def _parse_create(argv):
     root = argparse.ArgumentParser()
     register(root.add_subparsers(dest="command"))
@@ -90,5 +95,5 @@ class TestCreateRepeatedWhereWithoutTopicFlag:
 
         out, err, exit_code = _capture(args)
         assert exit_code == 0, err
-        assert list_assignments()["1.0.1-W1-002"] == "叢集主題"
+        assert list_assignments()[_tid(2)] == "叢集主題"
         assert "S2" in out

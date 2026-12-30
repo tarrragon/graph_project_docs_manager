@@ -10,6 +10,10 @@ Session Start Scheduler Hint Hook
 SessionStart 事件觸發時，呼叫 `ticket track runqueue` 取得排程提示，
 並作為 additionalContext 顯示於新 session 啟動訊息中。
 
+為何需要: 新 session 不知道下一步做哪張票，得靠用戶指定或重讀紀錄。
+來源: CHANGELOG 1.20.0；衍生票清單部分為 PC-075
+對應規則: .claude/pm-rules/session-switching-sop.md〈新 session 開始時：重建全局視野〉
+
 邏輯：
 1. 優先呼叫 `ticket track runqueue --context=resume --top 3`
    - 有 handoff 建議項目 → 用該輸出（語意從「待恢復」改為「下 session 建議」，
@@ -309,7 +313,10 @@ def build_spawned_pending_section(
             lines.append(f"  - …（其餘 {total - displayed} 筆省略）")
 
     lines.append("")
-    lines.append("建議動作：依 priority 繼承規則挑最高優先處理；若已決策延後，於 handoff 明示排程。")
+    lines.append(
+        "建議動作：依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉"
+        "挑下一張；若已決策延後，於 handoff 明示排程。"
+    )
     return "\n".join(lines)
 
 

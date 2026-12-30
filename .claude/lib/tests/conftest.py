@@ -50,6 +50,12 @@ def pytest_unconfigure(config):
 
 
 @pytest.fixture(autouse=True)
+def clear_caller_maintain_cwd(monkeypatch):
+    """清除呼叫者的平台開關，裸 cd 守衛的判定不取決於呼叫者環境；測開關的案例自行 setenv。"""
+    monkeypatch.delenv("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def clear_project_root_cache():
     """每個測試前後清除 hook_base 專案根快取，避免同鍵不同結果的跨測試汙染。"""
     from lib import hook_base

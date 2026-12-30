@@ -1,11 +1,11 @@
-"""自我修改類路徑判定（claim 授權提醒用）
+"""自我修改類路徑判定（claim 提醒用）
 
 where.files 命中三類路徑時，該票可能被 auto mode 分類器擋下：
   1. .claude/settings*.json
   2. .claude/agents/*.md
   3. .claude/hooks/ 或 .claude/skills/*/hooks/ 下，檔名含 guard 或 gate 的 .py
 
-只做判定，不阻擋；`::read` 宣告（唯讀）不計入。
+只做判定，不阻擋；`::read` 宣告（唯讀）與 tests 目錄下的檔案不計入。
 """
 import fnmatch
 import posixpath
@@ -15,7 +15,7 @@ _READ_SUFFIX = "::read"
 
 REMINDER_TEXT = (
     "[提醒] where.files 含自我修改類路徑（{paths}）：此票可能被 auto mode "
-    "分類器擋下，開工前先以 AskUserQuestion 向用戶取得授權。"
+    "分類器擋下。被擋時停手回報，不必在開工前詢問用戶。"
 )
 
 
@@ -26,6 +26,8 @@ def _is_self_modification(path: str) -> bool:
         return True
     if fnmatch.fnmatch(norm, ".claude/agents/*.md"):
         return True
+    if "tests" in posixpath.dirname(norm).split("/"):
+        return False
     in_hooks_dir = fnmatch.fnmatch(norm, ".claude/hooks/*") or fnmatch.fnmatch(
         norm, ".claude/skills/*/hooks/*"
     )

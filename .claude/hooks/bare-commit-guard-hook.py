@@ -10,6 +10,11 @@ Bare Commit Guard Hook - PreToolUse Hook
       （-- pathspec / --only / -o），依 staged 範圍安全性判斷 DENY 或放行，
       阻擋跨 ticket 汙染共用 git index；非並行期僅 WARN 提醒（見下方
       「修正」段，index-discarding form 已不再是無條件豁免）。
+      另一項與並行期無關：同一命令內 commit 以分號或換行接 push 一律
+      DENY（判定見 lib.git_command_parse.find_commit_push_break）。三種寫法實際上不會
+      在提交失敗後推送而仍擋：if／for 收尾後接 && push、set -e；歷史命令 0 次，不放寬。
+      並行期目標目錄看不出來，或命令無法切分時，放行並以 additionalContext 提醒模型；
+      同一命令出現推送字樣時仍 DENY。證明得出目標是系統暫存區內的獨立 repo 時不檢查。
 
 Hook Event: PreToolUse
 Matcher: Bash
@@ -62,9 +67,8 @@ path-limited commit 文字條款（parallel-dispatch / dispatch-template 逐字�
 - 僅偵測 cwd 隱含形式的 `git commit`（含 `git -C <path> commit`），不解析
   子 shell `cd` 形式的目標 repo（與本 hook 的目的無關——本 hook 檢查的是
   「是否夾帶他人 staged 檔案」，非跨 repo 保護分支，無需解析目標 repo）。
-- staged 檔案清單一律讀取專案根目錄（get_project_root()）的 git index，
-  不解析 `-C <path>` 指向的其他 repo（回測樣本 91 筆手動 commit 皆為
-  cwd 隱含形式，此範疇涵蓋實際發現的事故模式）。
+- staged 檔案清單讀 session 所在 checkout 的 index；commit 以 -C、cd 指向
+  同 repo 的另一個 checkout 時另讀該處（見 _roots_to_judge）。其他 repo 不讀。
 - `-a`/`--all` 豁免偵測為全命令字串層級的 token 掃描，非嚴格綁定 commit
   呼叫本身的參數位置。已知殘留：commit message 內容恰好含獨立 ` -a `
   子字串時可能被誤判為豁免（如 `git commit -m "fix -a bug"`）。方向安全
@@ -262,7 +266,7 @@ ticket_id 讀票面現行 where.files 並取代該筆的 `files`，下游判定�
 ============================================================
 本 hook 以任意位置掃描（scan=True）辨識 commit 呼叫：位置判定之外，另掃
 每個語句中的每個 git token。只有掃描命中、沒有位置命中時，辨識不確定，
-比照「命令無法解析」處理（見 main() 對 via_scan 的處置）。
+比照「命令無法解析」處理（並行期放行並提醒，出現推送字樣時擋）（見 main() 對 via_scan 的處置）。
 
 掃描仍漏判的封閉類別、各類的偵測承擔者或不承擔的理由、掃描的誤判情境
 與改寫方式，統一記於 `.claude/references/bash-tool-usage-details.md`
@@ -286,15 +290,31 @@ ticket_id 讀票面現行 where.files 並取代該筆的 `files`，下游判定�
 阻擋方向見各模組 docstring。
 """
 
+import contextlib
+import io
 import json
+import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin, resolve_session_id
+from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin, resolve_session_id, emit_hook_output
+from lib.checkout_identity import same_repo
+from lib.command_target import (
+    UNDECIDED_TARGET_NOTE,
+    checked_checkout_note,
+    invocation_checkout,
+    is_undecided,
+    leaves_host_checkout,
+    mentions_push,
+    place_in_own_repo,
+    proven_git_dirs,
+    repo_state,
+)
 from lib.dispatch_scope import (  # noqa: F401  re-export 原頂層名稱
     _commit_target_checkout,
     _commit_target_checkouts,
@@ -310,6 +330,7 @@ from lib.git_command_parse import (
     GitInvocation,
     classify_parse_cause,
     contains_git_word,
+    find_commit_push_break,
     find_git_invocations,
 )
 from lib.git_operation_state import (  # noqa: F401  re-export 原頂層名稱
@@ -335,32 +356,49 @@ from lib.git_operation_state import (  # noqa: F401  re-export 原頂層名稱
 from lib.git_utils import get_action_root, get_project_root
 from lib.hook_base import get_shared_state_root
 
-from bare_commit_guard.messages import (  # noqa: F401  re-export 原頂層名稱
-    _build_all_flag_deny_message,
-    _build_deny_message,
-    _build_dispatch_mapping_block,
-    _build_index_discarding_deny_message,
-    _build_index_discarding_warn_message,
-    _build_merge_in_progress_deny_message,
-    _build_parse_failure_deny_message,
-    _build_parse_failure_warn_message,
-    _build_pending_operation_deny_message,
-    _build_rebase_edit_warn_message,
-    _build_split_commit_instructions,
-    _build_warn_message,
-    _commit_instruction_line,
-    _dispatch_count_clause,
-    _known_scope_dispatch_counts,
-    _map_files_to_dispatches,
-    _CONTINUE_HINTS,
-    _SEQUENTIAL_EXECUTION_NOTICE,
-    _UNASSIGNED_LABEL,
+# 判定所需模組匯入失敗時不在此中止：先記下，由 main 只擋本守衛管的命令
+_GUARD_IMPORT_ERROR: Optional[Exception] = None
+try:
+    from bare_commit_guard.messages import (  # noqa: F401  re-export 原頂層名稱
+        _build_all_flag_deny_message,
+        _build_commit_push_break_deny_message,
+        _build_deny_message,
+        _build_dispatch_mapping_block,
+        _build_index_discarding_deny_message,
+        _build_index_discarding_warn_message,
+        _build_merge_in_progress_deny_message,
+        _build_parse_failure_deny_message,
+        _build_parse_failure_warn_message,
+        _build_pending_operation_deny_message,
+        _build_rebase_edit_warn_message,
+        _build_split_commit_instructions,
+        _build_undecided_note,
+        _build_undecided_push_deny_message,
+        _build_unparsed_note,
+        _build_warn_message,
+        _commit_instruction_line,
+        _dispatch_count_clause,
+        _known_scope_dispatch_counts,
+        _map_files_to_dispatches,
+        _CONTINUE_HINTS,
+        _SEQUENTIAL_EXECUTION_NOTICE,
+        _UNASSIGNED_LABEL,
+    )
+    from bare_commit_guard.staged_scope import (  # noqa: F401  re-export 原頂層名稱
+        _get_staged_files,
+        _get_unstaged_tracked_files,
+        _staged_scope_is_safe_for_bare_commit,
+    )
+except Exception as _exc:  # 含語法錯誤；main 寫 stderr 與日誌
+    _GUARD_IMPORT_ERROR = _exc
+
+
+_IMPORT_FAILURE_MESSAGE = (
+    "[bare-commit-guard] 判定模組無法匯入（{detail}），{result}\n"
+    "還原 .claude/hooks/bare_commit_guard/ 後重試：git checkout HEAD -- .claude/hooks/bare_commit_guard，或 /sync-pull。\n"
 )
-from bare_commit_guard.staged_scope import (  # noqa: F401  re-export 原頂層名稱
-    _get_staged_files,
-    _get_unstaged_tracked_files,
-    _staged_scope_is_safe_for_bare_commit,
-)
+_IMPORT_FAILURE_BLOCKED = "無法判斷這次 git commit 是否夾帶他人的變更，先擋下。"
+_IMPORT_FAILURE_UNCHECKED = "這次命令沒有經過檢查，未擋下。"
 
 
 def _has_amend_exemption(args: List[str]) -> bool:
@@ -401,6 +439,17 @@ def _is_index_discarding_form(args: List[str]) -> bool:
     return any(tok in ("--", "--only", "-o") for tok in args)
 
 
+def _on_import_failure(command: str, logger) -> int:
+    """判定模組無法匯入：含 git commit（或無法解析而有 commit 字樣）回 2，其他命令回 1。"""
+    detail = "{}: {}".format(type(_GUARD_IMPORT_ERROR).__name__, _GUARD_IMPORT_ERROR)
+    logger.critical("判定模組無法匯入: %s", detail, exc_info=_GUARD_IMPORT_ERROR)
+    invocations = find_git_invocations(command, {"commit"}, None, scan=True) if contains_git_word(command) else []
+    is_commit = "commit" in command if invocations is None else bool(invocations)
+    sys.stderr.write(_IMPORT_FAILURE_MESSAGE.format(
+        detail=detail, result=_IMPORT_FAILURE_BLOCKED if is_commit else _IMPORT_FAILURE_UNCHECKED))
+    return 2 if is_commit else 1
+
+
 def main() -> int:
     """Hook 主邏輯：並行期 DENY 裸 commit，非並行期 WARN。"""
     logger = setup_hook_logging("bare-commit-guard")
@@ -421,9 +470,18 @@ def main() -> int:
     tool_input = input_data.get("tool_input") or {}
     command = tool_input.get("command", "") or ""
 
+    if _GUARD_IMPORT_ERROR is not None:
+        return _on_import_failure(command, logger)
+
     if not contains_git_word(command):
         logger.debug("命令不含 git 字樣，放行")
         return 0
+
+    # 與並行期無關，主線程與代理人都適用
+    if find_commit_push_break(command, logger) is not None:
+        logger.warning("decision=deny reason=commit_push_break")
+        print(_build_commit_push_break_deny_message(), file=sys.stderr)
+        return 2
 
     project_root = get_project_root()
     base_dir = _base_dir(input_data.get("cwd"), project_root)
@@ -435,6 +493,9 @@ def main() -> int:
         invocations = None
     elif invocations:
         invocations = [inv for inv in invocations if not inv.via_scan]
+        invocations = _apply_proof(command, invocations, str(base_dir), project_root, logger)
+        if not invocations:
+            return 0
 
     # 並行期只計入工作位置與本 checkout 相同的條目；舊條目（無 work_checkout）保守計入。
     # 過濾基準是 commit 實際作用的 checkout（-C／cd 後的 effective_dir），非 hook cwd。
@@ -464,10 +525,14 @@ def main() -> int:
             logger.warning("命令無法安全解析且 %s 進行中，一律阻擋", pending)
             print(_build_pending_operation_deny_message(pending), file=sys.stderr)
             return 2
-        if dispatch_count > 0:
-            logger.warning("命令含 git 字樣但無法安全解析，並行期保守阻擋")
+        if dispatch_count > 0 and mentions_push(command):
+            logger.warning("命令含 git 字樣但無法安全解析且出現推送字樣，並行期保守阻擋")
             print(_build_parse_failure_deny_message(dispatch_count, parse_cause), file=sys.stderr)
             return 2
+        if dispatch_count > 0:
+            logger.info("decision=remind reason=unparsed")
+            emit_hook_output("PreToolUse", _build_unparsed_note(parse_cause))
+            return 0
         logger.info("命令含 git 字樣但無法安全解析，非並行期 WARN 放行")
         print(_build_parse_failure_warn_message(parse_cause), file=sys.stderr)
         return 0
@@ -483,6 +548,7 @@ def main() -> int:
         logger,
     )
     rebase_warned = False
+    notes: List[str] = []
     for invocation in invocations:
         if _has_amend_exemption(invocation.args):
             logger.debug("該筆 commit 含 --amend，豁免該筆")
@@ -498,10 +564,75 @@ def main() -> int:
             if input_data.get("cwd")
             else project_root
         )
-        rc = _judge_invocation(invocation, pending, dispatches, action_root, logger)
-        if rc != 0:
-            return rc
+        for root in _roots_to_judge(invocation, command, action_root, dispatch_count, logger):
+            message = io.StringIO()
+            with contextlib.redirect_stderr(message):
+                rc = _judge_invocation(invocation, pending, dispatches, root, logger)
+            if rc != 0 and invocation.dir_unknown and pending not in _BLOCKING_OPS:
+                # 判定讀的是 session 所在 checkout，而提交作用在哪裡看不出來
+                if mentions_push(command):
+                    logger.warning("decision=deny reason=undecided_with_push")
+                    print(_build_undecided_push_deny_message(invocation), file=sys.stderr)
+                    return 2
+                logger.info("decision=remind reason=undecided")
+                notes.append(_build_undecided_note(invocation))
+                break
+            sys.stderr.write(message.getvalue())
+            if rc != 0:
+                if is_undecided(invocation):
+                    print(UNDECIDED_TARGET_NOTE, file=sys.stderr)
+                elif root != action_root:
+                    print(f"{checked_checkout_note(str(root))}"
+                          "（上列 git 命令要在該處執行）", file=sys.stderr)
+                return rc
+    if notes:
+        emit_hook_output("PreToolUse", "\n".join(dict.fromkeys(notes)))
     return 0
+
+
+def _apply_proof(
+    command: str, invocations: List[GitInvocation], base_dir: str, project_root: Path, logger
+) -> List[GitInvocation]:
+    """每一次提交都證明得出目錄時，換成實際目錄並去掉暫存區獨立 repo 的提交。
+
+    證明不出時，只把同命令的字面賦值看得出屬於本 repo 的換成該目錄；出現推送字樣時原樣回傳。
+    """
+    directories = proven_git_dirs(command, {"commit"}, base_dir)
+    if directories is None or len(directories) != len(invocations):
+        return invocations if mentions_push(command) else place_in_own_repo(
+            command, invocations, base_dir, str(project_root))
+    kept = []
+    for invocation, directory in zip(invocations, directories):
+        if repo_state(directory, str(project_root)).disposable:
+            logger.info("decision=allow reason=proven_disposable target=%s", directory)
+        elif invocation.dir_unknown:
+            kept.append(replace(invocation, effective_dir=directory, dir_unknown=False))
+        else:
+            kept.append(invocation)
+    return kept
+
+
+def _roots_to_judge(
+    invocation: GitInvocation, command: str, action_root: Path, dispatch_count: int, logger
+) -> List[Path]:
+    """要讀 staged 清單的 checkout：session 所在者照查，另追加該筆 commit 的同 repo 目標。
+
+    能證明整條命令離開 session checkout 時只查目標。非並行期的判定不讀 staged，
+    只回 session 所在者，以免同一則提醒印兩次。
+    """
+    if dispatch_count == 0:
+        return [action_root]
+    host = os.path.realpath(action_root)
+    try:
+        target = invocation_checkout(invocation)
+        if target is None or target == host or not same_repo(target, host):
+            return [action_root]
+    except ValueError as exc:  # .git 檔內容無法解碼
+        logger.warning("目標 checkout 無法判定，只查 session 所在 checkout：%s", exc)
+        return [action_root]
+    if leaves_host_checkout(command, host):
+        return [Path(target)]
+    return [action_root, Path(target)]
 
 
 def _judge_invocation(

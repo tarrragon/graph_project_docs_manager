@@ -22,6 +22,8 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -1184,3 +1186,488 @@ class TestDetectionStageInputDefense:
             hook_module._is_host_repo_commit("git -C /tmp/a\x00b commit", "/tmp")
             is False
         )
+
+
+class TestEvaluateMatchesGitCommitPath:
+    """判定函式與 `git commit` 路徑對同一輸入結論相同，訊息逐字相同。"""
+
+    @pytest.mark.parametrize("status,with_test,blocked,key", [
+        ("pass", True, False, None),
+        ("red", True, True, "permissionDecisionReason"),
+        ("timeout", True, True, "permissionDecisionReason"),
+        ("unverified", True, False, "additionalContext"),
+        ("pass", False, False, "additionalContext"),
+    ], ids=["green", "red", "timeout", "unverified", "untested"])
+    def test_same_verdict_and_message(
+        self, monkeypatch, tmp_path, status, with_test, blocked, key
+    ):
+        tests_dir = tmp_path / ".claude" / "hooks" / "tests"
+        tests_dir.mkdir(parents=True)
+        if with_test:
+            (tests_dir / "test_foo_hook.py").write_text("")
+        monkeypatch.setattr(hook_module, "get_project_root", lambda: tmp_path)
+        monkeypatch.setattr(
+            hook_module, "run_git_command",
+            lambda *a, **k: (True, "M\0.claude/hooks/foo-hook.py\0"))
+        monkeypatch.setattr(
+            hook_module, "_run_pytest", lambda *a, **k: (status, "輸出末段"))
+
+        _rc, captured = _run_main(
+            monkeypatch, {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}})
+        verdict = hook_module.evaluate_touched_hooks(
+            {"foo-hook.py"}, str(tmp_path), MagicMock())
+
+        assert verdict.blocked is blocked
+        if key is None:
+            assert captured == [] and verdict.message == ""
+        else:
+            output = json.loads(captured[0])["hookSpecificOutput"]
+            assert output[key] == verdict.message
+            assert (output.get("permissionDecision") == "deny") is blocked
+
+
+class TestBudgetTruncatedTimeout:
+    """預算截斷的逾時判 unverified；真正卡住（limit == PER_FILE_TIMEOUT）仍判 timeout。"""
+
+    @staticmethod
+    def _fake_pytest_timeout(*args, **kwargs):
+        return hook_module._STATUS_TIMEOUT, "測試逾時"
+
+    def _run_all(self, monkeypatch, tmp_path, remaining):
+        monkeypatch.setattr(hook_module, "_run_pytest", self._fake_pytest_timeout)
+        monkeypatch.setattr(hook_module.time, "monotonic", lambda: 1000.0)
+        return hook_module._run_all_tests(
+            {"a-hook.py": tmp_path / "test_a.py"},
+            tmp_path,
+            MagicMock(),
+            deadline=1000.0 + remaining,
+        )["a-hook.py"][0]
+
+    def _run_wall(self, monkeypatch, tmp_path, remaining):
+        monkeypatch.setattr(hook_module, "_run_pytest", self._fake_pytest_timeout)
+        monkeypatch.setattr(hook_module.time, "monotonic", lambda: 1000.0)
+        return hook_module._run_wallclock_tests(
+            {"test_w.py": tmp_path / "test_w.py"},
+            tmp_path,
+            MagicMock(),
+            1000.0 + remaining,
+        )["test_w.py"][0]
+
+    def test_stuck_file_stays_timeout(self, monkeypatch, tmp_path):
+        """E2 正向對照：預算充足（limit == PER_FILE_TIMEOUT）逾時仍紅燈。"""
+        remaining = hook_module.PER_FILE_TIMEOUT + 30
+        assert self._run_all(monkeypatch, tmp_path, remaining) == "timeout"
+
+    def test_budget_truncated_is_unverified(self, monkeypatch, tmp_path):
+        """E1：預算截短（limit < PER_FILE_TIMEOUT）逾時改判 unverified。"""
+        remaining = hook_module.PER_FILE_TIMEOUT - 10
+        assert self._run_all(monkeypatch, tmp_path, remaining) == "unverified"
+
+    def test_wallclock_stuck_stays_timeout(self, monkeypatch, tmp_path):
+        remaining = hook_module.PER_FILE_TIMEOUT + 30
+        assert self._run_wall(monkeypatch, tmp_path, remaining) == "timeout"
+
+    def test_wallclock_budget_truncated_is_unverified(self, monkeypatch, tmp_path):
+        remaining = hook_module.PER_FILE_TIMEOUT - 10
+        assert self._run_wall(monkeypatch, tmp_path, remaining) == "unverified"
+
+
+# ---------------------------------------------------------------------------
+# 依 commit 目標 checkout 驗證（真實 git repo 與 linked worktree；只替換 pytest 執行）
+# ---------------------------------------------------------------------------
+
+_HOOK_REL = ".claude/hooks/foo-hook.py"
+_TEST_REL = ".claude/hooks/tests/test_foo_hook.py"
+_UNDECIDED = "判不出命令的目標目錄"
+
+
+def _git(cwd, *args):
+    subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.email=t@example.invalid",
+         "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True,
+    )
+
+
+def _write_hook(root, marker, passing):
+    (root / _HOOK_REL).write_text(f"# {marker}\n")
+    (root / _TEST_REL).write_text(f"def test_x():\n    assert {passing}\n")
+
+
+def _stage_change(root, passing):
+    _write_hook(root, f"changed {passing}", passing)
+    _git(root, "add", _HOOK_REL, _TEST_REL)
+
+
+@pytest.fixture(scope="module")
+def checkouts_template(tmp_path_factory):
+    """只建一次；每個案例複製一份，省去重複啟動 git 子行程。"""
+    base = tmp_path_factory.mktemp("checkouts").resolve()
+    main, linked, other = base / "main", base / "linked", base / "other"
+    for root in (main, other):
+        (root / ".claude" / "hooks" / "tests").mkdir(parents=True)
+        _write_hook(root, "base", True)
+        _git(root, "init", "-q")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", "base")
+    _git(main, "worktree", "add", "-q", "-b", "linked-branch", str(linked))
+    return base
+
+
+@pytest.fixture
+def checkouts(tmp_path, checkouts_template):
+    """主 checkout、其 linked worktree、另一個不相干的 repo。"""
+    return _copy_checkouts(checkouts_template, tmp_path.resolve() / "repos")
+
+
+def _copy_checkouts(checkouts_template, base):
+    shutil.copytree(checkouts_template, base)
+    main, linked, other = base / "main", base / "linked", base / "other"
+    admin = main / ".git" / "worktrees" / "linked"
+    (linked / ".git").write_text(f"gitdir: {admin}\n")
+    (admin / "gitdir").write_text(f"{linked / '.git'}\n")
+    return {"main": main, "linked": linked, "other": other}
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    """回傳 run(session, command)；測試結果取自被執行的測試檔內容。"""
+    calls = []
+
+    def _fake_pytest(test_paths, hooks_dir, logger, timeout=None, extra_args=None):
+        calls.extend(test_paths)
+        red = any("assert False" in p.read_text() for p in test_paths)
+        return ("red", "1 failed") if red else ("pass", "1 passed")
+
+    monkeypatch.setattr(hook_module, "_run_pytest", _fake_pytest)
+
+    def _run(session, command):
+        monkeypatch.setattr(hook_module, "get_project_root", lambda: session)
+        code, captured = _run_main(monkeypatch, {
+            "tool_name": "Bash", "cwd": str(session),
+            "tool_input": {"command": command}})
+        assert code == 0
+        outputs = []
+        for item in captured:
+            try:
+                outputs.append(json.loads(item)["hookSpecificOutput"])
+            except (TypeError, ValueError, KeyError):
+                continue
+        assert len(outputs) <= 1
+        return outputs[0] if outputs else {}
+
+    _run.calls = calls
+    return _run
+
+
+def _denied(out):
+    return out.get("permissionDecision") == "deny"
+
+
+def _pair(checkouts, failing):
+    """(有 staged 變更的 checkout B, 另一個 checkout S)。"""
+    other = "linked" if failing == "main" else "main"
+    return checkouts[failing], checkouts[other]
+
+
+_AT_OTHER = [
+    'git -C {B} commit -m x',
+    '(cd {B} && git commit -m x)',
+    'cd {B} && git commit -m x',
+    'cd {B}; git commit -m x',
+    'git -C "{B}" commit -m x',
+    'git -C ../{B.name} commit -m x',
+]
+_AT_SELF = [
+    'git --no-pager commit -m x',
+    'git -c core.x=y commit -m x',
+    'git -C {S} log -1 && git commit -m x',
+]
+_ADD_THEN_COMMIT = 'git -C {B} add ' + _HOOK_REL + ' && git -C {B} commit -m x'
+
+
+@pytest.mark.parametrize("failing", ["main", "linked"])
+class TestTargetCheckout:
+
+    @pytest.mark.parametrize("passing", [False, True], ids=["red", "green"])
+    @pytest.mark.parametrize("template", _AT_OTHER)
+    def test_session_elsewhere(self, checkouts, gate, failing, template, passing):
+        B, S = _pair(checkouts, failing)
+        _stage_change(B, passing)
+        out = gate(S, template.format(B=B, S=S))
+        assert _denied(out) is (not passing), out
+        if not passing:
+            assert f"被檢查的 checkout：{B}" in out["permissionDecisionReason"]
+
+    @pytest.mark.parametrize("passing", [False, True], ids=["red", "green"])
+    @pytest.mark.parametrize("template", ["git commit -m x", *_AT_SELF])
+    def test_session_at_target(self, checkouts, gate, failing, template, passing):
+        B, S = _pair(checkouts, failing)
+        _stage_change(B, passing)
+        out = gate(B, template.format(B=B, S=S))
+        assert _denied(out) is (not passing), out
+        if not passing:
+            assert f"被檢查的 checkout：{B}" in out["permissionDecisionReason"]
+
+    @pytest.mark.parametrize("session", ["target", "elsewhere"])
+    @pytest.mark.parametrize("passing", [False, True], ids=["red", "green"])
+    def test_add_then_commit_unstaged(self, checkouts, gate, failing, session, passing):
+        B, S = _pair(checkouts, failing)
+        _write_hook(B, "unstaged", passing)
+        out = gate(B if session == "target" else S, _ADD_THEN_COMMIT.format(B=B))
+        assert _denied(out) is (not passing), out
+
+    @pytest.mark.parametrize("command", [
+        'git -C "$R" commit -m x', 'git commit -m x "x',
+        'GIT_DIR=/x/.git git commit -m x'])
+    def test_undecided_checks_session_checkout(self, checkouts, gate, failing, command):
+        B, S = _pair(checkouts, failing)
+        _stage_change(B, False)
+        denied = gate(B, command)
+        assert _denied(denied)
+        assert _UNDECIDED in denied["permissionDecisionReason"]
+        allowed = gate(S, command)
+        assert not _denied(allowed)
+        assert _UNDECIDED in allowed["additionalContext"]
+
+    @pytest.mark.parametrize("template", [
+        'git -C {S} commit -m x', 'cd {S} && git commit -m x'])
+    def test_commit_in_clean_checkout_allows(self, checkouts, gate, failing, template):
+        """session checkout 有失敗測試而提交目標是另一個乾淨 checkout。"""
+        B, S = _pair(checkouts, failing)
+        _stage_change(B, False)
+        assert gate(B, template.format(S=S)) == {}
+        assert gate.calls == []
+
+    @pytest.mark.parametrize("template", [
+        'git -C {other} commit -m x', 'cd {other} && git commit -m x',
+        'git -C /nonexistent commit -m x', 'git -C ../nonexistent commit -m x'])
+    def test_other_repo_and_missing_dir_run_no_test(
+        self, checkouts, gate, failing, template
+    ):
+        B, _S = _pair(checkouts, failing)
+        _stage_change(B, False)
+        _stage_change(checkouts["other"], False)
+        assert gate(B, template.format(other=checkouts["other"])) == {}
+        assert gate.calls == []
+
+    @pytest.mark.parametrize("command", [
+        'cd /nonexistent; git commit -m x', 'cd /nonexistent\ngit commit -m x'])
+    def test_failed_cd_then_commit_checks_session_checkout(
+        self, checkouts, gate, failing, command
+    ):
+        """cd 失敗後 `;` 之後的 commit 仍在原地執行。"""
+        B, _S = _pair(checkouts, failing)
+        _stage_change(B, False)
+        out = gate(B, command)
+        assert _denied(out)
+        assert _UNDECIDED in out["permissionDecisionReason"]
+
+    def test_any_failing_target_blocks(self, checkouts, gate, failing):
+        B, S = _pair(checkouts, failing)
+        _stage_change(B, False)
+        _stage_change(S, True)
+        out = gate(S, f"git commit -m x && git -C {B} commit -m y")
+        assert _denied(out)
+        assert f"被檢查的 checkout：{B}" in out["permissionDecisionReason"]
+
+    def test_unreadable_target_index_reminds(self, checkouts, gate, failing):
+        B, S = _pair(checkouts, failing)
+        index = subprocess.run(
+            ["git", "-C", str(B), "rev-parse", "--git-path", "index"],
+            check=True, capture_output=True, text=True).stdout.strip()
+        (B / index).write_bytes(b"corrupt")
+        out = gate(S, f"git -C {B} commit -m x")
+        assert not _denied(out)
+        assert "無法讀取 staged 檔案清單" in out["additionalContext"]
+
+
+# ---------------------------------------------------------------------------
+# 原本會檢查 session checkout 的命令照查；唯一的放寬是 cd 到別處後只接簡單 git 命令
+# ---------------------------------------------------------------------------
+
+# {H} session checkout、{S} 乾淨 worktree、{O} 其他 repo、{C} 提交命令
+_C = "git commit -q --allow-empty -m x"
+_MUST_CHECK_SESSION = [
+    "false && cd {S}; {C}",
+    "false && cd {O}; {C}",
+    "if false; then cd {S}; fi; {C}",
+    "f() {{ cd {S}; }}; {C}",
+    "cd {S} && true & {C}",
+    "true | {{ true; cd {S}; }}; {C}",
+    'cd "~/S"; {C}',
+    "cd /nonexistent && cd {S}; {C}",
+    "cd {S}; command cd {H}; {C}",
+    "cd {S}; builtin cd {H}; {C}",
+    'cd {S}; eval "cd {H}"; {C}',
+    "export GIT_DIR={H}/.git; cd {O}; {C}",
+    "export GIT_DIR={H}/.git; cd {S}; {C}",
+    "cd {O} && export GIT_DIR={H}/.git && {C}",
+    'out="$(cd {H} && {C})"; echo $out',
+    'out="$(cd {H}; {C})"',
+    'out="$(true && {C} 2>&1)"',
+    'echo "$(cd {H} && {C})"',
+    "bash -euo pipefail <<'EOS'\n{C}\nEOS",
+    "bash -s arg <<'EOS'\n{C}\nEOS",
+    "bash 2>/dev/null <<'EOS'\n{C}\nEOS",
+    "bash /dev/stdin <<'EOS'\n{C}\nEOS",
+    "source /dev/stdin <<'EOS'\n{C}\nEOS",
+    "bash <(cat <<'EOS'\n{C}\nEOS\n)",
+    "cat > {H}/../x.sh <<'EOS'\n{C}\nEOS\nbash {H}/../x.sh",
+    "printf 'true; {C}\\n' > {H}/../y.sh; bash {H}/../y.sh",
+    "python3 - <<'EOS'\nimport os\nos.system(\"\"\"\n{C}\n\"\"\")\nEOS",
+    "echo it\\'s done\n{C}",
+    'echo "5\\" disk"\n{C}',
+    "cat <<'END-X'\ncd {S}\nEND-X\n{C}",
+    "trap 'true; {C}' EXIT",
+    "cd -P {S}/lnsub/.. && {C}",
+    "while false; do cd {S}; done; {C}",
+    "cd {S}/lnsub && {C}",
+    "cd {S} && sleep 0 &\n{C}",
+    "cd {S} && echo hi && {C}",
+    "cd {S} && git log -1 && {C}",
+    "cd {S} # note\n{C}",
+    "cd {S} && git -c core.x=y status && {C}",
+    "cd ../linked && {C}",
+    "cd {S} | {C}",
+    "cd {S} && {C} > /dev/null",
+    "cd {S} {H}; {C}",
+    "git -C {S}/lnsub commit -q --allow-empty -m x",
+]
+
+_ONLY_RELAXATION = [
+    "cd {S} && {C}",
+    "  cd {S} && {C}\n",
+    'cd "{S}" && git status && {C}',
+    "cd {S} && git diff && git add -A && {C}",
+    "cd {S} && git commit -q --allow-empty -m 'a\nb; c'",
+    "cd {O} && git add -A && git commit -q --allow-empty -m \"fix(x): it's; a && b\"",
+]
+
+# 分號或換行不看 cd 是否成功；CR 是路徑的一部分；有 .git 不代表是獨立 checkout
+_MUST_CHECK_SESSION += [
+    "cd {S}; {C}",
+    "cd {S}\n{C}",
+    "cd {S} &&\n{C}",
+    "cd {S}; git commit -q --allow-empty -m 'a\nb; c'",
+    "cd {S}\r\n{C}\r\n",
+    "cd {O}\r\ngit add .\r\n{C}",
+    "cd {S}\r; {C}",
+    "cd {S} && {C}\r",
+    "cd {O}/locked; {C}",
+    "cd {O}/locked && git status; {C}",
+    "cd {H}/emptygit; {C}",
+    "cd {H}/emptygit && {C}",
+    "cd {H}/ptr && {C}",
+    "cd {X} && {C}",
+]
+
+
+def _session_with_red_test(checkouts):
+    host, linked = checkouts["main"], checkouts["linked"]
+    (host / "sub").mkdir()
+    (linked / "lnsub").symlink_to(host / "sub")
+    _stage_change(host, False)
+    other = checkouts["other"]
+    (other / "locked").mkdir()
+    (host / "emptygit" / ".git").mkdir(parents=True)
+    (host / "ptr").mkdir()
+    (host / "ptr" / ".git").write_text(f"gitdir: {host / '.git'}\n")
+    pointing = host.parent / "pointing"
+    pointing.mkdir()
+    (pointing / ".git").symlink_to(host / ".git")
+    return {"H": host, "S": linked, "O": other, "X": pointing, "C": _C}
+
+
+@pytest.fixture(scope="module")
+def red_session(tmp_path_factory, checkouts_template):
+    """兩張裁定表只讀 repo，共用一份，避免每列重建。"""
+    base = tmp_path_factory.mktemp("red-session").resolve()
+    return _session_with_red_test(_copy_checkouts(checkouts_template, base / "repos"))
+
+
+@pytest.mark.parametrize("template", _MUST_CHECK_SESSION)
+def test_session_checkout_stays_checked(red_session, gate, template):
+    names = red_session
+    locked = names["O"] / "locked"
+    locked.chmod(0)
+    try:
+        out = gate(names["H"], template.format(**names))
+    finally:
+        locked.chmod(0o755)
+    assert _denied(out), out
+
+
+def test_run_pytest_runs_in_target_checkout(monkeypatch, tmp_path):
+    seen = {}
+
+    def _record(cmd, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, stdout="1 passed", stderr="")
+
+    monkeypatch.setattr(hook_module.subprocess, "run", _record)
+    hooks_dir = tmp_path / ".claude" / "hooks"
+    hook_module._run_pytest([hooks_dir / "tests" / "t.py"], hooks_dir, MagicMock())
+    assert seen.get("cwd") == str(tmp_path)
+
+
+@pytest.mark.parametrize("template", _ONLY_RELAXATION)
+def test_proven_departure_skips_session_checkout(red_session, gate, template):
+    names = red_session
+    assert gate(names["H"], template.format(**names)) == {}
+    assert gate.calls == []
+
+
+@pytest.mark.parametrize("template", ["cd {U} && {C}", "{C}"], ids=["cd", "payload-cwd"])
+def test_case_variant_path_to_session_checkout(checkouts, gate, monkeypatch, template):
+    """不分大小寫的檔案系統上，大小寫不同的同一路徑仍是 session checkout。"""
+    names = _session_with_red_test(checkouts)
+    host = names["H"]
+    variant = host.parent / host.name.upper()
+    if not variant.is_dir():
+        pytest.skip("檔案系統分大小寫")
+    command = template.format(U=variant, C=_C)
+    cwd = variant if template == "{C}" else host
+    monkeypatch.setattr(hook_module, "get_project_root", lambda: host)
+    _code, captured = _run_main(monkeypatch, {
+        "tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}})
+    assert any('"deny"' in str(item) for item in captured), captured
+
+
+def test_undecodable_git_file_checks_session_checkout(checkouts, gate):
+    names = _session_with_red_test(checkouts)
+    broken = names["H"].parent / "broken"
+    broken.mkdir()
+    (broken / ".git").write_bytes(b"gitdir: \xff\xfe\n")
+    out = gate(names["H"], f"git -C {broken} commit -m x && git commit -m y")
+    assert _denied(out), out
+
+
+def test_session_checkout_verified_first(checkouts, gate, monkeypatch):
+    order = []
+
+    def _record(touched, root, logger, deadline=None):
+        order.append(root)
+        return hook_module.Verdict(False, "")
+
+    monkeypatch.setattr(hook_module, "evaluate_touched_hooks", _record)
+    main, linked = checkouts["main"], checkouts["linked"]
+    _stage_change(main, True)
+    _stage_change(linked, True)
+    gate(main, f"git -C {linked} commit -m x && git commit -m y")
+    assert order == [str(main), str(linked)]
+
+
+def test_multiple_targets_share_one_deadline(checkouts, gate, monkeypatch):
+    deadlines = []
+
+    def _record(touched, root, logger, deadline=None):
+        deadlines.append(deadline)
+        return hook_module.Verdict(False, "")
+
+    monkeypatch.setattr(hook_module, "evaluate_touched_hooks", _record)
+    main, linked = checkouts["main"], checkouts["linked"]
+    _stage_change(main, True)
+    _stage_change(linked, True)
+    gate(main, f"git commit -m x && git -C {linked} commit -m y")
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1] is not None

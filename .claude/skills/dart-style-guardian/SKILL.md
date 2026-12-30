@@ -2,7 +2,7 @@
 name: dart-style-guardian
 description: "Dart／Flutter 專案樣式與文字的執法工具：掃出裸色碼、裸間距、裸字級、裸圓角與寫死文字，指出各自該改用哪個 token 或 i18n key，並以 PostEdit hook 擋下新增違規。觸發詞：裸值、硬編碼顏色、寫死文字、樣式違規、style guardian、token 沒用到、i18n 漏翻。Do NOT use for 建立 token 體系（用 foundation-design）或元件契約設計（用 component-contract-design）。"
 metadata:
-  version: 1.13.1
+  version: 1.16.1
   category: ui-design
 ---
 
@@ -33,7 +33,7 @@ uv run .claude/skills/dart-style-guardian/scripts/style_checker.py scan lib/
 | 起手 | 讀校準檔，確認 token 類別名與 i18n 存取子 | 本檔上一節、〈Project Calibration〉 |
 | 1 | 跑掃描，取得違規清單 | 〈Detection Script Usage〉 |
 | 2 | 逐條對照違規類別，查該類的正確寫法 | 下方〈五類約束〉表 |
-| 3 | 改碼；改不動而確有正當理由者加豁免標記 | 〈Common Violations and Fixes〉、〈Project Calibration〉的 `exempt_markers` |
+| 3 | 改碼；改不動而確有正當理由者加豁免標記 | 〈Common Violations and Fixes〉（改法在 `references/common-violations.md`）、〈Project Calibration〉的 `exempt_markers` |
 | 4 | 重掃確認歸零，並確認豁免計數與你標的數量相符 | 〈Detection Script Usage〉 |
 
 **步 3「正當理由」不是自行判斷即可成立**：豁免須滿足 `.claude/methodologies/component-library-bidirectional-constraint-methodology.md`〈豁免三條件〉（結構性無法收斂／記錄理由／列入工具白名單，AND 全滿足），且由 PM 於票驗收時核可；執行端不得自行認定滿足三條件就加標記。
@@ -44,7 +44,7 @@ uv run .claude/skills/dart-style-guardian/scripts/style_checker.py scan lib/
 
 | 約束類別 | 正文速查 | 完整規範 | 什麼時候要讀完整規範 |
 |---------|---------|---------|-------------------|
-| 顏色 | 〈Color System〉 | `references/color-system.md` | 要新增色階、或判不出某個顏色該歸 primary／positive／negative 哪一類 |
+| 顏色 | 〈Color System〉 | `references/color-system.md` | 要新增色階、判不出某個顏色該用哪個語意 token（例如錯誤還是警告），或要讓顏色跟著亮暗主題切換 |
 | 間距 | 〈Spacing System〉 | `references/spacing-system.md` | 需要的值不在〈Spacing Scale〉的八階上，要判斷是該取近似值還是該加一階 |
 | 字級 | 〈Typography System〉 | `references/typography-system.md` | 需要的值不在〈Type Scale〉離散階上，要判斷是該取近似值還是該加一階；或要加響應式字級、新字重，處理跨形態的字級縮放 |
 | 圓角 | 〈Border Radius System〉 | 無獨立 reference，正文即全部 | — |
@@ -63,15 +63,17 @@ uv run .claude/skills/dart-style-guardian/scripts/style_checker.py scan lib/
 
 ## Core Principles
 
-### Design Philosophy: Flat Design 2.0 + Monochrome System
+### Design Principles
 
-| Principle | Description | Source |
-|-----------|-------------|--------|
-| Minimalism | Clean, uncluttered layouts | Flat Design |
-| 2D Styling | Simple, flat shapes without 3D effects | Flat Design |
-| Subtle Shadows | Shadows hint at interactivity (Flat 2.0) | Material Design |
-| Monochrome | Primarily use different saturations of blue | Project Design Spec |
-| Three-Color System | Blue (primary) + Green (positive) + Orange (negative) | Project Design Spec |
+偵測與修正建議跨專案通用；每個專案的視覺方向（色票、形狀、深度表達）由該專案的設計文件決定，本 skill 不替專案選風格。專案專屬的色票與取用方式放在專案的落地層（`project-integration/`）。
+
+| Principle | Description |
+|-----------|-------------|
+| Single source of truth | 顏色、間距、字級、圓角只在 design system 定義一次，畫面引用 token |
+| Semantic over primitive | 畫面引用語意 token（surface、onSurface、error、warning…），不直接引用色階或色值 |
+| Theme-aware | 顏色從當前主題取（例如掛在 ThemeData 的 `ThemeExtension`，經 `context` 存取），亮暗主題才會一起切換；`static const` 的色值只當 primitive |
+| Error ≠ warning | 錯誤與警告用不同的 token，畫面分得出失敗與提醒 |
+| Contrast | 文字 4.5:1、非文字圖形 3:1（WCAG 2.1 AA），亮暗兩組都要達標 |
 
 ### Key Files
 
@@ -86,45 +88,29 @@ uv run .claude/skills/dart-style-guardian/scripts/style_checker.py scan lib/
 
 ---
 
-**下方〈Color System〉〈Spacing System〉〈Typography System〉〈Border Radius System〉〈Common Violations and Fixes〉〈Quick Reference Card〉出現的 `UIColors`／`UISpacing`／`UIFontSizes`／`UIBorderRadius` 一律是示意類別名，不是本專案的真實類別**——本 skill 為跨專案共用資產，正文用統一的示意名稱維持表格可讀，實際類別名以 `.claude/project-integration/dart-style-guardian.json`〈Project Calibration〉的 `tokens` 欄位為準：套用建議寫法時，把示意類別名換成該欄位對應的真實類別，階名（`primary`／`md`／`bodyMedium` 等）若校準檔沒有另外覆寫則沿用正文所列。
+**下方〈Color System〉〈Spacing System〉〈Typography System〉〈Border Radius System〉，以及 `references/common-violations.md`、`references/quick-reference-card.md` 出現的 `UIColors`／`UISpacing`／`UIFontSizes`／`UIBorderRadius` 一律是示意類別名，不是本專案的真實類別**——本 skill 為跨專案共用資產，正文用統一的示意名稱維持表格可讀，實際類別名以 `.claude/project-integration/dart-style-guardian.json`〈Project Calibration〉的 `tokens` 欄位為準：套用建議寫法時，把示意類別名換成該欄位對應的真實類別，階名（`primary`／`md`／`bodyMedium` 等）若校準檔沒有另外覆寫則沿用正文所列。
 
 ## Color System
 
-### Primary Color (Blue, 90% usage)
+寫死的顏色（`Colors.*`、`Color(0x…)`）一律換成語意 color token。依**用途**挑 token，不是依色相：
 
-| Hardcoded | UIColors | Purpose | Hex |
-|-----------|----------|---------|-----|
-| `Colors.blue` | `UIColors.primary` | Primary buttons | #2196F3 |
-| `Color(0xFF2196F3)` | `UIColors.primary` | Primary buttons | #2196F3 |
-| `Colors.blue[50]` | `UIColors.primaryLightest` | Background blocks | #E3F2FD |
-| `Colors.blue[100]` | `UIColors.primaryLight` | Secondary blocks | #BBDEFB |
-| `Colors.blue[300]` | `UIColors.primaryMedium` | Interactive elements | #64B5F6 |
-| `Colors.blue[700]` | `UIColors.primaryDark` | Selected states | #1976D2 |
-| `Colors.blue[900]` | `UIColors.primaryDarkest` | Emphasis text | #0D47A1 |
+| 用途 | 語意 token（示意名稱） |
+|------|----------------------|
+| 頁面底 / 面板 / 卡片 | `UIColors.background` / `UIColors.panel` / `UIColors.surface` |
+| 主要文字 / 次要文字 / 弱文字 | `UIColors.onBackground` / `UIColors.onSurface` / `UIColors.onSurfaceMuted` |
+| 焦點、連結、進度 | `UIColors.primary` |
+| 主動作的鍵面、選中反白 | `UIColors.primaryStrong` |
+| 失敗、錯誤、刪除 | `UIColors.error` / `UIColors.errorContainer` / `UIColors.onErrorContainer` |
+| 提醒、注意、權限未授予 | `UIColors.warning` / `UIColors.warningContainer` / `UIColors.onWarningContainer` |
+| 成功、完成 | `UIColors.success` / `UIColors.successContainer` / `UIColors.onSuccessContainer` |
+| 分隔線、框線 | `UIColors.border` / `UIColors.borderStrong` |
 
-### Positive Color (Green, 5% usage)
+- 錯誤與警告不共用顏色。
+- 資料分類（狀態、等級、類型）用專案定義的分類色，不借用錯誤或警告色。
+- 專案有亮暗兩個主題時，語意 token 要從當前主題取（`ThemeExtension`），不從 `static const` 取；`static const` 的寫法在暗色主題不會切換。
+- 跟主題無關的固定色（例如相機觀景窗的深色底）可以用 primitive，但要寫註解說明。
 
-| Hardcoded | UIColors | Purpose |
-|-----------|----------|---------|
-| `Colors.green` | `UIColors.positive` | Success, confirmation |
-| `Colors.green[100]` | `UIColors.positiveLight` | Success backgrounds |
-| `Colors.green[700]` | `UIColors.positiveDark` | Success emphasis |
-
-### Negative Color (Orange, 5% usage)
-
-| Hardcoded | UIColors | Purpose |
-|-----------|----------|---------|
-| `Colors.orange` | `UIColors.negative` | Warning, error |
-| `Colors.amber` | `UIColors.negative` | Warning, caution |
-| `Colors.red` | `UIColors.negative` | **Project does NOT use red** |
-
-### Background Colors
-
-| Hardcoded | UIColors | Purpose |
-|-----------|----------|---------|
-| `Colors.white` | `UIColors.surfaceLight` | Card backgrounds |
-| `Colors.grey[50]` | `UIColors.backgroundLight` | Page backgrounds |
-| `Colors.grey[600]` | `UIColors.onSurfaceMuted` | Muted text |
+判不出該用哪個 token、或要新增色階時，讀 `references/color-system.md`。
 
 ---
 
@@ -197,6 +183,8 @@ TextStyle(fontSize: 14.sp)   // 尾綴錯誤，非本專案的縮放機制
 | `BorderRadius.circular(20)` | `BorderRadius.circular(UIBorderRadius.xl)` |
 | `BorderRadius.circular(999)` | `BorderRadius.circular(UIBorderRadius.circular)` |
 
+專案的設計若是全部直角，直接寫 `BorderRadius.zero`，不必取 token。
+
 ---
 
 ## Internationalization (i18n)
@@ -211,78 +199,7 @@ TextStyle(fontSize: 14.sp)   // 尾綴錯誤，非本專案的縮放機制
 
 ## Common Violations and Fixes
 
-### Violation 1: Hardcoded Colors
-
-```dart
-// Violation
-Container(color: Colors.blue)
-Container(color: Color(0xFF2196F3))
-
-// Fix
-Container(color: UIColors.primary)
-```
-
-### Violation 2: Hardcoded Spacing
-
-```dart
-// Violation
-SizedBox(height: 16)
-Padding(padding: EdgeInsets.all(8))
-
-// Fix
-SizedBox(height: UISpacing.md)
-Padding(padding: EdgeInsets.all(UISpacing.xs))
-```
-
-### Violation 3: Hardcoded Font Size
-
-```dart
-// Violation
-TextStyle(fontSize: 14)
-
-// Fix
-TextStyle(fontSize: UIFontSizes.bodyMedium)
-```
-
-### Violation 4: Hardcoded Border Radius
-
-```dart
-// Violation
-BorderRadius.circular(8)
-
-// Fix
-BorderRadius.circular(UIBorderRadius.sm)
-```
-
-### Violation 5: Hardcoded Text
-
-使用者可見文字直接寫在 widget 內，未取自 ARB。`style_checker.py scan` 以 `[i18n]` 標記回報這類違規；修正方式是把字串移入 ARB 檔並改以 localization 類別存取（存取語法見上方 Internationalization 節）。
-
-### Violation 6: ViewModel Hardcoded User Messages
-
-**Scope**: `lib/presentation/**/viewmodel.dart`, `lib/presentation/**_viewmodel.dart`
-
-**Detection Pattern**: String literals assigned to error/message state properties
-
-ViewModel 不持有 `BuildContext`，不可呼叫 `context.l10n!`。錯誤狀態只存錯誤碼或例外物件，翻譯留給持有 context 的呈現層以 `ErrorHandler` 轉譯（分層規則呼應 `references/i18n-guidelines.md`〈Violation 2〉）。
-
-```dart
-// Violation - Hardcoded user messages in ViewModel
-state = state.copyWith(errorMessage: 'Invalid file format');
-state = state.copyWith(errorMessage: '網路連線失敗');
-_errorMessage = 'Something went wrong';
-
-// Fix - ViewModel 只存錯誤碼，不在此處翻譯
-state = state.copyWith(errorCode: AppErrorCode.invalidFileFormat);
-
-// Fix - 呈現層持有 context，在此處轉譯後才顯示
-Text(ErrorHandler.getUserMessage(context, state.errorCode))
-```
-
-**Allowed Exceptions**:
-- `e.toString()` for unknown system exceptions（僅供記錄，不對使用者顯示）
-
-**Related**（Flutter 專案適用）: ViewModel 層使用者訊息規範見專案根目錄 `FLUTTER.md`（僅 Flutter 專案存在；非 Flutter 專案略過 Violation 6）
+六類違規（硬編碼顏色、間距、字級、圓角、文字、ViewModel 使用者訊息）各自的違規與改法對照在 `references/common-violations.md`。掃描器回報違規、要查某一類的改法時讀它。
 
 ---
 
@@ -304,7 +221,7 @@ Text(ErrorHandler.getUserMessage(context, state.errorCode))
     "accessor": "AppLocalizations.of(context).keyName",
     "compliance_pattern": "AppLocalizations\\.of\\("
   },
-  "exempt_markers": ["magic-exempt", "i18n-exempt"]
+  "exempt_markers": ["presence-exempt", "i18n-exempt", "color-exempt", "magic-exempt", "style-exempt"]
 }
 ```
 
@@ -313,13 +230,17 @@ Text(ErrorHandler.getUserMessage(context, state.errorCode))
 | `tokens.*` | 修正建議指名的類別；同時作為「此行已合規」的判定依據 |
 | `i18n.accessor` | i18n 建議中顯示的存取語法 |
 | `i18n.compliance_pattern` | 判定該行已使用 localization 的正則 |
-| `exempt_markers` | 行內註解含此標記即豁免，並計入報告的 exempt 計數 |
+| `exempt_markers` | 同一行，或緊鄰上方的整行註解，含此標記即豁免，並計入報告的 exempt 計數。省略此欄時用上例的完整預設集合；空清單代表停用豁免；列出標記時整個取代預設集合，未列入的標記不生效 |
+
+欄位型別不符時用預設值，並在 stderr 指名該欄位。
+
+**標記集合與位置**：預設集合與 `presence-detection-hook` 建議的標記相同，任一標記都豁免該行的全部樣式與 i18n 類別，不分顏色或文字；PostEdit hook 的原生元件檢查不受標記影響。上方的整行註解須以 `//` 開頭，`/* */` 不算。標記寫在程式碼行尾時只豁免那一行，不及於下一行。後兩點比 `presence-detection-hook` 嚴格，後者對上一行不分形式一律放行；要豁免的每一行各自標記。
 
 **缺此檔時**：掃描器仍偵測硬編碼，但建議改為描述性敘述（「改用專案 design system 的 color token」），並在 stderr 提示。這是刻意的——指名某套命名等於斷言它是對的，而讀者照著不存在的類別動手會寫出編譯不過的程式碼。
 
 **豁免的可見性**：被標記豁免的行不列為違規，但計數會出現在報告（`Exempt (marked in source): N`）。靜默略過的行與掃描器看不見的行無法區分，讀者也就無從判斷標記是否真的生效。
 
-**兩種略過機制不是同一件事，不要混用**：`exempt_markers`（`magic-exempt`、`i18n-exempt`）與行內的 `// OK:`、`// ignore:` 都會讓那一行不被列為違規，但可見度不同——`exempt_markers` 命中會計入上面〈豁免的可見性〉的 exempt 計數，出現在報告裡；`// OK:`／`// ignore:` 屬於「視為該行已合規」的判斷（與校準檔 `tokens.*` 類別名同一機制），命中即整行跳過，**不計入任何計數**，報告上完全看不到痕跡。需要「這裡不是違規，但我要留下可稽核的紀錄」時用 `exempt_markers`；只是「這行本來就合規、掃描器判斷失準」時才用 `// OK:`／`// ignore:`。
+**兩種略過機制不是同一件事，不要混用**：`exempt_markers` 與行內的 `// OK:`、`// ignore:` 都會讓那一行不被列為違規，但可見度不同——`exempt_markers` 命中會計入上面〈豁免的可見性〉的 exempt 計數，出現在報告裡；`// OK:`／`// ignore:` 屬於「視為該行已合規」的判斷（與校準檔 `tokens.*` 類別名同一機制），命中即整行跳過，**不計入任何計數**，報告上完全看不到痕跡。需要「這裡不是違規，但我要留下可稽核的紀錄」時用 `exempt_markers`；只是「這行本來就合規、掃描器判斷失準」時才用 `// OK:`／`// ignore:`。
 
 **單一規則來源**：PostEdit hook（`.claude/hooks/dart-style-guardian-hook.py`）匯入 `style_checker` 的規則與校準，不另維護一份。兩套規則各自演化的結果是 hook 與 skill 給出互相矛盾的建議。
 
@@ -357,38 +278,19 @@ The style checker is integrated into PostEdit Hook:
 
 ### Reference Files (in this SKILL)
 
-四份，各自該在什麼時候讀見本檔上方〈五類約束與按需讀取〉表——此處只列存在，不重複判準：
-`references/color-system.md`、`references/spacing-system.md`、`references/typography-system.md`、`references/i18n-guidelines.md`。
+各自該在什麼時候讀：前四份見本檔上方〈五類約束與按需讀取〉表，後兩份見〈Common Violations and Fixes〉與〈Quick Reference Card〉——此處只列存在，不重複判準：
+`references/color-system.md`、`references/spacing-system.md`、`references/typography-system.md`、`references/i18n-guidelines.md`、`references/common-violations.md`、`references/quick-reference-card.md`。
 
 ### External Resources
-- [Flat Design Explained - MasterClass](https://www.masterclass.com/articles/flat-design-explained)
-- [Best Practices for Flat Design - Usersnap](https://usersnap.com/blog/flat-design/)
 - [Material Design 3 Color System](https://m3.material.io/styles/color/overview)
+- [WCAG 2.1 Contrast (Minimum)](https://www.w3.org/WAI/WCAG21/Understanding/contrast-minimum.html)
+- [Flutter ThemeExtension](https://api.flutter.dev/flutter/material/ThemeExtension-class.html)
 
 ---
 
 ## Quick Reference Card
 
-### Common Replacements
-
-| Type | Hardcoded | Configuration |
-|------|-----------|---------------|
-| **Color** | `Colors.blue` | `UIColors.primary` |
-| **Success** | `Colors.green` | `UIColors.positive` |
-| **Warning** | `Colors.orange` | `UIColors.negative` |
-| **Spacing** | `16` | `UISpacing.md` |
-| **Font** | `14` | `UIFontSizes.bodyMedium` |
-| **Radius** | `8` | `UIBorderRadius.sm` |
-| **Text** | `'My Library'` | `context.l10n!.libraryTitle` |
-
-### Responsive Suffixes
-
-| Suffix | Purpose | Example |
-|--------|---------|---------|
-| `.w` | Width scaling | `16.w` |
-| `.h` | Height scaling | `16.h` |
-| `.rsp` | Font scaling | `14.rsp` |
-| `.r` | Radius scaling | `8.r` |
+「寫死的值對應哪個 token」的八列對照表與 `.w`／`.h`／`.rsp`／`.r` 響應式尾綴表在 `references/quick-reference-card.md`。已知違規類別、只要查對應 token 或尾綴時讀它。
 
 ---
 

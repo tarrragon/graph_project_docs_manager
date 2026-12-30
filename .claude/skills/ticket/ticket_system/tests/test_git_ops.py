@@ -278,7 +278,7 @@ class TestCommitFilesIsolated:
         index_info_calls = [
             c for c in calls if c[:2] == ["git", "update-index"] and "--index-info" in c
         ]
-        assert index_info_calls == [["git", "update-index", "--index-info"]]
+        assert index_info_calls == [["git", "update-index", "-z", "--index-info"]]
         # 共用 index 同步呼叫不帶 GIT_INDEX_FILE（env=None，行程預設環境）
         assert all(env is None for env in envs.values())
 
@@ -792,6 +792,49 @@ class TestSharedIndexSyncAfterCommit:
         assert failed == []
         assert self._index_blob(repo) == self._head_blob(repo)
 
+    def test_sync_survives_crlf_translation_of_stdin(self, repo):
+        """Windows 的 text 模式把 stdin 的換行寫成 CRLF；同步後 entry 仍須等於 HEAD。"""
+        real = git_ops._run_with_graceful_timeout
+
+        def windows_text_mode(args, **kwargs):
+            if kwargs.get("input"):
+                kwargs["input"] = kwargs["input"].replace("\n", "\r\n")
+            return real(args, **kwargs)
+
+        (repo / self._REL).write_text("v2\n")
+        with patch.object(git_ops, "_run_with_graceful_timeout", side_effect=windows_text_mode):
+            result = git_ops.commit_files_isolated([str(repo / self._REL)], "m", cwd=str(repo))
+        assert result["status"] == "committed"
+        assert self._index_blob(repo) == self._head_blob(repo)
+        assert _run_git(repo, "status", "--porcelain").stdout == ""
+
+    @pytest.mark.parametrize("path, expect_ok", [("ok.md", True), (".git/x", False)])
+    def test_ignored_path_is_reported_as_failure(self, repo, path, expect_ok):
+        """git 略過路徑時 rc 仍為 0，只在 stderr 說明；合法路徑為對照。"""
+        ok, _, err = git_ops._run_git(
+            ["git", "update-index", "-z", "--index-info"], cwd=str(repo),
+            input_text=f"100644 {self._head_blob(repo)} 0\t{path}\0",
+        )
+        assert ok is expect_ok
+        assert err == ("" if expect_ok else "Ignoring path .git/x")
+
+    def test_ignored_path_on_sync_warns_with_remedy(self, repo, capsys):
+        """同步被 git 略過時走既有的失敗通道：結果列出路徑，stderr 有警告與補救指令。"""
+        real = git_ops._run_with_graceful_timeout
+
+        def ignoring(args, **kwargs):
+            if "--index-info" in args:
+                kwargs["input"] = kwargs["input"].replace(self._REL, ".git/x")
+            return real(args, **kwargs)
+
+        (repo / self._REL).write_text("v2\n")
+        with patch.object(git_ops, "_run_with_graceful_timeout", side_effect=ignoring):
+            result = git_ops.commit_files_isolated([str(repo / self._REL)], "m", cwd=str(repo))
+        assert result["status"] == "committed"
+        assert result["index_sync_failed"] == [self._REL]
+        err = capsys.readouterr().err
+        assert "Ignoring path" in err and f"git restore --staged -- {self._REL}" in err
+
     def test_exhausted_sync_reports_failed_paths_in_commit_result(self, repo, capsys):
         """預算耗盡：結果欄位 index_sync_failed 列出路徑，WARNING 附補救指令，entry 仍舊。"""
         (repo / self._REL).write_text("v2\n")
@@ -804,6 +847,31 @@ class TestSharedIndexSyncAfterCommit:
         assert result["index_sync_failed"] == [self._REL]
         assert f"git restore --staged -- {self._REL}" in capsys.readouterr().err
         assert self._index_blob(repo) != self._head_blob(repo)
+
+    def test_exhausted_sync_writes_log_with_path_and_remedy(self, repo, tmp_path_factory):
+        """重試用盡：日誌檔（雙通道之二）含路徑與還原命令。"""
+        log_root = tmp_path_factory.mktemp("synclog")
+        (repo / self._REL).write_text("v2\n")
+        fake = self._lock_update_index_n_times(10_000)
+        with patch.object(git_ops, "_run_git", side_effect=fake), patch.object(
+            git_ops, "hook_log_dir", side_effect=lambda name: str(log_root / name)
+        ), patch.object(git_ops.time, "sleep", return_value=None), patch(
+            "ticket_system.lib.git_utils._sleep", return_value=None
+        ):
+            git_ops.commit_files_isolated([str(repo / self._REL)], "m", cwd=str(repo))
+        text = "".join(
+            f.read_text(encoding="utf-8") for f in log_root.rglob("*.log") if "index-sync" in str(f)
+        )
+        assert self._REL in text
+        assert f"git restore --staged -- {self._REL}" in text
+
+    def test_no_lock_commit_writes_no_sync_failure_log(self, repo, tmp_path_factory):
+        """對照：無鎖時不寫同步失敗日誌。"""
+        log_root = tmp_path_factory.mktemp("synclog")
+        (repo / self._REL).write_text("v2\n")
+        with patch.object(git_ops, "hook_log_dir", side_effect=lambda name: str(log_root / name)):
+            git_ops.commit_files_isolated([str(repo / self._REL)], "m", cwd=str(repo))
+        assert not [f for f in log_root.rglob("*.log") if "index-sync" in str(f)]
 
     def test_no_lock_commit_result_has_empty_sync_failed(self, repo):
         """對照：無鎖時 entry == HEAD 且 index_sync_failed 為空。"""
@@ -1219,6 +1287,10 @@ class TestPrevalidateGuardEnv:
                 return state["git"].get("sym", (True, _BRANCH_REF + "\n", ""))
             if args[:2] == ["git", "rev-parse"] and "MERGE_HEAD" in args:
                 return state["git"].get("merge", (False, "", ""))
+            if args[:3] == ["git", "diff", "--raw"]:
+                return state["git"].get("diff", (False, "", ""))
+            if args[:3] == ["git", "log", "-1"]:
+                return state["git"].get("log", (True, "msg\n", ""))
             raise AssertionError(f"未預期的 git 呼叫 {args}")
 
         def fake_guard(repo_root, stdin_text):
@@ -1285,6 +1357,62 @@ class TestPrevalidateGuardEnv:
         assert "[WARNING]" in capsys.readouterr().err
         logs = list(Path(stub["root"], ".claude", "hook-logs", "git-ops-prevalidate").glob("*.log"))
         assert logs and logs[0].read_text(encoding="utf-8").strip()
+
+
+    _TICKET_DIFF = (
+        ":100644 100644 " + "1" * 40 + " " + "2" * 40 + " M\0"
+        "docs/work-logs/v0/tickets/票.md\0"
+    )
+
+    def _call_twice(self, stub):
+        self._call(stub)
+        self._call(stub)
+        return len(stub["guard_calls"])
+
+    def test_control_ticket_only_diff_reuses_clean_result(self, stub):
+        stub["git"]["diff"] = (True, self._TICKET_DIFF, "")
+        assert self._call_twice(stub) == 1
+
+    @pytest.mark.parametrize("diff", [
+        (True, "", ""),                     # 新舊 tree 相同
+        (True, "garbage\0", ""),            # 解析不出路徑
+        (False, "", "fatal: bad object"),   # 結束碼非 0
+    ])
+    def test_unusable_diff_produces_no_key(self, stub, diff):
+        stub["git"]["diff"] = diff
+        assert self._call_twice(stub) == 2
+
+    def test_unreadable_message_produces_no_key(self, stub):
+        stub["git"]["diff"] = (True, self._TICKET_DIFF, "")
+        stub["git"]["log"] = (False, "", "fatal")
+        assert self._call_twice(stub) == 2
+
+
+class TestPrevalidateReusePaths:
+    """沿用範圍須與合併閘門的放行路徑一致。"""
+
+    @pytest.mark.parametrize("path", [
+        "docs/work-logs/v3/v3.11/v3.11.0/tickets/a.md",
+        "docs/work-logs/tickets/a.md",
+        "docs/work-logs/v3/v3.11.0-main.md",
+        "docs/work-logs/v1-main.md",
+        "docs/work-logs/topic-assignments.txt",
+        "docs/work-logs/v3/tickets/sub/a.md",
+        "docs/work-logs/v3/tickets/a.txt",
+        "docs/work-logs/v3/notes.md",
+        "docs/work-logs/v3/topic-assignments.txt",
+        "docs/changelog.d/a.md",
+        "src/x.py",
+        "x/docs/work-logs/tickets/a.md",
+    ])
+    def test_matches_merge_gate_exempt_paths(self, path, monkeypatch):
+        scripts = _CLAUDE_DIR / "skills" / "worktree" / "scripts"
+        monkeypatch.syspath_prepend(str(scripts))
+        spec = importlib.util.spec_from_file_location("_merge_gate_w1007", scripts / "merge_gate.py")
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, spec.name, module)
+        spec.loader.exec_module(module)
+        assert bool(git_ops._PREVALIDATE_REUSE_RE.match(path)) == module.is_reuse_exempt(path)
 
 
 class TestPrevalidateEnvPropagation:
@@ -1392,6 +1520,26 @@ class TestPrevalidateEndToEnd:
         assert r["status"] == "committed", r
         assert guard_world.calls() == ["pv=1"]
 
+    def test_shim_hits_on_branch_plus_head_stdin_regardless_of_git_version(self, guard_world):
+        """直接餵兩行 stdin（分支 + HEAD，git 2.39 形態）：命中不啟動 python；
+        多一個非 HEAD ref 則不命中（對照）。"""
+        repo = guard_world.make_repo(guard_world.tmp / "r0")
+        guard_world.install(repo)
+        shim = repo / ".git" / "hooks" / "reference-transaction"
+        old = _run_git(repo, "rev-parse", "HEAD").stdout.strip()
+        new = "b" * 40
+        env = dict(os.environ, GUARD_PREVALIDATED=f"{new}:{old}:refs/heads/main")
+        guard_world.log.write_text("", encoding="utf-8")
+        two = f"{old} {new} refs/heads/main\n{old} {new} HEAD\n"
+        r = subprocess.run([str(shim), "prepared"], cwd=str(repo), env=env,
+                           input=two, capture_output=True, text=True)
+        assert r.returncode == 0
+        assert guard_world.calls() == []
+        extra = two + f"{old} {new} refs/heads/other\n"
+        subprocess.run([str(shim), "prepared"], cwd=str(repo), env=env,
+                       input=extra, capture_output=True, text=True)
+        assert guard_world.calls() == ["pv=0"]
+
     def test_violation_on_protected_branch_not_prevalidated_and_blocked_by_hook(self, guard_world):
         repo = guard_world.make_repo(guard_world.tmp / "r2")
         guard_world.install(repo)
@@ -1401,6 +1549,8 @@ class TestPrevalidateEndToEnd:
         r = git_ops.commit_files_isolated(["src/v.txt"], "v", cwd=str(repo))
         assert r["status"] == "failed", r
         assert "branch-verify" in r["error"]
+        assert r["failure_kind"] == git_ops.FAILURE_HOOK_REJECTED
+        assert "手動完成 CAS" not in r["error"]
         assert guard_world.calls() == ["pv=1", "pv=0"]
         assert _run_git(repo, "rev-parse", "HEAD").stdout == head
 
@@ -1420,6 +1570,8 @@ class TestPrevalidateEndToEnd:
         r = git_ops.commit_files_isolated(["src/v.txt"], "v", cwd=str(wt))
         assert r["status"] == "failed", r
         assert "branch-verify" in r["error"]
+        assert r["failure_kind"] == git_ops.FAILURE_HOOK_REJECTED
+        assert "手動完成 CAS" not in r["error"]
         assert guard_world.calls() == ["pv=1", "pv=0"]
         assert _run_git(wt, "rev-parse", "HEAD").stdout == head
 

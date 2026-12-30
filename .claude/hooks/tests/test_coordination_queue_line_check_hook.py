@@ -330,3 +330,41 @@ def test_has_coordination_flag_parsing():
     assert not hook.has_coordination_flag("---\ncoordination: false\n---\n")
     assert not hook.has_coordination_flag("---\nstatus: x\n---\ncoordination: true\n")
     assert not hook.has_coordination_flag("no frontmatter")
+
+
+# ---------------------------------------------------------------- 6 新票號格式
+NEW_TAG_PREFIX = "K7M-"
+NEW_COORD = NEW_TAG_PREFIX + "0050"
+
+
+def test_queue_check_ids_four_digits_and_tag():
+    assert hook.queue_check_ids("1043 → 1044.2～.3", PREFIX) == [
+        PREFIX + "1043", PREFIX + "1044.2", PREFIX + "1044.3"
+    ]
+    assert hook.queue_check_ids("0051 → %s0052" % NEW_TAG_PREFIX, NEW_TAG_PREFIX) == [
+        NEW_TAG_PREFIX + "0051", NEW_TAG_PREFIX + "0052"
+    ]
+    assert hook.queue_check_ids("100", NEW_TAG_PREFIX) is None
+    assert hook.queue_check_ids("2026-12-29", NEW_TAG_PREFIX) is None
+
+
+@pytest.mark.parametrize("tool", ["Bash", "Edit"])
+def test_main_new_format_coordination_ticket(tmp_path, monkeypatch, capsys, tool):
+    root = _setup_project(tmp_path, monkeypatch, "（無）\n")
+    tdir = root / "docs/work-logs/v0/v0.5/v0.5.0/tickets"
+    (tdir / (NEW_COORD + ".md")).write_text(
+        "---\nstatus: in_progress\ncoordination: true\n---\n## Solution\n"
+        "**L5 現行佇列**：0051 → %s0052\n" % NEW_TAG_PREFIX,
+        encoding="utf-8",
+    )
+    steps = [tdir / (NEW_TAG_PREFIX + n + ".md") for n in ("0051", "0052")]
+    for step in steps:
+        step.write_text("---\nstatus: completed\n---\n", encoding="utf-8")
+    payload = (
+        _bash("ticket track append-log %s --section Solution x" % NEW_COORD)
+        if tool == "Bash"
+        else {"tool_name": "Edit", "tool_input": {"file_path": "/x/docs/%s.md" % NEW_COORD}}
+    )
+    assert "L5 佇列票皆已終態" in _run(monkeypatch, payload, capsys)
+    steps[1].write_text("---\nstatus: pending\n---\n", encoding="utf-8")
+    assert _run(monkeypatch, payload, capsys) == ""

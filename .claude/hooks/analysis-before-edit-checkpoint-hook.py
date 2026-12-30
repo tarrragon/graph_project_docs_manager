@@ -10,7 +10,8 @@ Analysis-Before-Edit Checkpoint Hook - PreToolUse (Edit|Write)
 功能:
   「先分析、後修改」原本只寫在派發 prompt，沒有可觀測的檢查點。本 hook 在執行者
   寫產品檔前讀票面，對應章節仍為 placeholder 時介入（僅 IMP 票；DOC／ANA 放行並記 info）：
-    - 形態 T（IMP 且 requires_red_run 為真）：讀 Test Results，要求先貼紅燈輸出
+    - 形態 T（IMP 且 requires_red_run 為真）：讀 Test Results，要求先有紅燈輸出。代理人跑出
+      失敗的測試時由 post-test-hook 寫入（lib/red_run_recorder.py），不必自己貼
     - 形態 P（其餘 IMP）：讀 Problem Analysis，要求先寫問題根因與修改點
   判定前先移除 CLI 自動寫入的子節（查重紀錄、派發日誌、Commit 規範），
   子節清單沿用 track_acceptance 的既有定義。
@@ -57,22 +58,12 @@ from lib.hook_ticket import (  # noqa: E402
 _TICKET_SKILL_DIR = Path(__file__).resolve().parent.parent / "skills" / "ticket"
 if str(_TICKET_SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(_TICKET_SKILL_DIR))
-from ticket_system.lib.dispatch_skeleton import RED_RUN_LINE, requires_red_run  # noqa: E402
-from ticket_system.lib.section_locator import find_section  # noqa: E402
-from ticket_system.lib.ticket_validator import _is_placeholder  # noqa: E402
-from ticket_system.lib.managed_subsections import (  # noqa: E402
-    CLI_MANAGED_H3_HEADINGS,
-    CREATE_GENERATED_H3_HEADINGS,
-    find_h3_subsection,
-)
+from ticket_system.lib.analysis_section import pending_section  # noqa: E402
 
 HOOK_NAME = "analysis-before-edit-checkpoint-hook"
 EXIT_SUCCESS = 0
-TICKET_TYPE_IMP = "IMP"
 
 FILE_TOOLS = ("Edit", "Write")
-SECTION_TEST_RESULTS = "Test Results"
-SECTION_PROBLEM_ANALYSIS = "Problem Analysis"
 WORKTREES_SEGMENT = os.sep + ".claude" + os.sep + "worktrees"
 
 _TEMP_PREFIXES = ("/tmp/", "/private/tmp/")
@@ -80,14 +71,12 @@ _TEST_DIR_NAMES = {"test", "tests", "__tests__", "spec"}
 _TEST_FILE_PATTERNS = (
     re.compile(r"^test_.*\.py$"),
     re.compile(r"^conftest\.py$"),
+    re.compile(r"^tests\.rs$"),
     re.compile(r"_test\.[A-Za-z0-9]+$"),
     re.compile(r"\.(test|spec)\.[A-Za-z0-9]+$"),
 )
 _IN_PROGRESS_LINE = re.compile(r"^status:\s*['\"]?in_progress['\"]?\s*$", re.MULTILINE)
 _FRONTMATTER_HEAD_BYTES = 4096
-
-GUIDANCE_T = "先實跑新增測試，把紅燈輸出寫入 Test Results。" + RED_RUN_LINE
-GUIDANCE_P = "先讀票面與相關程式碼，把問題根因與預計修改點寫入 Problem Analysis。"
 
 DENY_TEMPLATE = (
     "[分析先行檢查點] 票 {ticket_id} 的 {section} 仍是 placeholder，這次寫入的產品檔（{target}）已擋下。"
@@ -123,18 +112,14 @@ def is_excluded_path(target: str) -> bool:
 
 def mapped_ticket_id(agent_id: str, root: Path, logger) -> Optional[str]:
     """依 agent_id 經 dispatch-active.json 映射取得 ticket_id；無映射回傳 None。"""
-    for d in dispatch_tracker.get_active_dispatches(root):
-        hit = d.get("agent_id") == agent_id
-        handle = d.get("agent_handle") or ""
-        if not hit and handle:
-            hit = re.match("^a" + re.escape(handle) + "-[0-9a-f]+$", agent_id) is not None
-        if hit:
-            ticket_id = d.get("ticket_id") or None
-            if ticket_id is None:
-                logger.info("映射命中但無 ticket_id，放行: %s", agent_id)
-            return ticket_id
-    logger.info("agent_id 無映射，放行: %s", agent_id)
-    return None
+    entry = dispatch_tracker.find_dispatch_by_agent_id(root, agent_id)
+    if entry is None:
+        logger.info("agent_id 無映射，放行: %s", agent_id)
+        return None
+    ticket_id = entry.get("ticket_id") or None
+    if ticket_id is None:
+        logger.info("映射命中但無 ticket_id，放行: %s", agent_id)
+    return ticket_id
 
 
 def _in_progress_ticket_paths(root: Path) -> List[Path]:
@@ -142,7 +127,9 @@ def _in_progress_ticket_paths(root: Path) -> List[Path]:
     if not work_logs.is_dir():
         return []
     result = []
-    for path in work_logs.glob("v*/**/tickets/*.md"):
+    # 目錄規則（flat、三層、backlog）同 ticket skill 的 iter_ticket_dirs；hook 不能 import
+    # ticket skill，故複製規則，兩處待統一為單一實作（另案追蹤）。
+    for path in (*work_logs.glob("v*/**/tickets/*.md"), *work_logs.glob("backlog/tickets/*.md")):
         lowered = {p.lower() for p in path.parts}
         if "archive" in lowered or "backup" in lowered:
             continue
@@ -173,39 +160,6 @@ def matching_tickets(target: str, root: Path, logger) -> List[Tuple[Path, Dict]]
         if any(_target_matches(target, f) for f in files):
             hits.append((path, fm))
     return hits
-
-
-def _strip_cli_generated(content: str) -> str:
-    """移除 CLI 自動寫入的子節（查重紀錄、派發日誌、Commit 規範）。
-
-    這些子節由 ticket create／dispatch 寫入，不代表執行者已做分析；不先移除，
-    分析未填的票會被判成已填而放行。子節清單取自 ticket_system 的單一定義。
-    """
-    for heading in (*CLI_MANAGED_H3_HEADINGS, *CREATE_GENERATED_H3_HEADINGS):
-        sub = find_h3_subsection(content, heading)
-        if sub:
-            content = content[: sub[0]] + content[sub[2]:]
-    return content
-
-
-def pending_section(path: Path, fm: Dict, logger) -> Optional[Tuple[str, str]]:
-    """回傳 (章節名, 補寫指引)；章節已填、不存在或非 IMP 時回傳 None。"""
-    ticket_type = fm.get("type")
-    if ticket_type != TICKET_TYPE_IMP:
-        # 證據只來自實作票；DOC／ANA 的分析章節為選填，且 .claude/**/*.md 皆屬產品檔
-        logger.info("非 IMP 票（%s），放行: %s", ticket_type, path.name)
-        return None
-    form_t = requires_red_run(ticket_type, fm.get("acceptance"))
-    section, guidance = (
-        (SECTION_TEST_RESULTS, GUIDANCE_T) if form_t else (SECTION_PROBLEM_ANALYSIS, GUIDANCE_P)
-    )
-    match = find_section(path.read_text(encoding="utf-8"), section)
-    if not match.found:
-        logger.info("票面無 %s 章節，放行: %s", section, path.name)
-        return None
-    if not _is_placeholder(_strip_cli_generated(match.content)):
-        return None
-    return section, guidance
 
 
 def evaluate(input_data: dict, root: Path, logger) -> Tuple[Optional[str], Optional[str]]:

@@ -59,6 +59,11 @@ from ticket_system.commands import bulk_create as bulk_cmd
 # ---------------------------------------------------------------------------
 
 
+def _tid(seq: int) -> str:
+    """固定標籤 T9T 的根票號；由片段組裝，避免原始碼出現完整的新格式票號。"""
+    return "-".join(["T9T", f"{seq:04d}"])
+
+
 def _tickets_dir(root: Path, version: str = "1.0.0") -> Path:
     """回傳三層階層 tickets 目錄路徑（對齊 get_tickets_dir 規則）。"""
     parts = version.split(".")
@@ -92,6 +97,8 @@ def _patch_project_root(monkeypatch, root: Path) -> None:
     monkeypatch.setattr(
         paths_mod, "get_project_root", lambda: root, raising=False
     )
+    # 新格式取號與存在性檢查走全域掃描，根目錄取自 state root
+    monkeypatch.setattr(ticket_builder, "get_ticket_state_root", lambda: root)
 
 
 def _make_args(seq=None, wave=1, version="1.0.0", parent=None) -> argparse.Namespace:
@@ -147,74 +154,58 @@ class TestResolveAvailableSeq:
 
 
 # ---------------------------------------------------------------------------
-# AC2：create auto-seq 路徑信任 get_next_seq 內聚保證（caller while-loop 已移除）
+# AC2：create auto-seq 路徑直接使用取號結果（caller while-loop 已移除）
 # ---------------------------------------------------------------------------
 
 
 class TestAutoSeqCallerTrustsGuard:
-    """create caller 層不再兜底——get_next_seq 回傳值即視為可用。"""
+    """create caller 層不再兜底——取號結果直接使用，覆寫防護在落盤端。"""
 
-    def test_auto_seq_uses_get_next_seq_value(self, tmp_path, monkeypatch):
+    def test_auto_seq_uses_next_tagged_seq_value(self, tmp_path, monkeypatch):
         """
-        Given: 真實掃描——W1-001/002 存在，get_next_seq 走純掃描回 3
+        Given: 真實掃描——流水號 1、2 存在
         When: resolve_ticket_id_and_wave(args(seq=None), "1.0.0")
-        Then: 回傳 1.0.0-W1-003（不再有 caller while-loop，直接信任掃描結果）
+        Then: 回傳流水號 3
         """
         root = tmp_path / "repo"
         td = _tickets_dir(root)
-        _write_ticket(td, "1.0.0-W1-001")
-        _write_ticket(td, "1.0.0-W1-002")
+        _write_ticket(td, _tid(1))
+        _write_ticket(td, _tid(2))
         _patch_project_root(monkeypatch, root)
 
-        # main ref 降級回 None，使 get_next_seq 走「本地有效（local_stems 非空）」
-        # 正常路徑——max+1=3，且不觸發降級 guard（local_stems 非空）。
-        with patch.object(
-            ticket_builder, "list_ticket_files_from_main", return_value=None
-        ):
-            result = resolve_ticket_id_and_wave(
-                _make_args(seq=None, wave=1), "1.0.0"
-            )
+        result = resolve_ticket_id_and_wave(_make_args(seq=None, wave=1), "1.0.0")
 
         assert result is not None
         _version, ticket_id, _wave = result
-        assert ticket_id == "1.0.0-W1-003"
+        assert ticket_id == _tid(3)
 
     def test_auto_seq_downgrade_guard_skips_existing(self, tmp_path, monkeypatch):
         """
-        Given: W1-001/002/003 存在，但兩來源同時掃空且 main 降級（誤回 candidate=1）
-               重現方式：mock glob 結果為空 + main ref 回 None
-        When: resolve_ticket_id_and_wave(args(seq=None), "1.0.0")
-        Then: get_next_seq 降級分支內 resolve_available_seq 推進至 1.0.0-W1-004
+        Given: 流水號 1、2、3 存在，但全域掃描掃不到既有票
+        When: 以取得的票號建票
+        Then: 落盤前存在性檢查拒絕，既有票檔內容不變
         """
         root = tmp_path / "repo"
         td = _tickets_dir(root)
-        for sid in ("1.0.0-W1-001", "1.0.0-W1-002", "1.0.0-W1-003"):
-            _write_ticket(td, sid)
+        existing = [_write_ticket(td, _tid(n)) for n in (1, 2, 3)]
+        before = [path.read_text(encoding="utf-8") for path in existing]
         _patch_project_root(monkeypatch, root)
+        monkeypatch.setattr(
+            ticket_builder, "collect_global_ticket_ids", lambda: (set(), set())
+        )
 
-        # 重現「兩來源同時掃空」：本地 glob 回空（即使檔案存在）+ main ref 降級。
-        # 這是 W1-039 撞號的真實環境態（stale base worktree / glob 偏差）。
-        import ticket_system.lib.paths as paths_mod
-
-        original_glob = Path.glob
-
-        def empty_glob(self, pattern):
-            if "-W1-" in pattern:
-                return iter([])
-            return original_glob(self, pattern)
-
-        with patch.object(
-            ticket_builder, "list_ticket_files_from_main", return_value=None
-        ), patch.object(Path, "glob", empty_glob):
-            result = resolve_ticket_id_and_wave(
-                _make_args(seq=None, wave=1), "1.0.0"
-            )
+        result = resolve_ticket_id_and_wave(_make_args(seq=None, wave=1), "1.0.0")
 
         assert result is not None
         _version, ticket_id, _wave = result
-        assert ticket_id == "1.0.0-W1-004", (
-            f"降級分支 guard 應推進至可用 seq，實際 {ticket_id}"
-        )
+        assert ticket_id == _tid(1)
+        frontmatter = {"what": "w", "who": {"current": "x"}, "type": "IMP"}
+        with patch.object(
+            create_cmd, "create_ticket_frontmatter", return_value=frontmatter
+        ), patch.object(create_cmd, "create_ticket_body", return_value="b"):
+            with pytest.raises(FileExistsError):
+                create_cmd._build_and_save_ticket("1.0.0", ticket_id, {})
+        assert [path.read_text(encoding="utf-8") for path in existing] == before
 
 
 # ---------------------------------------------------------------------------
@@ -227,12 +218,12 @@ class TestExplicitSeqCollisionErrors:
 
     def test_explicit_seq_collision_returns_none(self, tmp_path, monkeypatch, capsys):
         """
-        Given: 1.0.0-W1-001.md 已存在，用戶顯式 --seq 1
+        Given: 流水號 1 的票已存在，用戶顯式 --seq 1
         When: resolve_ticket_id_and_wave(args(seq=1), "1.0.0")
         Then: 回傳 None（報錯退出），stdout 含 ErrorEnvelope 撞號訊息
         """
         root = tmp_path / "repo"
-        existing = _write_ticket(_tickets_dir(root), "1.0.0-W1-001")
+        existing = _write_ticket(_tickets_dir(root), _tid(1))
         assert existing.exists()
         _patch_project_root(monkeypatch, root)
 
@@ -242,7 +233,7 @@ class TestExplicitSeqCollisionErrors:
 
         assert result is None, "顯式 --seq 撞號應報錯退出（回 None）"
         captured = capsys.readouterr()
-        assert "1.0.0-W1-001" in captured.out
+        assert _tid(1) in captured.out
         assert (
             "存在" in captured.out
             or "EXISTS" in captured.out
@@ -251,9 +242,9 @@ class TestExplicitSeqCollisionErrors:
 
     def test_explicit_seq_no_collision_passes(self, tmp_path, monkeypatch):
         """
-        Given: tickets 目錄無 W1-042，用戶顯式 --seq 42
+        Given: tickets 目錄無流水號 42，用戶顯式 --seq 42
         When: resolve_ticket_id_and_wave(args(seq=42), "1.0.0")
-        Then: 回傳 1.0.0-W1-042（無碰撞時尊重顯式 seq）
+        Then: 回傳流水號 42（無碰撞時尊重顯式 seq）
         """
         root = tmp_path / "repo"
         _tickets_dir(root).mkdir(parents=True, exist_ok=True)
@@ -265,7 +256,7 @@ class TestExplicitSeqCollisionErrors:
 
         assert result is not None
         _version, ticket_id, _wave = result
-        assert ticket_id == "1.0.0-W1-042"
+        assert ticket_id == _tid(42)
 
 
 # ---------------------------------------------------------------------------
@@ -349,7 +340,7 @@ class TestGetNextSeqDowngradeWarning:
 
 
 class TestBulkCreateSparseOccupancy:
-    """bulk 每個配號經 resolve_available_seq，稀疏佔用下不撞號覆寫。"""
+    """bulk 自最大流水號加 1 起逐一遞增，稀疏佔用下不撞號覆寫。"""
 
     def _make_bulk_args(self, targets, wave=1, version="1.0.0", dry_run=False):
         return argparse.Namespace(
@@ -363,60 +354,49 @@ class TestBulkCreateSparseOccupancy:
 
     def test_bulk_skips_sparse_existing_seq(self, tmp_path, monkeypatch):
         """
-        Given: 起始可用 seq=1，但 W1-002 已被既有票佔用（稀疏佔用）
+        Given: 只有流水號 2 被既有票佔用（稀疏佔用）
         When: batch-create 三個 targets
-        Then: 配得 001 / 003 / 004（跳過已佔用的 002，不覆寫）
+        Then: 配得 3 / 4 / 5（接在最大號之後，不覆寫）
         """
         root = tmp_path / "repo"
-        _write_ticket(_tickets_dir(root), "1.0.0-W1-002")  # 稀疏佔用點
+        _write_ticket(_tickets_dir(root), _tid(2))  # 稀疏佔用點
         _patch_project_root(monkeypatch, root)
 
-        # main ref 降級回 None，使 get_next_seq 走本地掃描（W1-002 → max+1=3?）
-        # 但 W1-002 是唯一檔，max=2 → candidate=3，且 local_stems 非空不觸發降級。
-        # 為測「起始 1 但 002 佔用」的稀疏情境，mock get_next_seq 回 1。
-        with patch.object(
-            bulk_cmd, "get_next_seq", return_value=1
-        ):
-            result = bulk_cmd._create_batch_tickets(
-                {"type": "IMP", "priority": "P2"},
-                ["target-a", "target-b", "target-c"],
-                "1.0.0",
-                1,
-                dry_run=False,
-            )
+        result = bulk_cmd._create_batch_tickets(
+            {"type": "IMP", "priority": "P2"},
+            ["target-a", "target-b", "target-c"],
+            "1.0.0",
+            1,
+            dry_run=False,
+        )
 
         assert result.failed == [], f"不應有失敗：{result.failed}"
         assert result.created == [
-            "1.0.0-W1-001",
-            "1.0.0-W1-003",
-            "1.0.0-W1-004",
-        ], f"應跳過稀疏佔用的 002，實際 {result.created}"
+            _tid(3),
+            _tid(4),
+            _tid(5),
+        ], f"應接在既有最大號之後，實際 {result.created}"
 
-        # 既有 W1-002 未被覆寫（title 仍為 Existing）
-        existing = _tickets_dir(root) / "1.0.0-W1-002.md"
-        assert "Existing 1.0.0-W1-002" in existing.read_text(encoding="utf-8")
+        # 既有票未被覆寫（title 仍為 Existing）
+        existing = _tickets_dir(root) / f"{_tid(2)}.md"
+        assert f"Existing {_tid(2)}" in existing.read_text(encoding="utf-8")
 
     def test_bulk_no_collision_sequential(self, tmp_path, monkeypatch):
         """
         Given: 空目錄，無稀疏佔用
         When: batch-create 三個 targets
-        Then: 配得連續 001 / 002 / 003（無碰撞時行為不變）
+        Then: 配得連續 1 / 2 / 3
         """
         root = tmp_path / "repo"
         _tickets_dir(root).mkdir(parents=True, exist_ok=True)
         _patch_project_root(monkeypatch, root)
 
-        with patch.object(bulk_cmd, "get_next_seq", return_value=1):
-            result = bulk_cmd._create_batch_tickets(
-                {"type": "IMP", "priority": "P2"},
-                ["t1", "t2", "t3"],
-                "1.0.0",
-                1,
-                dry_run=False,
-            )
+        result = bulk_cmd._create_batch_tickets(
+            {"type": "IMP", "priority": "P2"},
+            ["t1", "t2", "t3"],
+            "1.0.0",
+            1,
+            dry_run=False,
+        )
 
-        assert result.created == [
-            "1.0.0-W1-001",
-            "1.0.0-W1-002",
-            "1.0.0-W1-003",
-        ]
+        assert result.created == [_tid(1), _tid(2), _tid(3)]

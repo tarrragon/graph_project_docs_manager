@@ -98,6 +98,7 @@ from lib.skill_version_diff import (  # noqa: E402
 from lib.skill_case_guard import check_git_tree_skill_md_case  # noqa: E402
 from lib.sync_cli_io import print_color, run_git  # noqa: E402
 from lib.sync_base_store import (  # noqa: E402
+    BASE_ACQUIRED_HEAD_FIELD,
     BASE_SHA_FIELD,
     read_sync_base_field,
     write_sync_base_field,
@@ -125,6 +126,12 @@ from lib.sync_commit_summary import (  # noqa: E402
     categorize_commits,
     suggest_version_bump,
     generate_commit_summary,
+)
+from lib.framework_role import (  # noqa: E402
+    MASTER_ROLE_MARKER,
+    MISSING_MARKER_HINT,
+    detect_pusher_role,
+    format_role,
 )
 from lib.framework_smoke_test import (  # noqa: E402
     FRAMEWORK_CORE_PACKAGE_DIR,
@@ -275,6 +282,39 @@ def find_project_root() -> Path:
         current = current.parent
     print_color("找不到 .claude 目錄，請在專案根目錄執行此腳本", "red")
     sys.exit(1)
+
+
+def _role_guidance(role: str, reason: str) -> str:
+    """非主控方的處置指引：判讀不了、疑似漏加標記、一般 consumer 各自不同。"""
+    if role == "unknown":
+        return (
+            "處置：確認專案根的 CLAUDE.md 存在且為 UTF-8，修正後重跑；"
+            "這不代表本專案是 consumer。"
+        )
+    if MISSING_MARKER_HINT in reason:
+        return (
+            f"處置：確為框架主控方時，在 CLAUDE.md 第一行加上 {MASTER_ROLE_MARKER} 後重跑；"
+            "不是主控方則不要加，回報框架問題走 framework-issue。"
+        )
+    return (
+        "處置：consumer 回報框架問題請走 framework-issue（建 issue 或 observe 附加既有 issue）；"
+        "skill 開發上游的例外只走 skill-sync push"
+        "（見 escalation-flow.md〈角色：主控方與 consumer〉）。"
+    )
+
+
+def require_master_role(project_root: Path) -> bool:
+    """印出角色判定；非主控方（含 unknown，fail-closed）在 stderr 印拒絕說明並傳回 False。"""
+    role, reason = detect_pusher_role(project_root)
+    print_color(format_role(role, reason), "green" if role == "master" else "red")
+    if role == "master":
+        return True
+    print(
+        "sync-push 只由框架主控方在發版時執行；本次拒絕推送，未建立 commit 與 tag。",
+        file=sys.stderr,
+    )
+    print(_role_guidance(role, reason), file=sys.stderr)
+    return False
 
 
 def read_base_sha(claude_dir: Path) -> str | None:
@@ -1107,7 +1147,26 @@ _ORPHAN_OTHER_CONTRIBUTION = "other_contribution"
 _ORPHAN_UNTRACKED_LOCAL = "untracked_local"
 
 
-def _has_local_deletion_history(project_root: Path, repo_rel_posix: str) -> bool:
+def _is_ancestor_of(project_root: Path, commit: str, descendant: str) -> bool | None:
+    """commit 是否為 descendant 的祖先；descendant 不可解析時回 None（無法判定）。"""
+    result = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", commit, descendant],
+        cwd=str(project_root),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    return None
+
+
+def _has_local_deletion_history(
+    project_root: Path,
+    repo_rel_posix: str,
+    acquired_head: str | None = None,
+) -> bool:
     """查詢 project_root 的 git 歷史是否曾追蹤並刪除過 repo_rel_posix 路徑。
 
     Why：孤兒偵測比對「canonical 樹 vs 推送方 tracked 樹」，兩者不同不足以判定
@@ -1132,13 +1191,16 @@ def _has_local_deletion_history(project_root: Path, repo_rel_posix: str) -> bool
     參數:
         project_root: 專案根目錄（含 .git/）
         repo_rel_posix: 相對 project_root 的路徑（含 .claude/ 前綴）
+        acquired_head: pull 取得 base 當下的本地 HEAD SHA。刪除 commit 是它的祖先
+            （取得 base 之前，pull 後未 commit 時仍是 HEAD 最近一次）不算刪過。
+            None 或不可解析時維持只看最近一次 A／D 的行為。
 
     傳回:
         bool: True 表示 HEAD 歷史上該路徑最近一次的變動是刪除
     """
     result = subprocess.run(
         [
-            "git", "log", "-1", "--format=", "--name-status",
+            "git", "log", "-1", "--format=%H", "--name-status",
             "--diff-filter=AD", "HEAD", "--", repo_rel_posix,
         ],
         cwd=str(project_root),
@@ -1148,7 +1210,18 @@ def _has_local_deletion_history(project_root: Path, repo_rel_posix: str) -> bool
     if result.returncode != 0:
         # HEAD 不存在（空 repo）等情況：查不到即視為未刪過，偏向保留
         return False
-    return result.stdout.strip().startswith("D")
+    lines = [ln for ln in result.stdout.splitlines() if ln.strip()]
+    if len(lines) < 2 or not lines[1].startswith("D"):
+        return False
+    # 取得 base 之前的 D 只在「pull 把檔帶回工作樹」時才是被 pull 蓋過的舊紀錄
+    # （canonical #63）；檔仍不在工作樹，代表這次刪除仍然有效（本地先刪、之後才 pull）。
+    if (
+        acquired_head
+        and (project_root / repo_rel_posix).exists()
+        and _is_ancestor_of(project_root, lines[0], acquired_head)
+    ):
+        return False
+    return True
 
 
 def classify_orphan_candidate(
@@ -1191,7 +1264,12 @@ def classify_orphan_candidate(
     if project_root is None:
         return _ORPHAN_TRUE
     repo_rel_posix = (Path(".claude") / rel).as_posix()
-    if _has_local_deletion_history(project_root, repo_rel_posix):
+    acquired_head = (
+        read_sync_base_field(claude_dir, BASE_ACQUIRED_HEAD_FIELD)
+        if claude_dir is not None
+        else None
+    )
+    if _has_local_deletion_history(project_root, repo_rel_posix, acquired_head):
         return _ORPHAN_TRUE
     return _ORPHAN_OTHER_CONTRIBUTION
 
@@ -1763,6 +1841,9 @@ def run_dry_run(ref: str = "HEAD") -> None:
         "yellow",
     )
     project_root = find_project_root()
+    if not require_master_role(project_root):
+        print("[DRY-RUN] 正式推送會被擋（非主控方）", file=sys.stderr)
+        sys.exit(1)
     claude_dir = project_root / ".claude"
     last_sync: str | None = None
     temp_dir = Path(tempfile.mkdtemp())
@@ -2490,6 +2571,10 @@ def main() -> None:
     # 1. Find project root
     project_root = find_project_root()
     claude_dir = project_root / ".claude"
+
+    # 1.1 推送者角色檢查（fail-closed）：早於 commit-first、clone、commit、tag
+    if not require_master_role(project_root):
+        sys.exit(1)
 
     # 2. commit-first 檢查（M1 根因解）：push 取 git tracked 樹（HEAD），
     # tracked 檔案未 commit 的變更不會進入推送內容。clean-check 改用 git status

@@ -1,6 +1,61 @@
 # multi-session-orchestration 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.34.1（2026-12-30）— 本版變更：
+
+- **交接段落認得新格式票號**：`ticket handoff --from-worklog` 與回應結束時的交接檢查接受 `<標籤>-<流水號>`，要寫完整票號，四碼短號不認。交接檢查改以票號找票檔，搬過版本的票也讀得到狀態，已結案的不再列為缺漏或孤立。
+- **協調票的佇列行認得新格式票號與四位數短號**：四位數序號不再讀成三位加註記。協調票是新格式時，同標籤可只寫四碼流水號，其他票寫完整票號；日期不再讀成票號。佇列行檢查改以票號找票檔，搬過版本的票也讀得到狀態，因此「佇列票皆已終態」的提示會比以前多。
+
+**Version**: 1.34.0（2026-12-28）— 本版變更：
+
+- **寫明多線的授權流向**：方案裁定只由主控問用戶；需逐次授權的對外動作由執行它的 session 直接取得核可，主控不轉達授權，用戶不必對同一件事回答兩次（tarrragon/claude#77、#173）。轉達用戶裁定時附適用範圍，並寫進每一張受影響的票。
+- **審查後又改動產品碼要再檢視**：`behavior-change-checkpoints.md` 新增 §11，寫明回報哪兩個提交、誰來看、何時免除；預篩、快取、提前返回要以同一組輸入比對加入前後的判定。`parallel-evaluation` 的核心流程指向該節。
+- **裁定本票補時的寫法**：新增 §12。補法寫成機制、附放行條件表、先寫成原型實跑，同類補到第二輪仍有新寫法時改換方向。
+- **主控狀態提示**：`line-board` 把上次提示之後才出現的過期項與暫停中的定期全套件附加在主控收到的下一則訊息，閒置滿 10 分鐘仍未送出時喚醒一次（兩次喚醒至少間隔 30 分鐘）；送出與不送的原因記在 `.claude/hook-logs/line-board/master-notice.log`。說明見 `multi-session-orchestration` 的 `references/line-continuity.md`〈主控狀態提示〉。
+- **工作線壓縮後提示重讀票面**：名稱在協調票現行佇列行上的 session 在 `compact`（含自動壓縮）後收到接續提示，列出本線佇列、要重讀的票與取協調票本線段落的 `grep` 命令。`/clear`、`startup`、`resume` 不提示；主控的提示不變。
+- **換 session 改為收線後另開新 session**：線沒有在途工作時，主控收線並給新名稱與命令，由用戶關閉舊 session 再另開，不再要求在原 session 執行 `/clear`。開線命令帶自動壓縮參數，線做到一半時自行壓縮續做；用戶手動 `/compact` 的線由主控送接續訊息。session 名稱不含空白，也不在舊名稱後加序數。
+- **凍結後預設多線**：版本凍結進入執行期後，主控預設開多條線；開線計畫表前先寫線數依據（可派未派的票數、依賴鏈數、互不同檔的組數與上限），只開一條線時寫理由，表格新增「預計停派」欄與用戶下次能動手的時段。工作線的開線命令改為 `claude -n <session 名稱> --autocompact 400k --settings '{"autoCompactEnabled":true}'`，使用者全域設定與主控的手動壓縮不變。新 session 啟動後主控即派工，不等用戶回報。
+- **看板的用戶待辦分欄顯示**：項與項之間空一行，事項含在哪裡、命令、時機、做完欄位時各欄另起一行並縮排。
+- **`line_status` 多三種用戶待辦過期項**：開線待辦缺開線命令或自動壓縮參數；線待 clear 或待 compact 且已停下而沒有用戶待辦；要用戶 compact 的待辦其實已完成。
+- **用戶待辦寫齊在哪裡、命令、時機、做完**：要用戶動手的待辦行固定五個部分，命令與待辦行同一行，有先後時在時機欄寫先做哪一項；compact、clear 也列成待辦。交給用戶決定的事項加寫觸發情境與風險、比較過的做法。
+- **各線還有待裁定事項時，主控不用會阻塞的提問等用戶**，改寫成待辦行。
+- **狀態列不再依賴 `python3`**：`settings.json` 的 `statusLine` 改經 `uv` 取得解譯器。Windows 的 `python3` 是 Microsoft Store 替身時，先前整條狀態列（含使用者自己的全域狀態列）都是空的。
+- **Windows 相容修正**：清理 `index.lock` 的 hook 在沒有 `os.getloadavg` 的平台不再遺失佐證紀錄（鎖檔先前就照常清理）；`orphan-test-procs.py` 在 Windows 直接說明不支援；命令逾時而且強制終止也失敗時，不再無限等待。
+- **新增平台相容測試**：框架產品碼新增直接使用 Windows 沒有的介面（例如 `os.killpg`、`os.O_NOFOLLOW`、`fcntl`）而沒有平台分支時，測試會失敗。
+- **守衛測試共用的輸入集**：`.claude/hooks/tests/guard_input_corpus.py` 由一個守衛一定會擋的基準命令產生同一動作的其他寫法，新守衛的測試直接套用；`test-assertion-design-details.md`〈規則 E2 的必測輸入〉新增丙，`multi-session-orchestration` 的 `references/behavior-change-checkpoints.md`〈最低輸入類別〉指向它。
+- **`ticket track append-log` 代入時刻佔位符**：內容中的 `@now@` 由 CLI 換成執行當下的時間（YYYY-MM-DD HH:MM），反引號與 code fence 內保留原樣。`line-continuity.md` 的段落標題範本與主控接續提示改用此佔位符，並新增〈時刻的寫法〉小節。
+- **主控接續提示查框架 issue 的新回報**：做過正式回饋檢查的專案在有 active 版本時，`/clear`、`/compact` 後的提示由 hook 直接查詢，有新回報才列出編號與類別（最多 5 項），查不成時寫「未查」與原因。`feedback.py --json` 每筆另含觀測署名 `observers`。
+- **版本空窗與 patch 期間找得到協調票**：協調票解析先找 active 版本，沒有時找 planned 版本；`line_status`、SessionStart 提示與狀態列都讀得到登記在 planned 版本的協調票，`line_status` 與提示並標明它登記在 planned 版本。
+- **工作線開工只讀一份摘要**：新增 `multi-session-orchestration/references/line-brief.md`，寫明接線、派發、審查、送閘、結案、收線各步的動作與命令，其他框架文件遇到指定情境才讀。派工訊息、〈分線時線的義務〉與 pm-role 路由表都改指這一份。
+- **等待工作線啟動的腳本**：新增 `scripts/wait_sessions.py <session 名稱>…`，主控以背景命令執行，指定名稱的 session 全部在本專案啟動後以 0 結束並喚醒主控；逾時（預設 8 小時）為 1 並列出缺少的名稱，取不到 checkout 清單或參數錯誤為 2。
+- **找不到協調票時不再問單一線或多線**：規劃期預設單一線，主控把接續段寫進當前處理的票；版本在 todolist 標記 `scope: frozen` 後，改為建協調票並列多線開線計畫表請用戶確認。主控接續提示、`line_status` 與 `line-continuity.md` 說法一致。
+
+**Version**: 1.33.0（2026-12-26）— 本版變更：
+
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+- **`ticket track conflicts --for`／`--among` 對未比對的票不再印無衝突**：指名的票不受版本範圍限制，依票檔載入。查無此票、票檔讀取失敗或狀態不是 pending／in_progress 時，stderr 指名並以結束碼 2 結束（原為 0），json 帶 `unresolved`。全量模式不變。〈開線與分線〉改以 `ticket track runqueue --format=dag` 與 `ticket track conflicts --among` 產生前驅與同檔關係。
+- **發版時一次取號**：變更片段可用 `skill:`／`skill-level:` 行標明影響的 skill，`changelog-assemble` 在發版時為每個被標明的 skill 進一號、寫 CHANGELOG 首條、同步全部版號住址；執行期不再改版號檔。組裝命令新增必填參數 `--since <上一版發版 tag>`，改過而未標明的 skill 會讓組裝以 1 結束並列名。
+- **主 checkout 禁止直接編輯與提交的範圍擴及 skills 的 `.py`**：原本只涵蓋 `.claude/lib`、`.claude/hooks`，現在 `.claude/skills` 的 `.py` 也要在 linked worktree 內修改並經合併閘門合入；合併 commit 與只改版號欄位（含 `.claude/skills/` 下的 `__init__.py` 的 `__version__`）的 commit 照舊放行，`SKILL.md` 等非 `.py` 檔不受影響。
+- **consumer 的 sync-pull 收尾**：delta 只含 skills 的 `.py` 時，在 main 提交要用 `sync-claude-pull.py --commit-delta`。
+- 看板每條線的標題改標結論狀態（待開線・請開 session、已收線・請關閉、已收線、等你、等主控、停擺、佇列做完・待收線、進行中），取代 session 的 busy、idle；已收線而 session 仍存活的線與已排定未開的線會顯示
+- 看板頂端新增摘要行，列出要開、要關的 session 數、等你的線數與其他待辦件數；`line_status` 輸出同一份結論狀態與摘要行
+- 用戶待辦鍵與線的對應寫入 `line-continuity.md`：`L<n>-開線`、`L<n>-關閉` 等；主控寫佇列行時保留本線已結案的票號
+- **選項空間閘門補四項觸發特徵**：時程與納入與否的選項、轉述他方的選項、票面或規格寫死的選項集、含數字門檻的選項（附量測來源，沒有就寫「無量測依據」），列出前先跑 WRAP W 階段；`askuserquestion-rules` 同步。多線協作中交主控裁定的選項要標明是否已跑 W 階段，沒有標明的由主控提問前先跑（`parallel-dispatch`〈分線時線的義務（強制）〉第 13 條）。
+
+**Version**: 1.32.0（2026-12-24）— 依獨立審查修正。`references/line-continuity.md`〈交給用戶決定的事項〉寫明分界：已有待辦行時回覆寫一句問句加鍵，沒有待辦行或要當場回答時寫齊四項；正例點名對象；〈重述未結清的待辦之前〉改以 `sessionId` 前 8 碼查 log。`references/behavior-change-checkpoints.md` §6 的表分情境列與輸入類別列，情境在本地 main 與分支各執行一次，情境列寫預期、改前觀測與觀測到的狀態，放行、阻擋或結束碼不同時另加一列輸入類別列；固定值限制只適用輸入類別列；副作用不同也填後續控制。SKILL.md 三處同步
+
+**Version**: 1.31.1（2026-12-24）— SKILL.md〈行為變更的判準與分級〉的盤點表一句不再列舉最低輸入類別，改為指向 `references/behavior-change-checkpoints.md` §6，與 1.30.0 的類別一致
+
+**Version**: 1.31.0（2026-12-24）— `references/line-continuity.md` §2〈用戶待辦〉新增〈交給用戶決定的事項〉：待辦行、回覆與發版總結中要用戶決定的內容，先查證現況，再寫齊問題、選項、建議、不處理的後果，附自檢問句與正反例，並寫明看板與 `line_status` 不截斷但只讀單行；新增〈重述未結清的待辦之前〉，列出各類待辦的完成查證來源。SKILL.md 核心原則與檢查清單同步
+
+**Version**: 1.30.0（2026-12-24）— `references/behavior-change-checkpoints.md` §6〈輸入類別盤點表〉重寫：先以票面情境實測再列程式分支；最低輸入類別補「依賴匯入失敗」「初始或退化狀態」；掃描專案檔案的拒絕條件以下游專案資料核對；表增加「後續控制」欄，寫出原結果觸發的控制與改判後的承擔者；審查者自備至少一組表外輸入並實跑
+
+**Version**: 1.29.0（2026-12-09）— 〈行為變更的判準與分級〉補七項：收緊與放寬須等主控回覆放行才送閘、比較基準為本地 main、條文票反轉既有指引時 grep 規範層舊結論、共用判定列全部使用端與使用者類型（路由 PC-LLM-005）、代理值與補償機制列全路徑、輸入類別盤點表（四類最低輸入與 any／all 空集合）、只改失效落點新增一列，另補放行改為權限提示與新增判準後回掃。分級表各列只寫主張，完整檢查點新增 `references/behavior-change-checkpoints.md`；檢查清單補對應項
+
+**Version**: 1.28.1（2026-12-04）— SKILL.md §3〈閘門紅燈〉列補一句：本分支造成且符合 skip-gate〈豁免情況〉「設定或靜態盤點檢查紅燈」列者，線直接修並在票面記錄紅燈訊息，其餘派 incident-responder
+
+**Version**: 1.28.0（2026-12-04）— 線要遵守的規則改由 `.claude/pm-rules/parallel-dispatch.md`〈分線時線的義務（強制）〉承載（線讀得到的固定載體），新增第 12 條「回合結束時佇列有可做的票就續做，否則寫標記並傳訊」。SKILL.md 各對應段落改為引用該節條號，不重抄線側條文；檢查清單「線停下等用戶」項改為核對派工訊息引用該節。`references/line-continuity.md` §2 新增〈等候〉：等主控或他線結果的標記 `**等候**：<對象>｜<事項>` 與解除行 `**等候解除**：<結果>`，與等用戶標記分開判定；〈漏報邊界〉的規則出處改指向該節
 
 **Version**: 1.27.2（2026-11-20）— `references/shared-resources.md`〈4. 主 checkout 的本地 main〉補一條：新增 error-pattern 時，配號、填內容、sync 都在 worktree 完成，配號後立刻把 ID 寫進自己的票。理由是在主 checkout 提交 pattern 檔，會讓驗證中的合併 CAS 失敗、套件重跑。完整流程指向 `error-pattern` skill 步驟 7〈多線並行〉
 

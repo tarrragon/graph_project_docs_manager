@@ -6,6 +6,25 @@ import type { ProjectConfigResult } from '../types'
 /** 票號拆成版本與 wave 之後的部分：`<版本>-W<wave>-<序號>`，序號可帶任意層 `.n` 子序號。版本只要求不為空，major.minor 的解析交給呼叫端。 */
 const TICKET_ID = /^(.+?)-(W\d+-)\d+(?:\.\d+)*$/
 
+/**
+ * 新格式票號 `<標籤>-<流水號>` 的標籤：3 碼 Crockford 字元集（無 I L O U），字母開頭、至少一個數字，且不含 W 接數字。
+ * 與 .claude/lib/ticket_id_pattern.py 的 `_TAG` 逐字相同，改動時兩處同改（tests/queue-line-cases.json 兩端共用案例驗證）。
+ */
+export const TICKET_TAG = '(?![A-Z]?W[0-9])[A-HJKMNP-TV-Z](?:[0-9][0-9A-HJKMNP-TV-Z]|[A-HJKMNP-TV-Z][0-9])'
+
+/** 新格式完整票號：群組 1 為標籤，流水號四位以上，可帶任意層子序號。票號不含版本，推不出票檔路徑。 */
+const TAG_TICKET_ID = new RegExp(`^(${TICKET_TAG})-\\d{4,}(?:\\.\\d+)*$`)
+
+/** 短票號前綴是否為新格式的 `<標籤>-`。 */
+export function isTagPrefix(prefix: string): boolean {
+  return new RegExp(`^${TICKET_TAG}-$`).test(prefix)
+}
+
+/** 是否為新格式完整票號；票檔路徑由 readers.ts 以協調票解析 CLI 的 --locate 取得。 */
+export function isTagTicketId(ticketId: string): boolean {
+  return TAG_TICKET_ID.test(ticketId)
+}
+
 /** 票目錄的根，相對 repo root；與 ticket_system/lib/paths.py 的 WORK_LOGS_DIR 一致。 */
 const WORK_LOGS_DIR = 'docs/work-logs'
 
@@ -13,11 +32,24 @@ const WORK_LOGS_DIR = 'docs/work-logs'
  * 票號對應的票檔路徑候選（相對 repo root），依優先序排列，對齊 paths.py get_tickets_dir_under_root：
  * 版本可解析 major.minor 時為 hierarchical `v{major}/v{major}.{minor}/v{version}/tickets/` 再 flat `v{version}/tickets/`，
  * 否則只有 flat；不是票號時為空陣列。版本前的 `v` 去掉後再加回。
+ * homeTicketId（協調票）的版本與票號版本不同時，其後再接該版本目錄下的同名檔：票搬到後續版本時票號不變。
  */
-export function ticketFileCandidates(ticketId: string): string[] {
+export function ticketFileCandidates(ticketId: string, homeTicketId?: string): string[] {
+  const version = ticketVersionOf(ticketId)
+  if (version === null) return []
+  const homeVersion = homeTicketId === undefined ? null : ticketVersionOf(homeTicketId)
+  const versions = homeVersion === null || homeVersion === version ? [version] : [version, homeVersion]
+  return versions.flatMap(item => ticketPathsIn(item, ticketId))
+}
+
+/** 票號的版本（去掉前導 `v`）；不是票號時為 null。 */
+function ticketVersionOf(ticketId: string): string | null {
   const match = TICKET_ID.exec(ticketId)
-  if (match === null) return []
-  const version = (match[1] ?? '').replace(/^v+/, '')
+  return match === null ? null : (match[1] ?? '').replace(/^v+/, '')
+}
+
+/** 某版本目錄下該票檔名的路徑：hierarchical 在前、flat 在後。 */
+function ticketPathsIn(version: string, ticketId: string): string[] {
   const file = `v${version}/tickets/${ticketId}.md`
   const flat = `${WORK_LOGS_DIR}/${file}`
   const [major, minor] = version.split('.')
@@ -29,19 +61,30 @@ export function ticketFileCandidates(ticketId: string): string[] {
  * 票號對應的票檔路徑：取第一個 exists 判定存在的候選，皆不存在時取第一個候選（paths.py 新版本一律 hierarchical）；
  * 不是票號時為 null。檔案存在性由呼叫端以 exists 注入，本函式不碰檔案系統。
  */
-export function resolveTicketFile(ticketId: string, exists: (path: string) => boolean): string | null {
-  const candidates = ticketFileCandidates(ticketId)
+export function resolveTicketFile(ticketId: string, exists: (path: string) => boolean, homeTicketId?: string): string | null {
+  const candidates = ticketFileCandidates(ticketId, homeTicketId)
   return candidates.find(exists) ?? candidates[0] ?? null
 }
 
-/** 協調票 ID 去掉序號（含子序號）得短票號前綴，如 `<版號>-W<波次>-<序號>` 得 `<版號>-W<波次>-`；不是票號時為 null。 */
+/**
+ * 協調票 ID 去掉序號（含子序號）得短票號前綴，如 `<版號>-W<波次>-<序號>` 得 `<版號>-W<波次>-`、
+ * `<標籤>-<流水號>` 得 `<標籤>-`；不是票號時為 null。
+ */
 export function ticketPrefixOf(coordinatorId: string): string | null {
   const match = TICKET_ID.exec(coordinatorId)
-  return match === null ? null : `${match[1]}-${match[2]}`
+  if (match !== null) return `${match[1]}-${match[2]}`
+  const tagged = TAG_TICKET_ID.exec(coordinatorId)
+  return tagged === null ? null : `${tagged[1]}-`
+}
+
+/** 協調票解析 CLI `--locate` 的 stdout：`{"paths": {票號: 相對 repo root 的路徑或 null}}`，只留找得到的；JSON 無效時拋出。 */
+export function parseLocatedPaths(text: string): Map<string, string> {
+  const paths = (JSON.parse(text) as { paths?: Record<string, unknown> }).paths ?? {}
+  return new Map(Object.entries(paths).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
 }
 
 /** 0 張時的說明（看板 /board 與 line_status 共用）：與 coordination_ticket.py 的 none 結果對應。 */
-export const COORDINATION_NONE = 'active 版本沒有標記 `coordination: true` 的進行中票'
+export const COORDINATION_NONE = 'active 與 planned 版本都沒有標記 `coordination: true` 的進行中票'
 
 /** 0 張時的補法。 */
 export const COORDINATION_HOWTO = '補法：以 `ticket create --coordination` 建立協調票，或對既有進行中票執行 `ticket track set-coordination <票號>`'
@@ -66,7 +109,12 @@ export function parseProjectConfig(text: string): ProjectConfigResult {
       if (typeof ticket !== 'string' || ticketPrefixOf(ticket) === null) {
         return { kind: 'error', message: `ticket 不是完整票號（${JSON.stringify(ticket)}）` }
       }
-      return { kind: 'ok', coordinationTicket: ticket, warnings: stringList(record.warnings) }
+      return {
+        kind: 'ok',
+        coordinationTicket: ticket,
+        warnings: stringList(record.warnings),
+        isInPlannedVersion: record.version_status === 'planned',
+      }
     }
     case 'none':
       return { kind: 'none' }

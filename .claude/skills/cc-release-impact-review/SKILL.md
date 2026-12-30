@@ -2,7 +2,7 @@
 name: cc-release-impact-review
 description: "Claude Code release notes 框架影響評估工具。比對 last-reviewed 版本篩出新版本，逐項分類（對框架有幫助 / 需評估 / 無影響 / 不適用），對採用項引導建 ANA + WRAP + spawn 落地。Use when: 執行 /release-notes 看到新版本、定期檢查 CC 更新、評估新功能對專案框架的影響時。Triggers: release notes, release-notes, CC 更新, claude code 更新, 版本更新評估, 新功能評估, 框架影響評估。"
 metadata:
-  version: 1.0.1
+  version: 1.0.3
 ---
 
 # CC Release Impact Review Skill
@@ -46,7 +46,7 @@ metadata:
 | 無影響 | 純 bug fix / 平台內部 / 與本專案無關 | 標註理由，不動作 |
 | 不適用 | 針對本專案未用的供應商 / 機制（如三方 Bedrock、plugin） | 標註理由，不動作 |
 
-**特別注意「張力項」**：新功能若與既有規則衝突（如 CC 行為改變 vs 專案強制規則），歸「需評估」並標為高價值，方向交用戶決策（敏感規則改動不擅自落地）。
+**特別注意「張力項」**：新功能若與既有規則衝突（如 CC 行為改變 vs 專案強制規則），歸「需評估」並標為高價值。方向以 WRAP 決定並寫進票面；要動 CLAUDE.md、自動載入規則或權限設定時才交用戶。
 
 ### Step 4：對採用項建 ANA + WRAP + spawn
 
@@ -92,7 +92,7 @@ skill 產出：
 |-------|---------|---------|
 | 不讀狀態檔直接評估全部版本 | 重複評估已落地版本（曾重評已落地的 2.1.157） | Step 1 先讀 last-reviewed，只評估新版本 |
 | 只列「有幫助」項，跳過無影響項 | 看似評估完整實則漏項，後人無法判斷是否真評估過 | 四類全標，無影響 / 不適用須附理由 |
-| 敏感規則（與平台行為衝突）擅自改 | 影響整個專案互動模式，越權 | 歸「需評估」高價值，方向交用戶決策 |
+| 沒有評估就改與平台行為衝突的規則 | 影響整個專案的互動模式 | 歸「需評估」高價值，依上方「張力項」決定由誰定案 |
 | 評估後不更新狀態檔 | 下次重複評估同一批版本 | Step 5 必更新 last-reviewed |
 
 ---
@@ -101,7 +101,7 @@ skill 產出：
 
 - `.claude/rules/core/quality-baseline.md` — 規則 5（所有發現必須追蹤）
 - wrap-decision skill（若已安裝）— Step 4 的 WRAP 框架完整方法論；未安裝時仍可依 Step 4 內文已列出的四階段摘要（W 擴增採用粒度 / R 現實檢驗 / A 機會成本 / P 絆腳索）執行，只是不會有該 skill 的完整深度可查
-- `.claude/pm-rules/askuserquestion-rules.md` — 敏感項交用戶決策時的提問規範
+- `.claude/pm-rules/askuserquestion-rules.md` — 張力項是否交用戶的判定（〈前置關卡〉）
 - `state/last-reviewed.md` — 評估歷史表，標準評估範例
 
 ---

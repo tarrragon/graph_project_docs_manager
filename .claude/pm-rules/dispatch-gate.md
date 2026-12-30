@@ -98,19 +98,11 @@ ANA 結論落地為 IMP 派發前，若任一條件成立，必須執行假設�
 
 ---
 
-## 派發後清點（強制，來源 PC-050）
+## 派發之後
 
-> **核心原則**：派發完成後，立刻用 `ticket track dispatch-check` 確認派發記錄。這是防止「忘記派了幾個」的唯一可靠方式。
+派發紀錄由 hook 寫入 `dispatch-active.json`，不需要另外執行命令核對筆數。
 
-**每次派發後**（不論單一或並行）：
-
-```bash
-ticket track dispatch-check
-```
-
-`[PASS]` 代表無活躍派發；`[WARN]` 代表有 N 個活躍派發並逐筆列出 `agent_description` / `ticket_id` / `dispatched_at`。完整輸出格式與 exit code（0/1/2）見 `.claude/skills/ticket/references/track-command.md`〈track dispatch-check 子命令〉。
-
-**PM 必須確認**：`[WARN]` 列出的數量與自己派發的數量一致。
+收到完成通知時，才依 `.claude/pm-rules/agent-failure-sop.md`〈代理人完成確認 SOP〉以 `ticket track dispatch-check` 確認還有沒有其他代理人在執行。一則完成通知只代表那一個代理人結束；沒有確認就驗收，會和還在執行的代理人衝突。
 
 ---
 
@@ -152,7 +144,9 @@ ticket track dispatch-check
 
 ---
 
-**Last Updated**: 2026-04-22
+**Last Updated**: 2026-12-27
+**Version**: 1.2.0 - 〈派發後清點〉改為〈派發之後〉：派發紀錄由 hook 寫入，派發當下不再要求手動核對筆數；完成確認仍依 `agent-failure-sop.md`
+
 **Version**: 1.1.0 - Context Bundle gate 補 PC-065 第一行 Ticket ID 與 dispatch-plan 檢查
 
 **Version**: 1.0.0 - 從 decision-tree.md 拆分（決策樹二元化拆分）

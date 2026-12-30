@@ -1918,8 +1918,8 @@ class BookDetailFacade implements IBookDetailFacade {
 
 **漸進式重構流程**:
 ```text
-步驟 1: 建立 feature branch
-  └─ git checkout -b refactor/fix-shotgun-surgery
+步驟 1: 建立 feature branch 與 worktree（主 checkout 不換 HEAD）
+  └─ git worktree add -b refactor/fix-shotgun-surgery ../project-refactor main
 
 步驟 2: 確保本票相關測試檔全綠
   └─ flutter test <本票相關測試檔>（重構前基準；全套件由合併閘門確認）
@@ -2677,7 +2677,7 @@ jobs:
       - name: 檢測 Code Smell
         run: |
           # A 類檢測：檔案路徑分析
-          python .claude/scripts/check_shotgun_surgery.py
+          uv run --no-project .claude/scripts/check_shotgun_surgery.py
 
           # B 類檢測：程式碼複雜度
           metrics analyze lib/
@@ -2688,7 +2688,7 @@ jobs:
 
       - name: 生成報告
         run: |
-          python .claude/scripts/generate_code_smell_report.py \
+          uv run --no-project .claude/scripts/generate_code_smell_report.py \
             --output code-smell-report.json
 
       - name: 上傳報告
@@ -2700,7 +2700,7 @@ jobs:
       - name: 檢查優先級
         run: |
           # 如果有高優先級問題，阻止合併
-          python .claude/scripts/check_priority.py \
+          uv run --no-project .claude/scripts/check_priority.py \
             --input code-smell-report.json \
             --fail-on-high
 ```
@@ -3986,12 +3986,12 @@ jobs:
           bash .claude/scripts/code-smell-check.sh
 
           # 生成報告
-          python .claude/scripts/generate-report.py
+          uv run --no-project .claude/scripts/generate-report.py
 
       - name: 檢查優先級
         run: |
           # 高優先級問題 → 阻止合併
-          python .claude/scripts/check-priority.py --fail-on-high
+          uv run --no-project .claude/scripts/check-priority.py --fail-on-high
 ```
 
 ---

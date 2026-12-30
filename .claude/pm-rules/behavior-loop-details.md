@@ -2,7 +2,7 @@
 
 > **核心流程**：聆聽指令 → 思考拆分 → 分析（前台）或派發（背景）→ 收取結果 → 驗收 → 循環
 
-本檔案為 `rules/core/pm-role.md` 的詳細展開，提供派發位置判斷、派發後行為、AUQ 強制觸發等子主題的完整說明。
+本檔案為 `pm-rules/pm-role.md` 的詳細展開，提供派發位置判斷、派發後行為、AUQ 強制觸發等子主題的完整說明。
 
 ---
 
@@ -100,7 +100,7 @@ PM 用 `isolation: "worktree"` 派發 agent 前，先執行 `git status --porcel
 
 ## 對話列選項時：必用 AskUserQuestion（強制）
 
-> **觸發條件**：PM 在「行為循環」任一階段（聆聽、拆分、分析、派發、收取、驗收）中，只要回覆呈現需要用戶決策、確認或選擇的內容，必須使用 AskUserQuestion 工具。禁止用 Markdown 列表或純文字問句。
+> **先過前置關卡**：依 askuserquestion-rules〈前置關卡〉判定這一題該不該交用戶。由主控決定的，回覆寫結論，不列選項；要交用戶的，必須使用 AskUserQuestion 工具，禁止用 Markdown 列表或純文字問句。
 
 | 觸發訊號（任一成立即必用 AUQ） | 來源 |
 |----------------|------|
@@ -115,12 +115,12 @@ PM 用 `isolation: "worktree"` 派發 agent 前，先執行 `git status --porcel
 |---------|------|
 | 用 Markdown 列表（A./B./C.）呈現選項讓用戶以自然語言回覆「A」「選 2」 | 用戶自由文字可能被 Hook 誤判為開發命令（規則 3） |
 | 以「要繼續嗎？」「需要先做 X 嗎？」等純文字問句結尾 | 二元確認也屬選擇型決策（規則 1） |
-| **替用戶選擇後再告訴用戶「我幫你選了 A」** | 等同跳過用戶決策權，剝奪選擇機會，PC-064 核心教訓 |
+| **該交用戶的題目，自行選擇後才告訴用戶「我幫你選了 A」** | 等同跳過用戶決策權，剝奪選擇機會，PC-064 核心教訓 |
 | 以「快速確認用文字比較方便」「選項太簡單」為由跳過 AUQ | PC-064 已驗證為合理化陷阱（與 PC-014 互為失效模式） |
 
 **SOP**：
 
-1. 準備回覆前自問：「本回覆是否在等用戶做決策？」是 → 進入步驟 2
+1. 準備回覆前自問：「本回覆是否在等用戶做決策？」是 → 過〈前置關卡〉，判定交用戶才進入步驟 2
 2. `ToolSearch("select:AskUserQuestion")` 載入 schema（首次使用）
 3. 用 AUQ 工具呈現選項，等用戶在 picker 中選擇
 4. 收到用戶選擇後再執行對應動作
@@ -136,7 +136,7 @@ PM 用 `isolation: "worktree"` 派發 agent 前，先執行 `git status --porcel
 
 > **來源**：L1 審計證實本 session PM 5 次列選項違規 AUQ，通用 4 條 checklist 在 context 高壓場景失效。本節為三明示版自檢題，對齊既有體例，與 hook 強制層形成自律 + 強制雙層防護。
 
-撰寫每則對話回覆前，依下列 4 題自檢：
+先過〈前置關卡〉。判定交用戶的題目，撰寫回覆前依下列 4 題自檢：
 
 #### Q1：本回覆是否含 S1-S6 任一表面 pattern？
 
@@ -178,7 +178,7 @@ Q1-Q4 任一為「是」 → 必須執行 `ToolSearch("select:AskUserQuestion")`
 
 ## 相關文件
 
-- .claude/rules/core/pm-role.md — 核心禁令與情境路由表
+- .claude/pm-rules/pm-role.md — 核心禁令與情境路由表
 - .claude/pm-rules/agent-failure-sop.md — 派發後代理人失敗處理
 - .claude/pm-rules/askuserquestion-rules.md — AUQ 完整規則（規則 1、3、4）
 - .claude/pm-rules/worktree-operations.md — .claude/ 路徑限制
@@ -186,7 +186,8 @@ Q1-Q4 任一為「是」 → 必須執行 `ToolSearch("select:AskUserQuestion")`
 
 ---
 
-**Last Updated**: 2026-05-30
+**Last Updated**: 2026-12-27
+**Version**: 1.3.0 — 〈對話列選項時〉與自檢清單改為先過 askuserquestion-rules〈前置關卡〉
 **Version**: 1.2.0 — 新增「`.claude/` 修改派發決策矩陣（PC-077 升級規則）」章節：三明示主文 + 5 列決策表 + 既有規則邊界表 + 派發前自檢清單；PC-077/ARCH-015/PC-115/PC-137 交叉引用對齊
 **Version**: 1.1.0 — 新增「PM 對話回覆前自檢 checklist（三明示版）」章節 Q1-Q4，引用 L1 審計共同特徵 F1/F3/F5 + askuserquestion-rules.md S1-S6 訊號表
-**Version**: 1.0.0 — 從 rules/core/pm-role.md 拆出（拆分；原檔 v3.7.0 L41-L107）
+**Version**: 1.0.0 — 從 pm-rules/pm-role.md 拆出（拆分；原檔 v3.7.0 L41-L107）

@@ -1,6 +1,22 @@
 # spec 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.13.2（2026-12-26）— 本版變更：
+
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+
+**Version**: 1.13.1 — 測試註解：`tests/test_check_domain_coverage.py` 的區段註解移除專案票號（本 skill 宣告可攜，不引用他專案識別符），行為不變。
+
+**Version**: 1.13.0 — 事件流標定檢核也讀受檢 spec 內的「到達類別與級別」指派表（標題字面比對，不需上層「通道與協調圖」節），以 1.12.0 的表格列規則取標定，與 map 的標定聯集；spec 內的列未寫 SPEC id 時歸受檢 spec，寫他 spec id 的列不計入。spec 內無此表時行為不變。通過訊息改為不限定 map，缺口尾行後加一行說明 spec 內指派表也是合法落點。
+
+**Version**: 1.12.0 — 事件流標定檢核改以到達級別子表的表格列為歸屬載體（issue #107 殘留）：只讀以 `|` 開頭的列，表後散文與標題的 FR 不算標定；列內有 SPEC id 依列內歸屬，上層標題的 SPEC id 不繼承；列內無 SPEC id 時，map 只服務單一 spec（`source_specs` 單值，或未宣告且整檔無任何歸屬）計給該 spec，否則另段輸出「未驗證」並附補法（同列寫 `SPEC-NNN FR-NN`），只有未驗證項時 exit 1；取不到 spec 識別時 stderr 印 WARNING。新增 `evaluate_event_flow_labeling`（回傳未標定與未驗證兩組）；`check_event_flow_labeling_union` 只回傳未標定。
+
+**Version**: 1.11.1 — SKILL.md 收斂到 5k token 預算內（約 7889 → 4240）：Layer 1 三支腳本（API surface、domain-map 覆蓋、事件流標定）的命令、判定規則、輸出與 exit code 逐字搬到 `references/layer1-scripts.md`，SKILL.md 留一句路由；表格分隔列縮短。檢核行為不變。
+
+**Version**: 1.11.0 — 跟共用庫的 1.9.12 到 1.10.2 合併：兩邊在 1.9.11 之後各自改過，這一條以共用庫的 1.10.2 為基準重新取號，原本在本地取了 1.10.0（跟共用庫那一版撞號）。
+
+SKILL.md 與 `scripts/` 的註解把「機械驗證」「機械掃描」「機械性」改寫成實際的做法：data-contract 文件的區段結構驗證、腳本自動掃描、照固定規則比對而不需要語意判斷。程式邏輯沒有改，只改註解與 docstring。舊條目裡的同類措辭一併改寫。
 
 **Version**: 1.10.2（2026-11-21）— 事件流標定檢核（`--check-event-flow-labeling`）的輸出與 docstring 不再標示「非阻擋」，改寫明有缺口時 exit 1；SKILL.md 事件流標定段補結束碼。結束碼不變。
 
@@ -50,4 +66,4 @@
 **Version**: 1.6.1
 **Last Updated**: 2026-08-08
 **Source**: Phase 3b context 耗盡案例 → 需求完善度品質閘門
-**Changes**: v1.6.1 - 審查修正兩處：(1) 生命週期段對 tdd skill 的引用改為條件式選讀——原寫法是跨 skill 硬路徑、單獨安裝 spec 的專案是死鏈、且抵觸本檔「/spec 不呼叫 /tdd、兩者完全解耦」的定位宣告；段內原則已自足、引用降為「同專案若也安裝 tdd 時的延伸閱讀」。(2) 「維度 4 skipped」示例塊的語言標從閉合 fence 移回開啟 fence（v1.6.0 誤打在閉合線上）。v1.6.0 - /spec init 輸出節新增 feature-spec 生命週期（scaffold 文件）：消費者是 Phase 2 測試設計、Phase 3 綠燈後權威轉移到測試與程式碼、文件標記 `status: archived (superseded by tests)`；引用 domain spec 用指涉不整段複寫、只有本 ticket 的增量決策是固有資訊。動機：feature-spec 原無生命週期定義、實作完成後長得像權威規格、實際從 Phase 3 起每個實作決策都讓它漂移——依《人月神話》多文件必漂移論點與文件分級原則（tdd skill `references/document-coherence.md`）明示降級、消滅同步期待。v1.5.0 - 定位與分工節新增「適用範圍限制（防誤用聲明）」：`subdomain: data-contract` 文件（A/B 兩區結構）不適用 `/spec validate`，機械驗證改由 `doc validate` 承接 落地前人工檢查）；維度 4 補降級條款：CLAUDE.md 無「教學模組對應表」時跳過並標註「維度 4 skipped：無教學模組對應表」，不視為失敗，動機：/spec validate 對 SPEC-002 誤報結構失敗 + flutter_balance 專案無教學模組對應表）。v1.4.0 - Layer 1 新增 domain-map 覆蓋檢核（`scripts/check_domain_coverage.py` + `tests/test_check_domain_coverage.py`，11 測試綠）：驗證 domain map 覆蓋 spec 全部 FR，FR token 支援逗號續列/範圍展開，落地 ANA domain 規劃整合；動機 domain map 曾漏 FR-25/26）。v1.3.0 - Layer 1 新增 API surface 完整性檢查（Full only），`scripts/check_api_surface.py` 機械掃描 FR 段落 API 行為訊號與 endpoint 路徑定義的對應性，動機：SPEC-014 FR-04 analytics endpoint 路徑缺口）。v1.2.0 - 新增維度 4 教學一致性（Full 模式），比對 spec 設計決策與教學對應模組（防護教學×實作偏移）。v1.1.0 - 三人組共識簡化：刪除核心抽象/反向提問策略、原維度 4-7 降級為提示、精簡迭代機制、init 條件簡化為 2 個
+**Changes**: v1.6.1 - 審查修正兩處：(1) 生命週期段對 tdd skill 的引用改為條件式選讀——原寫法是跨 skill 硬路徑、單獨安裝 spec 的專案是死鏈、且抵觸本檔「/spec 不呼叫 /tdd、兩者完全解耦」的定位宣告；段內原則已自足、引用降為「同專案若也安裝 tdd 時的延伸閱讀」。(2) 「維度 4 skipped」示例塊的語言標從閉合 fence 移回開啟 fence（v1.6.0 誤打在閉合線上）。v1.6.0 - /spec init 輸出節新增 feature-spec 生命週期（scaffold 文件）：消費者是 Phase 2 測試設計、Phase 3 綠燈後權威轉移到測試與程式碼、文件標記 `status: archived (superseded by tests)`；引用 domain spec 用指涉不整段複寫、只有本 ticket 的增量決策是固有資訊。動機：feature-spec 原無生命週期定義、實作完成後長得像權威規格、實際從 Phase 3 起每個實作決策都讓它漂移——依《人月神話》多文件必漂移論點與文件分級原則（tdd skill `references/document-coherence.md`）明示降級、消滅同步期待。v1.5.0 - 定位與分工節新增「適用範圍限制（防誤用聲明）」：`subdomain: data-contract` 文件（A/B 兩區結構）不適用 `/spec validate`，區段結構驗證改由 `doc validate` 承接 落地前人工檢查）；維度 4 補降級條款：CLAUDE.md 無「教學模組對應表」時跳過並標註「維度 4 skipped：無教學模組對應表」，不視為失敗，動機：/spec validate 對 SPEC-002 誤報結構失敗 + flutter_balance 專案無教學模組對應表）。v1.4.0 - Layer 1 新增 domain-map 覆蓋檢核（`scripts/check_domain_coverage.py` + `tests/test_check_domain_coverage.py`，11 測試綠）：驗證 domain map 覆蓋 spec 全部 FR，FR token 支援逗號續列/範圍展開，落地 ANA domain 規劃整合；動機 domain map 曾漏 FR-25/26）。v1.3.0 - Layer 1 新增 API surface 完整性檢查（Full only），`scripts/check_api_surface.py` 自動掃描 FR 段落 API 行為訊號與 endpoint 路徑定義的對應性，動機：SPEC-014 FR-04 analytics endpoint 路徑缺口）。v1.2.0 - 新增維度 4 教學一致性（Full 模式），比對 spec 設計決策與教學對應模組（防護教學×實作偏移）。v1.1.0 - 三人組共識簡化：刪除核心抽象/反向提問策略、原維度 4-7 降級為提示、精簡迭代機制、init 條件簡化為 2 個

@@ -1,9 +1,6 @@
 version: 1.0.0
 description: Hook 登記清冊 — sync-pull post-sync 自動補齊 settings.json
 hooks:
-  5w1h-compliance-check-hook.py:
-    event: PreToolUse
-    matcher: TodoWrite
   active-dispatch-tracker-hook.py:
     event: PostToolUse
     matcher: Agent
@@ -11,8 +8,6 @@ hooks:
   agent-commit-verification-hook.py:
     event: SubagentStop
     timeout: 10000
-  agent-definition-standard-check-hook.py:
-    event: SessionStart
   agent-dispatch-logger-hook.py:
     event: PostToolUse
     matcher: Agent
@@ -59,6 +54,9 @@ hooks:
     timeout: 5000
   context-depth-warning-hook.py:
     event: Stop
+  deferred-stop-reminder-inject-hook.py:
+    event: UserPromptSubmit
+    timeout: 5000
   deletion-residual-reference-hook.py:
     event: PostToolUse
     matcher: Edit
@@ -78,22 +76,12 @@ hooks:
     event: PreToolUse
     matcher: Agent
     timeout: 5000
-  file-size-guardian-hook.py:
-    event: SessionStart
-  file-type-permission-hook.py:
-    event: PreToolUse
-    matcher: Edit
-  framework-rule-edit-skill-trigger-hook.py:
-    event: PreToolUse
-    matcher: Write
   git-index-lock-cleanup-hook.py:
     event: PreToolUse
     matcher: Bash
   homoglyph-guard-hook.py:
     event: PreToolUse
     matcher: Bash
-  hook-health-monitor.py:
-    event: SessionStart
   install-guide-edit-reminder-hook.py:
     event: PostToolUse
     matcher: Write
@@ -183,9 +171,6 @@ hooks:
   session-start-scheduler-hint-hook.py:
     event: SessionStart
     timeout: 10000
-  session-start-sync-exclusion-check-hook.py:
-    event: SessionStart
-    timeout: 5000
   sibling-blockedby-validator-hook.py:
     event: PreToolUse
     matcher: Bash
@@ -200,9 +185,6 @@ hooks:
   subagent-stop-dispatch-cleanup-hook.py:
     event: SubagentStop
     timeout: 10000
-  task-dispatch-readiness-check.py:
-    event: PreToolUse
-    matcher: Task
   tech-debt-reminder.py:
     event: SessionStart
   test-timeout-pre.py:

@@ -651,5 +651,55 @@ class TestKillProcessGroupZombie:
             proc.wait()
 
 
+class TestTimeoutWithoutProcessGroup:
+    """模擬 Windows：沒有 os.killpg 與 signal.SIGKILL。"""
+
+    def test_timeout_is_reported_and_child_is_gone(self, tmp_path, monkeypatch):
+        import signal
+
+        vc = _make_vc(command="exec /bin/sleep 60", timeout_sec=1)
+        started: list[subprocess.Popen] = []
+
+        class RecordingPopen(subprocess.Popen):
+            # 測試持有參照，避免 Popen.__del__ 搶先回收子行程
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                started.append(self)
+
+        try:
+            with monkeypatch.context() as patcher:
+                patcher.delattr(os, "killpg")
+                patcher.delattr(signal, "SIGKILL")
+                patcher.setenv("PATH", str(tmp_path))  # 找不到 taskkill
+                patcher.setattr(subprocess, "Popen", RecordingPopen)
+                result = execute_verification(_make_ac(0), vc, str(tmp_path))
+
+            assert result.status == "timeout"
+            assert len(started) == 1
+            # 上限只防卡住（非效能斷言），須遠小於子行程的 sleep 60
+            assert started[0].wait(timeout=10) == -signal.SIGTERM
+        finally:
+            for proc in started:
+                if proc.returncode is None:
+                    proc.kill()
+                    proc.wait()
+
+    @pytest.mark.parametrize(
+        "loader",
+        [Mock(return_value=None), Mock(side_effect=ImportError("boom"))],
+        ids=["missing", "import-error"],
+    )
+    def test_unloadable_git_utils_falls_back_to_os_kill(self, monkeypatch, loader):
+        import signal
+
+        from ticket_system.commands import claim_verification as cv
+
+        kill = Mock()
+        monkeypatch.setattr(cv, "os", Mock(spec=["kill"], kill=kill))
+        monkeypatch.setattr(cv, "load_claude_lib", loader, raising=False)
+        cv._kill_process_group(4242)
+        kill.assert_called_once_with(4242, signal.SIGTERM)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

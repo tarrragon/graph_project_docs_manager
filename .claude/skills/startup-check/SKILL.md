@@ -3,7 +3,7 @@ name: startup-check
 description: "Session startup check tool that recovers pending handoff tasks, verifies Git environment, and confirms development state. Use for: (1) environment verification at session start, (2) detecting pending handoff tasks to resume, (3) confirming Git and development environment status."
 disable-model-invocation: true
 metadata:
-  version: 1.0.0
+  version: 1.0.2
 ---
 
 # Claude 指令：Startup-Check
@@ -37,9 +37,8 @@ metadata:
 對每個待恢復任務：
 
 a. 讀取 handoff JSON 檔案，取得 `ticket_id`、`title`、`direction`
-b. 從 `ticket_id` 解析版本號（例如 `{version}-W{wave}-{seq}` -> `v{version}`）
-c. 讀取對應的 Ticket 檔案：`docs/work-logs/v{version}/tickets/{ticket_id}.md`
-d. 輸出完整的 Ticket 內容到對話中
+b. 執行 `ticket track full {ticket_id}` 讀取票面（票號不含版本，不由票號拼票檔路徑）
+c. 輸出完整的 Ticket 內容到對話中
 
 輸出格式：
 

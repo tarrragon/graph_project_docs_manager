@@ -108,7 +108,7 @@ git add .claude
 git commit -m "feat: 更新 .claude 配置"
 
 # 2. 推送到獨立 repo
-python3 ./.claude/scripts/sync-claude-push.py "更新說明"
+uv run --no-project ./.claude/scripts/sync-claude-push.py "更新說明"
 ```
 
 > **commit-first 強制（必讀）**：push 取的是 git **tracked 樹**（`git archive HEAD -- .claude`），
@@ -125,7 +125,7 @@ python3 ./.claude/scripts/sync-claude-push.py "更新說明"
 
 ```bash
 # 拉取最新配置
-python3 ./.claude/scripts/sync-claude-pull.py
+uv run ./.claude/scripts/sync-claude-pull.py
 ```
 
 **注意**：拉取會自動備份當前配置，如有問題可輕鬆還原。

@@ -86,6 +86,11 @@ def _setup(tmp_path: Path, yaml_text: str, settings_cmds: list[str],
     return claude_dir
 
 
+def _preserve_settings(claude_dir: Path) -> None:
+    """settings.json 列入 sync-preserve：只有這種專案會由清冊補登。"""
+    _write(claude_dir / "sync-preserve.yaml", "preserve:\n  - settings.json\n")
+
+
 def _commands(claude_dir: Path) -> list[str]:
     data = json.loads((claude_dir / "settings.json").read_text(encoding="utf-8"))
     return [
@@ -109,8 +114,9 @@ def test_recorded_entry_no_longer_listed_is_reclaimed(tmp_path, capsys):
     old = _cmd("skills/s/hooks/old-hook.py")
     claude_dir = _setup(
         tmp_path, NEW_ONLY_YAML, [old], recorded=[old],
-        files=("skills/s/hooks/old-hook.py", "hooks/new-hook.py"),
+        files=("hooks/new-hook.py",),
     )
+    _preserve_settings(claude_dir)
 
     pull.auto_register_hooks(tmp_path)
 
@@ -166,6 +172,45 @@ def test_recorded_entry_now_in_dispatch_registry_is_reclaimed(tmp_path):
     assert _recorded(claude_dir) == set()
 
 
+def _consumer_user_prompt_submit(tmp_path: Path, with_group: bool) -> tuple[Path, list[str]]:
+    """consumer 狀態：本 repo 登記檔 UserPromptSubmit 分組的各支，仍以自動註冊的逐支項目掛著。"""
+    real = Path(__file__).resolve().parents[2] / "hooks" / "hook-dispatch-registry.json"
+    group = json.loads(real.read_text(encoding="utf-8"))["groups"]["UserPromptSubmit"]
+    rels = [e["path"].removeprefix(".claude/") for e in group["hooks"]]
+    listed = {"hooks": {}, "skill_hooks": {}}
+    for rel in rels:
+        parts = rel.split("/")
+        section, key = ("hooks", parts[-1]) if parts[0] == "hooks" else ("skill_hooks", f"{parts[1]}/{parts[-1]}")
+        listed[section][key] = {"event": "UserPromptSubmit"}
+    commands = [_cmd(rel) for rel in rels]
+    claude_dir = _setup(tmp_path, json.dumps(listed), [], recorded=commands, files=tuple(rels))
+    _write(claude_dir / "settings.json", json.dumps({"hooks": {"UserPromptSubmit": [
+        {"hooks": [{"type": "command", "command": c} for c in commands]}]}}))
+    _write(claude_dir / "hooks" / "hook-dispatch-registry.json",
+           json.dumps({"groups": {"UserPromptSubmit": group} if with_group else {}}))
+    return claude_dir, commands
+
+
+def test_old_user_prompt_submit_entries_are_reclaimed_by_dispatch_group(tmp_path):
+    claude_dir, commands = _consumer_user_prompt_submit(tmp_path, with_group=True)
+    assert commands
+    assert [s[2] for s in _slots(claude_dir)] == commands
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert [s for s in _slots(claude_dir) if s[2] in commands] == []
+    assert _recorded(claude_dir) == set()
+
+
+def test_old_user_prompt_submit_entries_stay_without_dispatch_group(tmp_path):
+    """對照：清冊仍列、登記檔沒有分組時保留，確認上一個測試的收回來自分組。"""
+    claude_dir, commands = _consumer_user_prompt_submit(tmp_path, with_group=False)
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert [s[2] for s in _slots(claude_dir)] == commands
+
+
 def test_unrecorded_dispatch_duplicate_warns_with_removal_steps(tmp_path, capsys):
     """沒有紀錄、但與 dispatch registry 重複 → 不移除，警告寫出檔名、區段與 command。"""
     dup = _cmd("hooks/in-dispatcher.py")
@@ -184,15 +229,259 @@ def test_unrecorded_dispatch_duplicate_warns_with_removal_steps(tmp_path, capsys
     assert dup in out
 
 
+def _setup_slots(tmp_path: Path, slots: list[tuple[str, str | None, list[str]]],
+                 recorded: list[str] | None = None,
+                 group_key: str = "PostToolUse:Bash") -> Path:
+    """以指定的（事件, matcher, commands）建立 settings；matcher 為 None 表示省略該欄位。"""
+    claude_dir = _setup(
+        tmp_path, OLD_ONLY_YAML, [], recorded=recorded,
+        files=("skills/s/hooks/old-hook.py",),
+    )
+    hooks: dict = {}
+    for event, matcher, commands in slots:
+        entry: dict = {"hooks": [{"type": "command", "command": c} for c in commands]}
+        if matcher is not None:
+            entry["matcher"] = matcher
+        hooks.setdefault(event, []).append(entry)
+    _write(claude_dir / "settings.json", json.dumps({"hooks": hooks}, indent=2))
+    _write(
+        claude_dir / "hooks" / "hook-dispatch-registry.json",
+        json.dumps({"groups": {group_key: {
+            "hooks": [{"path": ".claude/skills/s/hooks/old-hook.py"}]}}}),
+    )
+    return claude_dir
+
+
+def _slots(claude_dir: Path) -> list[tuple[str, str, str]]:
+    data = json.loads((claude_dir / "settings.json").read_text(encoding="utf-8"))
+    return [
+        (event, group.get("matcher", ""), h["command"])
+        for event, groups in data.get("hooks", {}).items()
+        for group in groups
+        for h in group.get("hooks", [])
+    ]
+
+
+SHARED_CMD = _cmd("skills/s/hooks/old-hook.py")
+OTHER_SLOTS = [
+    pytest.param("SessionStart", None, id="different-event"),
+    pytest.param("PostToolUse", "Edit", id="different-matcher"),
+]
+
+
+@pytest.mark.parametrize("event, matcher", OTHER_SLOTS)
+def test_same_script_in_other_slot_is_not_warned(tmp_path, capsys, event, matcher):
+    """事件或 matcher 與 dispatch 群組不同：不是重複，不警告。"""
+    _setup_slots(tmp_path, [(event, matcher, [SHARED_CMD])])
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert "警告" not in capsys.readouterr().out
+
+
+def test_only_identical_slot_is_warned(tmp_path, capsys):
+    """正向對照：三元組相同者仍警告，且只列該筆。"""
+    _setup_slots(tmp_path, [
+        ("PostToolUse", "Bash", [SHARED_CMD]),
+        ("SessionStart", None, [SHARED_CMD]),
+    ])
+
+    pull.auto_register_hooks(tmp_path)
+
+    out = capsys.readouterr().out
+    assert "有 1 筆" in out
+    assert "hooks.PostToolUse（matcher: Bash）" in out
+    assert "hooks.SessionStart" not in out
+
+
+@pytest.mark.parametrize("matcher", [None, ""])
+def test_missing_and_empty_matcher_are_the_same_slot(tmp_path, capsys, matcher):
+    """matcher 缺席與空字串視為相同。"""
+    _setup_slots(
+        tmp_path, [("SessionStart", matcher, [SHARED_CMD])], group_key="SessionStart",
+    )
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert "有 1 筆" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("event, matcher", OTHER_SLOTS)
+def test_recorded_entry_in_other_slot_is_not_reclaimed(tmp_path, event, matcher):
+    """有紀錄但事件或 matcher 不同：不收回，紀錄仍在。"""
+    claude_dir = _setup_slots(
+        tmp_path, [(event, matcher, [SHARED_CMD])], recorded=[SHARED_CMD],
+    )
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert _slots(claude_dir) == [(event, matcher or "", SHARED_CMD)]
+    assert _recorded(claude_dir) == {SHARED_CMD}
+
+
+def test_partial_reclaim_keeps_other_slot_and_its_record(tmp_path):
+    """同一 command 掛兩個事件，只收回與 registry 相同那筆，另一筆與紀錄保留。"""
+    claude_dir = _setup_slots(
+        tmp_path,
+        [("PostToolUse", "Bash", [SHARED_CMD]), ("SessionStart", None, [SHARED_CMD])],
+        recorded=[SHARED_CMD],
+    )
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert _slots(claude_dir) == [("SessionStart", "", SHARED_CMD)]
+    assert _recorded(claude_dir) == {SHARED_CMD}
+
+
 def test_newly_added_command_is_recorded(tmp_path):
     """新登記的 command 寫進紀錄，下一輪才有依據收回。"""
     claude_dir = _setup(
         tmp_path, NEW_ONLY_YAML, [], recorded=None, files=("hooks/new-hook.py",),
     )
+    _preserve_settings(claude_dir)
 
     pull.auto_register_hooks(tmp_path)
 
     assert _recorded(claude_dir) == {_cmd("hooks/new-hook.py")}
+
+
+def test_no_backfill_without_preserve_and_settings_bytes_unchanged(tmp_path):
+    """未列 preserve：註冊由三方合併取得，不補登、不改寫 settings.json。"""
+    claude_dir = _setup(tmp_path, NEW_ONLY_YAML, [], files=("hooks/new-hook.py",))
+    before = (claude_dir / "settings.json").read_bytes()
+
+    assert pull.auto_register_hooks(tmp_path) == 0
+    assert (claude_dir / "settings.json").read_bytes() == before
+
+    # 對照：同一 fixture 列入 preserve 後補登 1 筆
+    _preserve_settings(claude_dir)
+    assert pull.auto_register_hooks(tmp_path) == 1
+    assert _commands(claude_dir) == [_cmd("hooks/new-hook.py")]
+
+
+HOOK_CMD = _cmd("hooks/a-hook.py")
+MANUAL_CMD = "python3 $CLAUDE_PROJECT_DIR/.claude/hooks/a-hook.py"
+LISTED_PRE = "hooks:\n  a-hook.py: {event: PreToolUse, matcher: Bash}\n"
+
+
+def _two_slots(tmp_path: Path, yaml_text: str, stop_command: str) -> Path:
+    """紀錄內的 HOOK_CMD 在 PreToolUse:Bash，另有一筆在 Stop。"""
+    claude_dir = _setup(
+        tmp_path, yaml_text, [], recorded=[HOOK_CMD], files=("hooks/a-hook.py",),
+    )
+    _write(claude_dir / "settings.json", json.dumps({"hooks": {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": HOOK_CMD}]}],
+        "Stop": [{"hooks": [{"type": "command", "command": stop_command}]}],
+    }}))
+    return claude_dir
+
+
+def test_unlisted_script_with_file_keeps_both_entries_and_warns(tmp_path, capsys):
+    claude_dir = _two_slots(tmp_path, "hooks: {}\n", HOOK_CMD)
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert _slots(claude_dir) == [
+        ("PreToolUse", "Bash", HOOK_CMD), ("Stop", "", HOOK_CMD),
+    ]
+    out = capsys.readouterr().out
+    assert "可能過時" in out and "清冊已不列這支" in out
+
+
+def test_excluded_script_reclaims_only_registry_slot(tmp_path):
+    claude_dir = _two_slots(tmp_path, LISTED_PRE, HOOK_CMD)
+    _write(claude_dir / "hooks" / "hook-exclude-list.json",
+           json.dumps({"exclude": ["a-hook.py"]}))
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert _slots(claude_dir) == [("Stop", "", HOOK_CMD)]
+
+
+def test_handwritten_form_in_other_slot_does_not_reclaim_auto_entry(tmp_path):
+    claude_dir = _two_slots(tmp_path, LISTED_PRE, MANUAL_CMD)
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert _slots(claude_dir) == [
+        ("PreToolUse", "Bash", HOOK_CMD), ("Stop", "", MANUAL_CMD),
+    ]
+
+
+def test_dispatch_in_other_slot_keeps_entry_and_warns(tmp_path, capsys):
+    claude_dir = _setup(
+        tmp_path, LISTED_PRE, [], recorded=[HOOK_CMD],
+        dispatch_paths=[".claude/hooks/a-hook.py"], files=("hooks/a-hook.py",),
+    )
+    _write(claude_dir / "settings.json", json.dumps({"hooks": {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": HOOK_CMD}]}],
+    }}))
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert _slots(claude_dir) == [("PreToolUse", "Bash", HOOK_CMD)]
+    assert "hook-dispatcher 在其他事件或 matcher 執行同一支" in capsys.readouterr().out
+
+
+def test_missing_file_reclaims_outside_registry_slot(tmp_path):
+    """腳本檔不存在：紀錄內即收回，不看槽位；紀錄外的手寫項目保留。"""
+    claude_dir = _two_slots(tmp_path, LISTED_PRE, HOOK_CMD)
+    (claude_dir / "hooks" / "a-hook.py").unlink()
+    data = json.loads((claude_dir / "settings.json").read_text(encoding="utf-8"))
+    data["hooks"]["Stop"][0]["hooks"].append({"type": "command", "command": MANUAL_CMD})
+    _write(claude_dir / "settings.json", json.dumps(data))
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert _slots(claude_dir) == [("Stop", "", MANUAL_CMD)]
+
+
+def test_dispatch_same_triple_reclaims_outside_registry_slot(tmp_path, capsys):
+    """dispatch 以同一三元組執行：清冊槽位以外的紀錄項也收回；手寫與其他槽位保留。"""
+    claude_dir = _setup(
+        tmp_path, LISTED_PRE, [], recorded=[HOOK_CMD], files=("hooks/a-hook.py",),
+    )
+    _write(claude_dir / "settings.json", json.dumps({"hooks": {"Stop": [
+        {"hooks": [{"type": "command", "command": c} for c in (HOOK_CMD, MANUAL_CMD)]},
+    ]}}))
+    _write(claude_dir / "hooks" / "hook-dispatch-registry.json", json.dumps(
+        {"groups": {"Stop": {"hooks": [{"path": ".claude/hooks/a-hook.py"}]}}}))
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert _slots(claude_dir) == [("Stop", "", MANUAL_CMD)]
+    assert "可能過時" not in capsys.readouterr().out
+
+
+def test_unrecorded_settings_entry_in_same_slot_reclaims_auto_entry(tmp_path):
+    claude_dir = _setup(
+        tmp_path, LISTED_PRE, [], recorded=[HOOK_CMD], files=("hooks/a-hook.py",),
+    )
+    _write(claude_dir / "settings.json", json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "Bash", "hooks": [
+            {"type": "command", "command": c} for c in (HOOK_CMD, MANUAL_CMD)]},
+    ]}}))
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert _slots(claude_dir) == [("PreToolUse", "Bash", MANUAL_CMD)]
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+def test_empty_registry_value_does_not_raise(tmp_path, preserve):
+    """清冊某支的值為空：不拋例外；同清冊其他支與紀錄項照常處理。"""
+    claude_dir = _setup(
+        tmp_path, LISTED_PRE + "  empty-hook.py:\n  b-hook.py: {event: Stop}\n", [HOOK_CMD],
+        recorded=[HOOK_CMD], files=("hooks/a-hook.py", "hooks/empty-hook.py", "hooks/b-hook.py"),
+    )
+    if preserve:
+        _preserve_settings(claude_dir)
+
+    added = pull.auto_register_hooks(tmp_path)
+
+    assert added == (1 if preserve else 0)
+    assert HOOK_CMD in _commands(claude_dir)
+    assert "empty-hook.py" not in (claude_dir / "settings.json").read_text(encoding="utf-8")
 
 
 def test_corrupt_sync_state_reclaims_nothing_and_is_not_overwritten(tmp_path, capsys):

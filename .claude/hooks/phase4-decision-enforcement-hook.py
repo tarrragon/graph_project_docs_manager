@@ -187,7 +187,7 @@ ERR_MESSAGE_MAP: Dict[str, Tuple[str, str]] = {
         "範例：<!-- PC-093-exempt: baseline-gated:測量結果 84ms，低於 100ms AC 故無需快取 -->",
     ),
     "ticket-tracked-need-id": (
-        "ticket-tracked 類別的 reason 必須含 W{wave}-{seq} 格式 ticket ID 或 issue 編號（#123、owner/repo#123）",
+        "ticket-tracked 類別的 reason 必須含 ticket ID（新舊格式皆可）或 issue 編號（#123、owner/repo#123）",
         "範例：<!-- PC-093-exempt: ticket-tracked:<ticket-id> hook 訊息改善 --> 或 <!-- PC-093-exempt: ticket-tracked:追蹤於 tarrragon/claude#56 -->",
     ),
     "rule-quote-need-path": (
@@ -195,7 +195,7 @@ ERR_MESSAGE_MAP: Dict[str, Tuple[str, str]] = {
         "範例：<!-- PC-093-exempt: rule-quote:引用 .claude/rules/core/decision-trigger-binding.md 規則 1.5 -->",
     ),
     "history-need-anchor": (
-        "history 類別的 reason 必須含 W{wave}-{seq} 格式 ticket ID 或 issue 編號作歷史錨點",
+        "history 類別的 reason 必須含 ticket ID（新舊格式皆可）或 issue 編號作歷史錨點",
         "範例：<!-- PC-093-exempt: history:本段引用 parent W{wave}-{seq} 多視角審查發現作動機脈絡 -->",
     ),
 }
@@ -310,6 +310,15 @@ def build_regex_table() -> List[PhraseRule]:
                 r"本票不處理|不另(?:外)?建票|不(?:在|屬)本票範圍[^\n]{0,10}?無後續",
                 flags,
             ),
+            rationale="未綁 ticket 的延後（PC-093），同行含 ticket ID 豁免",
+            exempt_if_ticket_id_on_line=True,
+        ),
+        # M5: 「留後續」「留待後續」式無 trigger 延後（Phase 4 結論寫留後續卻無票號）。
+        # 同行含 ticket ID 即視為已綁 trigger，不命中。
+        PhraseRule(
+            id="M5",
+            level="BLOCK",
+            pattern=re.compile(r"留(?:待)?後續", flags),
             rationale="未綁 ticket 的延後（PC-093），同行含 ticket ID 豁免",
             exempt_if_ticket_id_on_line=True,
         ),
@@ -686,6 +695,66 @@ def scan_lines_for_phrases(
 
 
 # ============================================================================
+# F2.5: Phase 4「技術債務=發現」未附票號偵測（complete 時阻擋）
+# ============================================================================
+
+TECH_DEBT_FOUND_PATTERN = re.compile(r"技術債務\s*[=＝:：]\s*發現")
+SPAWNED_TICKETS_NONEMPTY = re.compile(
+    r"^spawned_tickets\s*:\s*(?:\[\s*\S.*\]|\n\s*-\s*\S)", re.MULTILINE
+)
+
+TECH_DEBT_UNFILED_MESSAGE = (
+    "[PC-093 阻擋 complete] Phase 4 結論「技術債務=發現」但同行與 spawned_tickets 都沒有票號。\n"
+    "發現須記成後續版本的票（quality-baseline 規則 2、5）。先建票，把票號寫進該行後再 complete：\n"
+    "  ticket create --version <後續版本> --source-ticket {ticket_id} ...\n"
+    "命中:"
+)
+
+
+PHASE4_CONCLUSION_LINE = re.compile(
+    r"^\s*(?:[-*+]\s+)?(?:\*\*)?\s*(?:Phase\s*4\s*評估\s*[:：]|重構需要\s*[=＝:：]|技術債務\s*[=＝:：])"
+)
+
+
+def compute_phase4_conclusion_lines(lines: List[str]) -> set:
+    """Phase 4 結論範圍：只認結論行形態（行首為 Phase 4 評估：／重構需要=／技術債務=，可帶清單符號）。
+
+    章節內的證據行、引述、日誌引文、討論段落不屬結論，不在此範圍。
+    """
+    return {idx for idx, raw in enumerate(lines, start=1) if PHASE4_CONCLUSION_LINE.match(raw)}
+
+
+def find_untracked_tech_debt(lines: List[str]) -> List[Hit]:
+    """回傳 Phase 4 結論範圍內「技術債務=發現」且同行無票號的行；spawned_tickets 有值則整票視為已追蹤。
+
+    跳過 frontmatter、fenced、純註解、Context Bundle、[ref] 行；帶有效 PC-093-exempt marker 的行豁免。
+    """
+    fm_lines = compute_frontmatter_lines(lines)
+    fm_text = "\n".join(lines[i - 1] for i in sorted(fm_lines))
+    if SPAWNED_TICKETS_NONEMPTY.search(fm_text):
+        return []
+    skip = (
+        fm_lines
+        | compute_fenced_block_lines(lines)
+        | compute_comment_placeholder_lines(lines)
+        | compute_context_bundle_lines(lines)
+    )
+    scope = compute_phase4_conclusion_lines(lines)
+    markers = collect_exempt_markers(lines)
+    found: List[Hit] = []
+    for idx, raw in enumerate(lines, start=1):
+        if idx in skip or idx not in scope or REF_LINE_PATTERN.match(raw):
+            continue
+        m = TECH_DEBT_FOUND_PATTERN.search(raw)
+        if not m or TICKET_ID_PATTERN.search(EXEMPT_MARKER_STRIP.sub("", raw)):
+            continue
+        hit = Hit(line_no=idx, rule_id="D1", level="BLOCK", text=m.group())
+        if not is_hit_exempted(hit, markers):
+            found.append(hit)
+    return found
+
+
+# ============================================================================
 # F3 + F4: 豁免解析 + 驗證
 # ============================================================================
 
@@ -1049,10 +1118,10 @@ def format_block_message(
     lines.append("合法豁免 category 白名單（共 {} 項）:".format(len(EXEMPT_CATEGORIES)))
     lines.append("  - tdd-transition  — TDD phase 轉換的合法延後（Phase 1→2→3 規格性過渡）")
     lines.append("  - baseline-gated  — 量化基線觸發條件（reason 須含數字，如『baseline > 100ms 重啟』）")
-    lines.append("  - ticket-tracked  — 引用既有 ticket ID（reason 須含 W{wave}-{seq}，如 source ticket 歷史引用）")
+    lines.append("  - ticket-tracked  — 引用既有 ticket ID（reason 須含 ticket ID，如 source ticket 歷史引用）")
     lines.append("  - user-override   — 用戶明確授權的延後（一般說明 ≥ 10 字）")
     lines.append("  - rule-quote      — 引用 .claude/rules/ 或 .claude/pm-rules/ 規則名稱（reason 須含規則路徑）")
-    lines.append("  - history         — 引用已完成歷史 / 動機脈絡（reason 須含 W{wave}-{seq} ticket ID 作錨點）")
+    lines.append("  - history         — 引用已完成歷史 / 動機脈絡（reason 須含 ticket ID 作錨點）")
     lines.append("  詳見 .claude/references/decision-trigger-binding-details.md「Hook 引用豁免機制」章節")
     lines.append("")
     lines.append("要求對每項做出三選一:")
@@ -1177,20 +1246,47 @@ def main() -> int:
         sys.stderr.write("[phase4-decision-enforcement] 同鏈寫入偵測失敗，略過拆分提示: {}\n".format(exc))
         chain_written = set()
 
+    cli_takes_over = bool(chain_written) and _cli_takes_over(
+        command, input_data.get("cwd") or None, logger
+    )
+
     # 多 ID 寫法逐一判定；任一阻擋即 exit 2（其餘仍照常輸出）
     exit_code = 0
     for ticket_id, mode in targets:
         stale = mode == "residual_gate" and ticket_id in chain_written
-        if _check_ticket(ticket_id, mode, event_name, effort, logger, stale) == 2:
+        if _check_ticket(
+            ticket_id, mode, event_name, effort, logger, stale, stale and cli_takes_over
+        ) == 2:
             exit_code = 2
     return exit_code
 
 
-def _check_ticket(ticket_id, mode, event_name, effort, logger, chain_written=False) -> int:
-    """chain_written：同鏈在 complete 之前寫過本票正文，輸出須附拆分提示。"""
+def _cli_takes_over(command: str, session_dir: Optional[str], logger) -> bool:
+    """CLI 所在 checkout 是否會自行做結案檢查；匯入或判定失敗回 False（照舊阻擋）。"""
+    try:
+        from acceptance_checkers.completion_blockers import cli_enforces_blockers
+
+        return cli_enforces_blockers(command, session_dir)
+    except Exception as exc:  # noqa: BLE001 — 判不出來照舊阻擋
+        logger.warning("同鏈交接判定失敗，照舊阻擋: %s", exc, exc_info=True)
+        sys.stderr.write(
+            "[phase4-decision-enforcement] 同鏈交接判定失敗，照舊阻擋: {}\n".format(exc)
+        )
+        return False
+
+
+def _check_ticket(
+    ticket_id, mode, event_name, effort, logger, chain_written=False, cli_takes_over=False
+) -> int:
+    """chain_written：同鏈在 complete 之前寫過本票正文，輸出須附拆分提示。
+
+    cli_takes_over：技術債務一項交給 CLI 判定，不在此阻擋。
+    """
     if chain_written:
         logger.info("ticket=%s complete 前有同鏈正文寫入，附拆分提示", ticket_id)
-    rc = _scan_ticket(ticket_id, mode, event_name, effort, logger, chain_written)
+    rc = _scan_ticket(
+        ticket_id, mode, event_name, effort, logger, chain_written, cli_takes_over
+    )
     if rc is None:
         if chain_written:
             emit_hook_output(event_name or "PreToolUse", additional_context=CHAIN_WRITE_HINT)
@@ -1198,11 +1294,15 @@ def _check_ticket(ticket_id, mode, event_name, effort, logger, chain_written=Fal
     return rc
 
 
-def _with_hint(msg: str, chain_written: bool) -> str:
+def _with_hint(msg: str, chain_written: bool, note: str = "") -> str:
+    if note:
+        msg = note + "\n\n" + msg
     return msg + "\n\n" + CHAIN_WRITE_HINT if chain_written else msg
 
 
-def _scan_ticket(ticket_id, mode, event_name, effort, logger, chain_written) -> Optional[int]:
+def _scan_ticket(
+    ticket_id, mode, event_name, effort, logger, chain_written, cli_takes_over=False
+) -> Optional[int]:
     """對單一 (ticket_id, mode) 執行掃描與輸出，回傳 0 或 2。
 
     回傳 None：事件相符但未輸出任何訊息，呼叫端可補拆分提示。事件不符的
@@ -1250,13 +1350,33 @@ def _scan_ticket(ticket_id, mode, event_name, effort, logger, chain_written) -> 
         )
     )
 
+    handover_note = ""
+    if mode == "residual_gate":
+        debt = find_untracked_tech_debt(lines)
+        if debt and cli_takes_over:
+            from acceptance_checkers.completion_blockers import CLI_HANDOVER_NOTE
+
+            handover_note = CLI_HANDOVER_NOTE
+            logger.info("ticket=%s %s（技術債務 hits=%d）", ticket_id, handover_note, len(debt))
+        elif debt:
+            sys.stderr.write(
+                TECH_DEBT_UNFILED_MESSAGE.format(ticket_id=ticket_id) + "\n"
+                + "\n".join("  line {}: 「{}」".format(h.line_no, h.text) for h in debt) + "\n"
+            )
+            sys.stderr.flush()
+            logger.info("residual_gate 技術債務=發現且無票號 hits=%d，阻擋 complete", len(debt))
+            return 2
+
     if blocked and mode == "residual_gate":
         # complete 前不以延後話術退件：驗收只審三項固定檢查
         # （verification-framework〈驗收三項固定檢查〉），其餘觀察記到後續版本。
         # 降為警告走 additionalContext，模型看得到，不受 effort 抑制。
         msg = format_block_message(ticket_id, blocked, exempted_hits)
         msg = "[PC-093 警告：complete 前不阻擋] 以下延後話術請建後續版本票或補豁免標記\n" + msg
-        emit_hook_output(event_name or "PreToolUse", additional_context=_with_hint(msg, chain_written))
+        emit_hook_output(
+            event_name or "PreToolUse",
+            additional_context=_with_hint(msg, chain_written, handover_note),
+        )
         logger.info("residual_gate blocked-class hits=%d 降為警告放行", len(blocked))
         return 0
 
@@ -1273,14 +1393,16 @@ def _scan_ticket(ticket_id, mode, event_name, effort, logger, chain_written) -> 
         if warned or info or markers:
             logger.info("effort=low，抑制 warn/info audit 輸出（warned=%d info=%d markers=%d）",
                         len(warned), len(info), len(markers))
-        return None
-
-    if warned or info or markers:
+    elif warned or info or markers:
         msg = format_warn_info_message(warned, info, markers)
         if msg:
             emit_hook_output(event_name or "PostToolUse",
-                             additional_context=_with_hint(msg, chain_written))
+                             additional_context=_with_hint(msg, chain_written, handover_note))
             return 0
+    if handover_note:
+        emit_hook_output(event_name or "PreToolUse",
+                         additional_context=_with_hint(handover_note, chain_written))
+        return 0
     return None
 
 

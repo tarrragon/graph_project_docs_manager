@@ -52,19 +52,20 @@
 ```
 全套件由合併閘門在合併前執行，本任務不跑全套件。
 只跑本票相關測試檔，命令取自〈測試入口〉並附相關測試檔路徑
-（flutter 為 python3 .claude/scripts/run-with-timeout.py 600 -- fvm flutter test <測試檔> --reporter compact）。
+（命令形如 uv run --no-project .claude/scripts/run-with-timeout.py 600 -- <測試命令> <測試檔>；專案有 .fvmrc 時，flutter 與 dart 命令經 fvm 呼叫，見 `.claude/agents/parsley-flutter-developer.md`〈FVM 專案的命令呼叫〉）。
 回報須明寫「局部執行」，列出所跑命令原文與測試檔清單，不得宣稱全套件通過。
 ```
 
-驗收方（acceptance-auditor）在合併前只驗相關測試檔與 `dart analyze`，complete 時（合併後）讀 `.claude/logs/worktree-merge.log` 的 `[合併閘門] 結束｜target main｜分支 <分支>｜commit <sha>｜結果 寫入` 行，不自跑全套件；合併前找不到閘門結果時等合併後再驗。
+驗收方（acceptance-auditor）在合併前只驗相關測試檔與專案的靜態分析命令（依 acceptance-auditor 定義〈測試與分析命令的來源〉取得），complete 時（合併後）讀 `.claude/logs/worktree-merge.log` 的 `[合併閘門] 結束｜target main｜分支 <分支>｜commit <sha>｜結果 寫入` 行，不自跑全套件；合併前找不到閘門結果時等合併後再驗。
 
-**相關測試檔怎麼找**：以被改動物的字面 grep 所有測試目錄，命中的檔全數列入，命中幾個套件就各以該套件的〈測試入口〉跑一次。
+**相關測試檔怎麼找**：先跑 `uv run --no-project <checkout>/.claude/skills/worktree/scripts/test_subset.py --root <checkout> <改動檔 repo 相對路徑...>`，輸出即合併閘門選出的測試檔（`select_test_files` 的參照選檔，加上 `.claude/config/scan-tests.json` 列出的掃描型測試）；再以被改動物的字面 grep 所有測試目錄補漏，兩者聯集全數列入，命中幾個套件就各以該套件的〈測試入口〉跑一次。
 
 | 改動物 | 搜尋鍵 |
 |--------|-------|
 | hook 檔 | hook 檔名（含連字號，測試只能以路徑載入，檔名必出現在測試檔中） |
 | Python 模組 | 模組名（import 路徑）與主要符號名 |
 | 參數或旗標的驗證 | 參數的 Namespace 欄位名與 CLI 旗標名兩種寫法（例：`dedup_checked` 與 `dedup-checked`） |
+| 改函式簽名、替換或移除函式 | 舊函式名（涵蓋 lambda 或 fake 替身、`monkeypatch.setattr` 的字串引數、`patch` 的目標字串；檔名與模組名取不到這些測試）。替身少一個參數、patch 打到已被取代的舊名，路由 `.claude/error-patterns/process-compliance/PC-BAL-061-acceptance-scope-bounded-by-where-files-misses-sibling-mock-drift.md`〈變體：換掉被 patch 的函式，測試仍 setattr 舊名〉 |
 | 輸出字面、錯誤訊息 | 改動前的字面 |
 
 搜尋範圍是所有測試目錄，不只改動檔所在套件：`.claude/hooks/tests`、`.claude/lib/tests`、`.claude/scripts/tests`、`.claude/skills/*/tests`、`.claude/skills/*/ticket_system/tests`。範例：
@@ -116,7 +117,7 @@ set -o pipefail; (cd <pkg> && uv run pytest -q -rfE) 2>&1 | tee <log>; rc=$?; ta
 **Action**：prompt 必須含以下句子（可併入任務段或獨立一行）：
 
 ```
-測試需要逾時上限時，一律經 python3 .claude/scripts/run-with-timeout.py <秒數> -- <命令> 啟動，
+測試需要逾時上限時，一律經 uv run --no-project .claude/scripts/run-with-timeout.py <秒數> -- <命令> 啟動，
 不用 timeout、alarm 加 exec 或背景 sleep 後 kill 單一 PID；禁用 pkill 與 killall。
 終止任何長時間或背景測試後，必須以 pgrep -f <worktree 絕對路徑> 確認無殘留程序，
 並在回報中附上該命令的輸出（無輸出即寫「pgrep 無輸出」）。
@@ -129,11 +130,10 @@ pgrep 有命中時，逐一以 ps -o command= -p <pid> 確認命中的是測試�
 
 驗證依據是程序清單（世界平面），不是代理人對自己動作的記憶；`<worktree 絕對路徑>` 由 PM 在派發時代入實際路徑。
 
-**逾時須經包裝腳本（Why/Consequence）**：逾時當下沒有任何「終止動作」可觸發上述自檢，殘留只能在啟動方式上預防。只對單一程序送訊號的逾時寫法（`alarm` 加 `exec`、背景 `sleep` 後 `kill <pid>`），訊號只送達最上層程序；flutter 工具與 `flutter_tester` 同屬一個程序群組，最上層結束後它們被 launchd 收養並繼續執行。`timeout` 在 macOS 預設環境不存在，照抄即失敗，使用者因此各自改寫成上述單一程序寫法。`pkill`／`killall` 依名稱比對全機程序，會終止其他 worktree 與其他專案的測試。**Action**：逾時一律經 `run-with-timeout.py`（以新程序群組啟動，逾時對整個群組先 TERM 後 KILL，結束碼 124）；事後清理改用 `python3 .claude/scripts/orphan-test-procs.py`（只認定本專案範圍內被收養的測試執行器，以及包裝腳本登記過而包裝腳本已不在的程序群組；預設只列出，加 `--kill` 才終止）。
+**逾時須經包裝腳本（Why/Consequence）**：逾時當下沒有任何「終止動作」可觸發上述自檢，殘留只能在啟動方式上預防。只對單一程序送訊號的逾時寫法（`alarm` 加 `exec`、背景 `sleep` 後 `kill <pid>`），訊號只送達最上層程序；flutter 工具與 `flutter_tester` 同屬一個程序群組，最上層結束後它們被 launchd 收養並繼續執行。`timeout` 在 macOS 預設環境不存在，照抄即失敗，使用者因此各自改寫成上述單一程序寫法。`pkill`／`killall` 依名稱比對全機程序，會終止其他 worktree 與其他專案的測試。**Action**：逾時一律經 `run-with-timeout.py`（以新程序群組啟動，逾時對整個群組先 TERM 後 KILL，結束碼 124）；事後清理改用 `uv run --no-project .claude/scripts/orphan-test-procs.py`（只認定本專案範圍內被收養的測試執行器，以及包裝腳本登記過而包裝腳本已不在的程序群組；預設只列出，加 `--kill` 才終止）。
 
 **pgrep -f 的比對陷阱（Why/Consequence）**：macOS 的 pgrep 預設只排除自身與祖先程序，不排除其他 shell；任何命令列含相同字串的 shell 都會被比對到。兩個各自寫成 `until ! pgrep -f "<樣式>"; do sleep 5; done` 的等待迴圈，命令列都含該樣式，會互相比對到對方而永遠不退出，即使實際的測試早已結束，實例中空等超過 15 小時，代理人已回報「等待背景工作」後長時間無下文。**Action**：命中後以 ps 確認程序身分再判定為殘留；等待程序結束一律綁定已知 PID，PID 不明時先取得 PID（啟動時以 `$!` 記錄），不以樣式比對代替。
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ## tests/ 修改派發 SOP
 
 > **已被取代**：本 SOP 在共用主工作樹以 `git checkout -b` 建 feat branch，違反 `.claude/pm-rules/parallel-dispatch.md`〈禁止在共用主工作樹切換或建立分支（強制）〉。涉及 tests/ 的實作派發改用 `isolation: "worktree"`，派發位置查該檔〈派發位置判準（強制）〉；本節保留為歷史記錄，不再作為派發選項。
@@ -164,7 +164,7 @@ PM 在 main branch 執行：
 git checkout -b feat/<ticket-id>-<short-desc>
 ```
 
-範例：`feat/0.19.0-W1-081-worklogs-root-dynamic` <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+範例：`feat/<ticket-id>-worklogs-root-dynamic`
 
 命名建議：feat 前綴 + 完整 ticket ID + 簡短描述（kebab-case，3-5 字）。
 
@@ -181,11 +181,10 @@ git checkout -b feat/<ticket-id>-<short-desc>
 
 ### 為何不採方案 A（強制 worktree）
 
-worktree CLI 目前有 bug（W1-118 偵測：誤報「基礎分支 main 不存在」），在 W1-118 修復前不可依賴。即便 W1-118 修復，git checkout -b 對於小型 ticket（< 1 day）仍是 lower-overhead 的選擇（無需切目錄、無需後續 worktree merge 步驟）。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+撰寫當時 worktree CLI 有 bug（誤報「基礎分支 main 不存在」），修復前不可依賴。即便修復，git checkout -b 對於小型 ticket（< 1 day）仍是 lower-overhead 的選擇（無需切目錄、無需後續 worktree merge 步驟）。
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ### 實證
 
-PM 試圖直接 Edit tests/unit/scripts/build-version-check.test.js 被 branch-verify-hook 擋下，fallback 到 `git checkout -b feat/0.19.0-W1-081-worklogs-root-dynamic`，完成 Phase 2/3b/4 後 fast-forward merge 回 main，全流程無 friction（5 個 commit fast-forward 整合）。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+PM 試圖直接 Edit tests/unit/scripts/build-version-check.test.js 被 branch-verify-hook 擋下，fallback 到 `git checkout -b feat/<ticket-id>-worklogs-root-dynamic`，完成 Phase 2/3b/4 後 fast-forward merge 回 main，全流程無 friction（5 個 commit fast-forward 整合）。
 
 ---

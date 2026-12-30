@@ -20,12 +20,18 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from lib.sync_conflict_residue import link_target
 from lib.sync_exclude_manifest import should_exclude
 
 SHEBANG_PREFIX = b"#!"
 
 # 走訪時一律跳過的目錄名：git 中繼資料（push 端的 root 是 clone 的 repo 根）
 _ALWAYS_SKIP_DIR_NAMES = frozenset({".git"})
+
+
+def is_shebang_bytes(data: bytes) -> bool:
+    """判斷內容首兩個位元組是否為 shebang（`#!`）。"""
+    return data.startswith(SHEBANG_PREFIX)
 
 
 def has_shebang(path: Path) -> bool:
@@ -39,14 +45,18 @@ def has_shebang(path: Path) -> bool:
     """
     try:
         with path.open("rb") as handle:
-            return handle.read(len(SHEBANG_PREFIX)) == SHEBANG_PREFIX
+            return is_shebang_bytes(handle.read(len(SHEBANG_PREFIX)))
     except OSError:
         # 讀不到的檔案不屬判定對象（不改其權限），略過
         return False
 
 
 def _is_skipped(item: Path, rel: Path) -> bool:
-    return item.name in _ALWAYS_SKIP_DIR_NAMES or item.is_symlink() or should_exclude(rel)
+    return (
+        item.name in _ALWAYS_SKIP_DIR_NAMES
+        or link_target(item) is not None
+        or should_exclude(rel)
+    )
 
 
 def iter_shebang_files(root: Path):

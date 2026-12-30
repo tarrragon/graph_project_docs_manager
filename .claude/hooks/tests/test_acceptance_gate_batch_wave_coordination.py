@@ -93,7 +93,7 @@ def test_wave_with_unpaired_coordination_denied(gate, logger, tmp_path, monkeypa
     assert exc.value.code == gate.EXIT_BLOCK
     out = json.loads(capsys.readouterr().out)
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert "complete 被阻擋" in out["hookSpecificOutput"]["additionalContext"]
+    assert "complete 被阻擋" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_wave_without_coordination_allowed(gate, logger, tmp_path, monkeypatch, capsys):
@@ -129,7 +129,7 @@ def test_parent_with_unpaired_coordination_child_denied(gate, logger, tmp_path, 
     assert exc.value.code == gate.EXIT_BLOCK
     out = json.loads(capsys.readouterr().out)
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert "complete 被阻擋" in out["hookSpecificOutput"]["additionalContext"]
+    assert "complete 被阻擋" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_parent_without_coordination_child_allowed(gate, logger, tmp_path, monkeypatch):

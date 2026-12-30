@@ -1,8 +1,8 @@
 # 工作日誌撰寫方法論
 
-**版本**: v2.0.0
+**版本**: v2.0.1
 **建立日期**: 2026-01-10
-**最後更新**: 2026-03-31
+**最後更新**: 2026-12-30
 **核心原則**: 工具相容性優先，純文字狀態標記，進度即時記錄
 
 ---
@@ -212,7 +212,7 @@ byte index 2 is not a char boundary; it is inside '⏳' (bytes 0..3) of `⏳ |`
 
 | 欄位 | 說明 | 範例 |
 |------|------|------|
-| Ticket ID | 版本號-階段-序號 | `{version}-W{wave}-{seq}` |
+| Ticket ID | 完整票號，由 CLI 配發 | `<標籤>-<流水號>` |
 | Action | 動詞（Analyze/Design/Fix/Implement） | `Analyze` |
 | Target | 修改目標 | `Widget 測試基礎設施` |
 | Agent | 執行代理人 | `sage-test-architect` |

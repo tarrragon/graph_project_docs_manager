@@ -79,6 +79,12 @@ INDEX_TRIPWIRE_LOG_NAME = "index-tripwire"
 # 不致讓呼叫端無限等待。與 worktree-auto-commit-hook / ticket git_ops 兩份私有複本一致。
 TERMINATE_GRACE_SECONDS = 5
 
+# 沒有 os.killpg 的平台以 taskkill 終止行程樹；命令本身的逾時上限
+TASKKILL_TIMEOUT_SECONDS = 10
+
+# 強制終止之後等行程消失的上限；兩種終止方式都失敗時不無限等待
+FORCED_EXIT_WAIT_SECONDS = 10
+
 # 跨專案豁免清單（原建立於 branch-verify-hook.py，已移至此處作 SSOT）：
 # 當目標檔案/檔案不在本專案 repo 時，使用通用清單，不套用 .claude/、docs/ 等本專案約定。
 # 供 branch-verify-hook.py（Edit/Write 路徑）與 bash-git-protected-branch-guard-hook.py
@@ -247,12 +253,102 @@ def run_git_command(
         return False, "git command not found"
     except Exception as e:
         error_msg = str(e)
-        print(f"[Error] git command failed: {error_msg}", file=sys.stderr)
+        print(f"[Error] git {args[0] if args else ''} 失敗: {error_msg}", file=sys.stderr)
         return False, error_msg
 
 
+def run_git_command_bytes(
+    args: list[str],
+    cwd: Optional[str] = None,
+    timeout: int = 10
+) -> tuple[bool, bytes | str]:
+    """
+    執行 git 命令並以 bytes 返回 stdout（讀檔案內容用，內容可能不是 UTF-8）
+
+    與 run_git_command 的差異：不帶 text=True，成功時回傳原始 bytes（不去尾端
+    換行），由呼叫端決定解碼；失敗時回傳 str（stderr 以 utf-8 errors=replace
+    解碼後 strip）。結束碼非 0 靜默（新增檔的改前側等屬正常情形）；逾時與泛用
+    例外另寫 stderr 一行，帶子命令與參數（含路徑）。
+
+    Returns:
+        tuple[bool, bytes | str]: 成功 (True, bytes)；失敗 (False, 錯誤訊息 str)
+    """
+    command_text = " ".join(args)
+    try:
+        result = subprocess.run(
+            ["git", "--no-optional-locks", "-c", "core.quotepath=false"] + args,
+            cwd=cwd,
+            capture_output=True,
+            timeout=timeout
+        )
+        if result.returncode == 0:
+            return True, result.stdout
+        return False, result.stderr.decode("utf-8", errors="replace").strip()
+    except subprocess.TimeoutExpired:
+        message = f"Command timed out after {timeout}s"
+    except FileNotFoundError:
+        return False, "git command not found"
+    except Exception as e:
+        message = str(e)
+    print(f"[Error] git {command_text} 失敗: {message}", file=sys.stderr)
+    return False, message
+
+
+_SETTINGS_REL_PATH = ".claude/settings.json"
+
+
+def decode_git_text(raw: bytes, label: Optional[str] = None) -> str:
+    """把 run_git_command_bytes 取得的內容解成文字，正規化與 run_git_command 一致
+    （換行統一為 \\n、去除尾端換行）。
+
+    無法以 UTF-8 解碼時回空字串（fail-open：略過該檔的內容檢查）。label 為
+    路徑時另寫 stderr 一行 `[Info] 略過內容檢查：二進位檔 <path>`；label 為 None
+    （呼叫端自行處理回退）或為 .claude/settings.json（由語法檢查阻擋，不是略過）
+    時不輸出。
+    """
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        if label is not None and label != _SETTINGS_REL_PATH:
+            print(f"[Info] 略過內容檢查：二進位檔 {label}", file=sys.stderr)
+        return ""
+    return text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+
+
+def terminate_process_tree(pid: int) -> None:
+    """在沒有行程群組的平台（Windows）強制終止整棵行程樹。
+
+    taskkill 找不到、逾時或結束碼非 0 時退回 os.kill(pid, SIGTERM)（Windows 上等於
+    TerminateProcess，只終止 pid 本身）。終止失敗只寫 stderr，不拋例外。
+    此路徑沒有寬限期，被終止的 git 可能留下 index.lock。
+    """
+    try:
+        result = subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(pid)],
+            capture_output=True,
+            timeout=TASKKILL_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        reason = str(e)
+    else:
+        if result.returncode == 0:
+            return
+        reason = f"exit {result.returncode}"
+    print(f"[Warning] taskkill {pid} failed: {reason}; falling back to os.kill", file=sys.stderr)
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError as e:
+        print(f"[Warning] os.kill {pid} failed (process may be gone): {e}", file=sys.stderr)
+
+
 def _signal_process_group(proc, sig) -> None:
-    """對 proc 的行程群組送訊號；行程已結束或群組不存在時寫 stderr 後返回。"""
+    """對 proc 的行程群組送訊號；行程已結束或群組不存在時寫 stderr 後返回。
+
+    沒有 os.killpg 的平台忽略 sig，直接強制終止行程樹。
+    """
+    if not hasattr(os, "killpg"):
+        terminate_process_tree(proc.pid)
+        return
     try:
         os.killpg(proc.pid, sig)
     except ProcessLookupError:
@@ -331,6 +427,23 @@ def _forward_sigterm_to_group():
             _hand_back(signum, frame)
 
 
+def _terminate_and_wait(proc, grace) -> bool:
+    """先溫和、後強制終止 proc；強制終止後仍未結束時寫 stderr 並回傳 False。"""
+    _signal_process_group(proc, signal.SIGTERM)
+    try:
+        proc.wait(timeout=grace)
+        return True
+    except subprocess.TimeoutExpired:
+        # Windows 沒有 SIGKILL；該平台的訊號值不被使用
+        _signal_process_group(proc, getattr(signal, "SIGKILL", signal.SIGTERM))
+    try:
+        proc.wait(timeout=FORCED_EXIT_WAIT_SECONDS)
+        return True
+    except subprocess.TimeoutExpired:
+        print(f"[Warning] process {proc.pid} still running after forced termination; not waiting", file=sys.stderr)
+        return False
+
+
 def run_with_graceful_timeout(args, timeout, grace=None, **popen_kwargs):
     """執行子程序並在逾時時先 SIGTERM、寬限後才 SIGKILL。
 
@@ -344,27 +457,32 @@ def run_with_graceful_timeout(args, timeout, grace=None, **popen_kwargs):
     一律以 start_new_session=True 啟動（自成行程群組）；逾時對整個群組先 SIGTERM、
     寬限後 SIGKILL，孫程序（如 git 的 filter 子行程）一併終止。逾時後只等行程本身
     結束，不等輸出管線 EOF（孫程序可能仍握著管線）。
+    沒有行程群組的平台（無 os.killpg）沒有寬限期：逾時即以 terminate_process_tree
+    強制終止，git 可能留下 index.lock。
+    強制終止後 FORCED_EXIT_WAIT_SECONDS 秒仍未結束時不再等待，照常拋 TimeoutExpired，行程留在背景。
     """
     if grace is None:
         grace = TERMINATE_GRACE_SECONDS
     input_text = popen_kwargs.pop("input", None)
     stdin = subprocess.PIPE if input_text is not None else None
     popen_kwargs["start_new_session"] = True
-    with _forward_sigterm_to_group() as forwarder, subprocess.Popen(
-        args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_kwargs
-    ) as proc:
-        forwarder.attach(proc)
+    with _forward_sigterm_to_group() as forwarder:
+        proc = subprocess.Popen(
+            args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_kwargs
+        )
+        exited = True
         try:
-            out, err = proc.communicate(input_text, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            _signal_process_group(proc, signal.SIGTERM)
+            forwarder.attach(proc)
             try:
-                proc.wait(timeout=grace)
+                out, err = proc.communicate(input_text, timeout=timeout)
             except subprocess.TimeoutExpired:
-                _signal_process_group(proc, signal.SIGKILL)
-                proc.wait()
-            raise
-        return subprocess.CompletedProcess(args, proc.returncode, out, err)
+                exited = _terminate_and_wait(proc, grace)
+                raise
+            return subprocess.CompletedProcess(args, proc.returncode, out, err)
+        finally:
+            # Popen 的 with 離開時會無上限等待，行程仍在時也關不掉讀取中的管線，故不經過它
+            if exited:
+                proc.__exit__(*sys.exc_info())
 
 
 def parse_name_status_z(output: str) -> list[tuple[str, Optional[str], str]]:
@@ -386,6 +504,49 @@ def parse_name_status_z(output: str) -> list[tuple[str, Optional[str], str]]:
             continue
         entries.append((status, paths[0] if path_count == 2 else None, paths[-1]))
     return entries
+
+
+# 合併 commit 取相對第一親代的 diff。不用 --diff-merges=first-parent：它需要
+# git 2.31，框架支援下限是 2.28。
+_FIRST_PARENT_DIFF_ARGS = ["-m", "--first-parent"]
+# -m 的輸出格式受使用者的 log.diffMerges 影響（combined／off 會讓乾淨合併回空），
+# 釘為 separate；不認得此鍵的舊版 git 忽略之。
+_PIN_DIFF_MERGES = ["-c", "log.diffMerges=separate"]
+
+
+def list_commit_files(repo: Path, rev: str = "HEAD") -> Optional[list[str]]:
+    """取得單一 commit 的變更檔清單（合併 commit 取相對第一親代者）。
+
+    Returns:
+        list[str] - 相對 repo root 的原始路徑；空 commit 為空清單。
+        None - git 失敗。呼叫端須與空清單分開處理，不可當成沒有變更。
+    """
+    success, output = run_git_command(
+        [*_PIN_DIFF_MERGES, "show", "--name-only", "-z", "--pretty=format:",
+         *_FIRST_PARENT_DIFF_ARGS, rev],
+        cwd=str(repo),
+        timeout=5,
+    )
+    if not success:
+        return None
+    # -z：以 NUL 分隔原始路徑，不受 quotepath 加引號/跳脫影響
+    return [path for path in output.split("\0") if path]
+
+
+def commit_added_lines_diff(repo: Path, path: str, rev: str = "HEAD") -> Optional[str]:
+    """取得單一 commit 對 path 的 --unified=0 diff（合併 commit 取相對第一親代者）。
+
+    Returns:
+        str - diff 文字；該 commit 未改動 path 時為空字串。
+        None - git 失敗。
+    """
+    success, output = run_git_command(
+        [*_PIN_DIFF_MERGES, "show", "--unified=0", "--pretty=format:",
+         *_FIRST_PARENT_DIFF_ARGS, rev, "--", path],
+        cwd=str(repo),
+        timeout=5,
+    )
+    return output if success else None
 
 
 def get_current_branch(cwd: Optional[str] = None) -> Optional[str]:

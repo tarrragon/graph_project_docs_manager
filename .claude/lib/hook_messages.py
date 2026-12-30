@@ -17,8 +17,8 @@ Hook 系統訊息常數模組 - 集中管理所有 Hook 的使用者訊息
   backward-compatible alias 仍在此模組可用（見下方）
 
 MemoryTriageMessages（memory 分流指引）
-定義於獨立模組 lib/memory_triage_messages.py，三個消費端（本模組不在其
-中）平行 import，非本模組職責，故不在此 re-export。
+定義於獨立模組 lib/memory_triage_messages.py，消費端（本模組不在其
+中）各自 import，非本模組職責，故不在此 re-export。
 """
 
 from typing import List
@@ -52,9 +52,8 @@ class GateMessages:
     # Command Entrance Gate Hook
     # ========================================================================
 
-    COMMAND_GATE_START = "Command Entrance Gate Hook 啟動（阻塞式）"
+    COMMAND_GATE_START = "Command Entrance Gate Hook 啟動（引導式）"
     COMMAND_GATE_COMPLETE = "Command Entrance Gate Hook 檢查完成：允許執行"
-    COMMAND_GATE_BLOCKED = "Command Entrance Gate Hook：開發命令驗證失敗，阻止執行"
 
     TICKET_NOT_FOUND_ERROR = """錯誤：未找到待處理的 Ticket
 
@@ -109,17 +108,6 @@ class GateMessages:
   2. 使用 `/ticket track query {ticket_id}` 查看當前 Ticket
 
 詳見: .claude/pm-rules/decision-tree.md"""
-
-    TICKET_STATUS_UNKNOWN_ERROR = """錯誤：Ticket {ticket_id} 狀態不明 ({status})
-
-為什麼阻止執行：
-  Ticket 狀態應為 pending 或 in_progress，其他狀態不可執行操作。
-
-建議操作:
-  使用 `/ticket track query {ticket_id}` 查看詳細資訊，
-  或聯繫專案管理員。
-
-詳見: .claude/rules/flows/ticket-lifecycle.md"""
 
     TICKET_RELEVANCE_WARNING = """
 ============================================================
@@ -648,7 +636,7 @@ class ValidationMessages:
 
 建議: 改用 git -C <abs>（git 操作首選，完全不換 cwd）或子 shell (cd ... && ...)
 
-理由: 本環境 zsh 有 chpwd hook，裸 cd 觸發 ls 淹沒工具結果，是 confabulation 觸發鏈第 1 環
+理由: 環境沒有設定 CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1，主線程的 cd 會延續到之後的 Bash 呼叫，後續相對路徑改以新目錄解析（IMP-008）
 詳情: 參考 .claude/rules/core/bash-tool-usage-rules.md 規則一"""
 
     # ========================================================================

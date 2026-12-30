@@ -43,13 +43,11 @@ def test_wave_completion_reminder_content():
     reminder = AskUserQuestionReminders.WAVE_COMPLETION_REMINDER
 
     required_keywords = [
-        "Wave 完成審查",
-        "情境 C",
+        "場景 #3",
         "/parallel-evaluation",
-        "情境 C1",
-        "情境 C2",
         "/version-release check",
-        "AskUserQuestion",
+        "由執行者判定並在回覆寫明",
+        "發布本身交用戶",
     ]
 
     for keyword in required_keywords:
@@ -57,36 +55,22 @@ def test_wave_completion_reminder_content():
             f"WAVE_COMPLETION_REMINDER 缺少必需的內容: {keyword}"
 
 
-def test_wave_completion_reminder_format():
-    """驗證 WAVE_COMPLETION_REMINDER 格式正確"""
-    reminder = AskUserQuestionReminders.WAVE_COMPLETION_REMINDER
-
-    assert "=" * 60 in reminder, \
-        "WAVE_COMPLETION_REMINDER 缺少標準的分隔線"
-
-    assert "[Step 1]" in reminder, "WAVE_COMPLETION_REMINDER 缺少 [Step 1]"
-    assert "[Step 2]" in reminder, "WAVE_COMPLETION_REMINDER 缺少 [Step 2]"
-
-
-def test_commit_handoff_reminder_unchanged():
-    """驗證 COMMIT_HANDOFF_REMINDER 保持不變（回歸測試）"""
+def test_commit_handoff_reminder_asks_to_record_error_pattern():
+    """一般 commit 的提醒含場景 #16 與 #11"""
     reminder = AskUserQuestionReminders.COMMIT_HANDOFF_REMINDER
 
-    assert "情境 A" in reminder
-    assert "情境 B" in reminder
-    assert "情境 C" in reminder
     assert "#16" in reminder
     assert "#11" in reminder
+    assert "錯誤模式" in reminder
 
 
-def test_commit_handoff_skip16_reminder_unchanged():
-    """驗證 COMMIT_HANDOFF_SKIP16_REMINDER 保持不變（回歸測試）"""
+def test_commit_handoff_skip16_reminder_omits_error_pattern():
+    """維護類 commit 的提醒只含場景 #11"""
     reminder = AskUserQuestionReminders.COMMIT_HANDOFF_SKIP16_REMINDER
 
-    assert "情境 A" in reminder
-    assert "情境 B" in reminder
-    assert "情境 C" in reminder
     assert "#11" in reminder
+    assert "#16" not in reminder
+    assert "錯誤模式" not in reminder
 
 
 def test_backward_compatibility_alias():

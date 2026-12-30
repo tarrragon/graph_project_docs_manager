@@ -19,10 +19,17 @@ if __name__ == "__main__":
 
 
 import argparse
+import logging
+import re
+import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from ticket_system.lib.list_args import expand_list_arg
+from ticket_system.lib.list_args import (
+    expand_list_arg,
+    pipe_separated_items,
+    pipe_separator_hint,
+)
 from ticket_system.lib import git_utils, ticket_loader
 from ticket_system.lib.constants import (
     STATUS_PENDING,
@@ -33,6 +40,7 @@ from ticket_system.lib.constants import (
 from ticket_system.lib.file_lock import file_lock
 from ticket_system.lib.precondition import require_in_progress
 from ticket_system.lib.messages import (
+    ErrorEnvelope,
     ErrorMessages,
     InfoMessages,
     format_error,
@@ -46,6 +54,7 @@ from ticket_system.lib.command_lifecycle_messages import (
 from ticket_system.lib.ticket_loader import get_ticket_path
 from ticket_system.lib.who_history import record_who_change
 from ticket_system.lib.scope_sync_hint import print_scope_sync_hint, read_scope_value
+from ticket_system.lib.section_locator import find_section
 from ticket_system.lib.ticket_ops import (
     load_and_validate_ticket,
     resolve_ticket_path,
@@ -168,20 +177,54 @@ def _sync_where_files(where_dict: Dict[str, Any], new_value: Any) -> Optional[li
 
 
 def _apply_hook_template_to_ticket(ticket: Dict[str, Any], files: Optional[list]) -> bool:
-    """set-where 寫入的 files 觸及 hook 本體時，於 ticket 追加 acceptance 模板。
+    """依 set-where 寫入的 files 追加或撤回 hook acceptance 模板。
 
+    觸及 hook 本體且票型適用時追加；否則撤回仍未填寫的模板條目。
     回傳是否觸及（呼叫端據此在鎖外印出提醒）。
     """
-    from ticket_system.commands.create import apply_hook_acceptance_template
+    from ticket_system.commands.create import (
+        _load_hook_protection_checker,
+        apply_hook_acceptance_template,
+        withdraw_unfilled_hook_templates,
+    )
 
     how_field = ticket.get("how")
     how_strategy = str(how_field.get("strategy") or "") if isinstance(how_field, dict) else ""
     new_acceptance, touches = apply_hook_acceptance_template(
-        files or [], ticket.get("acceptance"), how_strategy
+        files or [], ticket.get("acceptance"), how_strategy, ticket_type=ticket.get("type")
     )
     if touches:
         ticket["acceptance"] = new_acceptance
+    elif _load_hook_protection_checker() is not None:
+        # checker 不可用時的「未觸及」不代表真的未觸及，故不撤回
+        kept, removed = withdraw_unfilled_hook_templates(ticket.get("acceptance"))
+        if removed:
+            ticket["acceptance"] = kept
+            print(
+                "[INFO] where.files 不觸及 hook 範圍或票型不適用，"
+                f"已撤回未填的 hook 驗收範本 {removed} 條"
+            )
     return touches
+
+
+def _warn_hook_inventory_format(ticket: Dict[str, Any], strategy: str) -> None:
+    """hook 類票寫入 how.strategy 後，盤點表格式不符 gate 時寫 stderr 警告（不阻擋）。
+
+    適用條件是 gate 的 requires_hook_evidence。
+    """
+    from ticket_system.commands.create import (
+        _load_hook_protection_checker,
+        describe_path_inventory_problem,
+    )
+
+    checker = _load_hook_protection_checker()
+    if checker is None:
+        return
+    if not checker.requires_hook_evidence(ticket, logging.getLogger(__name__)):
+        return
+    problem = describe_path_inventory_problem(checker, strategy)
+    if problem:
+        sys.stderr.write(problem)
 
 
 def _get_str_arg(args: argparse.Namespace, name: str) -> Optional[str]:
@@ -198,6 +241,46 @@ def _get_str_arg(args: argparse.Namespace, name: str) -> Optional[str]:
 def _parse_comma_list(value: str) -> list:
     """將逗號分隔字串解析為去除前後空白後的清單（供 --files 明確輸入使用）。"""
     return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _check_strategy_drop(
+    args: argparse.Namespace, ticket: Dict[str, Any], new_strategy: Any
+) -> tuple:
+    """進行中票改寫 how.strategy 刪掉既有句子時要求 --confirm-drop。
+
+    須在改寫 ticket["how"] 之前呼叫。回傳 (refused, confirmed_drop)：refused 為真時
+    呼叫端不得寫入；confirmed_drop 為 (理由, 被刪句子)，無刪句時為 None。
+    """
+    if ticket.get("status") != "in_progress":
+        return False, None
+    from ticket_system.lib import overwrite_guard
+
+    how = ticket.get("how")
+    old_strategy = how.get("strategy") if isinstance(how, dict) else how
+    items = overwrite_guard.dropped_sentences(old_strategy, new_strategy)
+    reason = overwrite_guard.normalize_reason(getattr(args, "confirm_drop", None))
+    if overwrite_guard.refuse_unconfirmed_drop(args.ticket_id, "set-how", items, reason):
+        return True, None
+    return False, (reason, items) if items else None
+
+
+def _record_strategy_drop(ticket: Dict[str, Any], confirmed_drop: Optional[tuple]) -> None:
+    """寫檔前把刪句紀錄併入 body，使紀錄與欄位改動同一次提交。"""
+    if not confirmed_drop:
+        return
+    from ticket_system.lib import overwrite_guard
+
+    ticket["_body"] = overwrite_guard.append_contract_record(
+        ticket.get("_body", ""), "set-how", *confirmed_drop
+    )
+
+
+def _log_strategy_drop(ticket_id: str, confirmed_drop: Optional[tuple]) -> None:
+    if not confirmed_drop:
+        return
+    from ticket_system.lib import overwrite_guard
+
+    overwrite_guard.write_overwrite_log(ticket_id, "set-how", len(confirmed_drop[1]), confirmed=True)
 
 
 def _execute_set_dict_subfields(
@@ -222,6 +305,13 @@ def _execute_set_dict_subfields(
         ticket, error = load_and_validate_ticket(version, args.ticket_id)
         if error:
             return 1
+
+        confirmed_drop = None
+        new_strategy = subfields.get("strategy", value)
+        if field_name == "how" and new_strategy is not None:
+            refused, confirmed_drop = _check_strategy_drop(args, ticket, new_strategy)
+            if refused:
+                return 1
 
         subkey = DICT_FIELD_SUBKEY[field_name]
         existing = ticket.get(field_name)
@@ -248,8 +338,10 @@ def _execute_set_dict_subfields(
             _apply_hook_template_to_ticket(ticket, applied["files"])
         )
 
+        _record_strategy_drop(ticket, confirmed_drop)
         ticket_path = resolve_ticket_path(ticket, version, args.ticket_id)
         ticket_loader.save_ticket(ticket, ticket_path)
+        _log_strategy_drop(args.ticket_id, confirmed_drop)
         commit_failed = git_utils.commit_ticket_md_reporting(
             f"set-{field_name}", str(ticket_path), args.ticket_id,
             "where.files" if field_name == "where" and "files" in applied else field_name,
@@ -264,6 +356,8 @@ def _execute_set_dict_subfields(
         from ticket_system.commands.create import print_hook_ticket_reminder
 
         print_hook_ticket_reminder()
+    if field_name == "how" and "strategy" in applied:
+        _warn_hook_inventory_format(ticket, applied["strategy"])
 
     # 目錄級 where.files 宣告 WARNING（PC-BAL-040）：--files 子欄位路徑不經過
     # execute_set_field 的 _sync_where_files 啟發式，需在此另行檢查。
@@ -279,7 +373,17 @@ def _execute_set_dict_subfields(
         for missing in missing_where_paths(get_project_root(), applied["files"]):
             print(format_warning(CreateMessages.WHERE_PATH_NOT_FOUND_WARNING, path=missing))
         print_scope_sync_hint(ticket, "where.files", args.ticket_id, prior_files)
+        _print_no_write_entry_hint(ticket_type, applied["files"])
     return git_utils.EXIT_AUTO_COMMIT_FAILED if commit_failed else 0
+
+
+def _print_no_write_entry_hint(ticket_type: Optional[str], files: List[str]) -> None:
+    """以寫入後的 where.files 判定是否無寫入條目，有則輸出提示。"""
+    from ticket_system.lib.file_conflict import no_write_entry_hint
+
+    hint = no_write_entry_hint({"type": ticket_type, "where": {"files": files}})
+    if hint:
+        print(hint)
 
 
 def execute_get_field(
@@ -342,6 +446,30 @@ def execute_get_field(
     return 0
 
 
+def _sync_task_summary(ticket: Dict[str, Any], old_what: Any, new_what: str) -> Optional[bool]:
+    """set-what 後把內文 Task Summary 同步為新 what。
+
+    Returns:
+        True 已換成新值；False 內文與舊 what 不同（人工改寫過），未覆寫；
+        None 沒有該章節或內文已是新值。
+    """
+    body = ticket.get("_body", "")
+    section = find_section(body, "Task Summary")
+    if not section.found:
+        return None
+
+    current = section.content.strip()
+    new_text = new_what.strip()
+    if current == new_text:
+        return None
+    if not current or current != str(old_what or "").strip():
+        return False
+
+    content = section.content.replace(current, new_text, 1)
+    ticket["_body"] = body[:section.content_start] + content + body[section.end:]
+    return True
+
+
 def execute_set_field(
     args: argparse.Namespace,
     version: str,
@@ -394,6 +522,12 @@ def execute_set_field(
         if isinstance(prior_scope, list):
             prior_scope = list(prior_scope)
 
+        confirmed_drop = None
+        if actual_field_name == "how":
+            refused, confirmed_drop = _check_strategy_drop(args, ticket, new_value)
+            if refused:
+                return 1
+
         # 更新欄位：dict 型欄位僅更新子欄位
         synced_files: Optional[list] = None
         if actual_field_name in DICT_FIELD_SUBKEY:
@@ -427,9 +561,17 @@ def execute_set_field(
             _apply_hook_template_to_ticket(ticket, synced_files)
         )
 
+        summary_synced = (
+            _sync_task_summary(ticket, prior_scope, new_value)
+            if actual_field_name == "what"
+            else None
+        )
+
         # 儲存
+        _record_strategy_drop(ticket, confirmed_drop)
         ticket_path = resolve_ticket_path(ticket, version, args.ticket_id)
         ticket_loader.save_ticket(ticket, ticket_path)
+        _log_strategy_drop(args.ticket_id, confirmed_drop)
 
         # 所有 set-* 欄位寫入預設自動提交：未提交的票檔會在後續 merge／restore／
         # 他方裸 commit 時遺失或被混入。where 路徑型輸入的範圍宣告變更以
@@ -441,6 +583,14 @@ def execute_set_field(
         )
 
     print(format_info(InfoMessages.FIELD_UPDATED, ticket_id=args.ticket_id, field_name=actual_field_name))
+    if summary_synced:
+        print("   內文 Task Summary 已同步")
+    elif summary_synced is False:
+        print(
+            f"[WARNING] {args.ticket_id} 的內文 Task Summary 與改寫前的 what 不同，未覆寫。"
+            f"要改成新的 what 時執行：ticket track append-log {args.ticket_id} "
+            '--section "Task Summary" --replace --force "<內容>"'
+        )
     if synced_files is None:
         print(f"   新值: {new_value}")
         if actual_field_name == "where":
@@ -474,6 +624,9 @@ def execute_set_field(
         # where.files 路徑存在性 WARNING：set-where 路徑型輸入同上，僅警告不阻擋。
         for missing in missing_where_paths(get_project_root(), synced_files):
             print(format_warning(CreateMessages.WHERE_PATH_NOT_FOUND_WARNING, path=missing))
+        _print_no_write_entry_hint(ticket.get("type"), synced_files)
+    if actual_field_name == "how":
+        _warn_hook_inventory_format(ticket, new_value)
     if actual_field_name in ("title", "what") or synced_files is not None:
         print_scope_sync_hint(ticket, scope_key, args.ticket_id, prior_scope)
     return git_utils.EXIT_AUTO_COMMIT_FAILED if commit_failed else 0
@@ -550,6 +703,59 @@ def execute_get_where(args: argparse.Namespace, version: str) -> int:
     return execute_get_field(args, version, "where")
 
 
+# 位置參數項目以副檔名結尾（容許 ::read／::write 後綴）即視為帶路徑特徵
+_TRAILING_EXTENSION_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}(::(read|write))?$")
+
+
+def _has_path_trait(value: str) -> bool:
+    """任一逗號分隔項目含斜線或以副檔名結尾。"""
+    return any(
+        "/" in item or _TRAILING_EXTENSION_RE.search(item)
+        for item in expand_list_arg(value)
+    )
+
+
+def _check_where_input(
+    ticket_id: str,
+    value: Optional[str],
+    layer: Optional[str],
+    files_raw: Any,
+    version_arg: Optional[str] = None,
+) -> Optional[ErrorEnvelope]:
+    """set-where 的輸入判定；回傳拒絕原因，可寫入時回傳 None。--layer 的值不檢查。"""
+    def reject(errno: str, hint: str) -> ErrorEnvelope:
+        return ErrorEnvelope(
+            component="set-where", action="validate_where", errno=errno, hint=hint
+        )
+
+    piped = [raw for raw in (value, files_raw) if pipe_separated_items(raw)]
+    if piped:
+        chunks = [c for raw in piped for c in ([raw] if isinstance(raw, str) else raw)]
+        command = f"ticket track set-where {ticket_id} --files"
+        trailing = f' --layer "{layer}"' if layer is not None else ""
+        if version_arg is not None:
+            trailing += f" --version {version_arg}"
+        return reject(
+            "WHERE_PIPE_SEPARATOR", pipe_separator_hint(chunks, command, trailing)
+        )
+    if value is None:
+        return None
+    if _parse_where_path_entries(value) is None:
+        if _has_path_trait(value):
+            return reject(
+                "WHERE_VALUE_AMBIGUOUS",
+                f"無法判定為路徑清單：{value}。路徑請改用 --files \"<以逗號分隔的清單>\"；"
+                "要設定架構層級請用 --layer \"<層級>\"",
+            )
+    elif files_raw is not None and layer is None:
+        return reject(
+            "WHERE_VALUE_CONFLICT",
+            f"位置參數是路徑清單，又另外給了 --files：{value}。路徑請合併寫進 --files；"
+            "要設定架構層級請用 --layer \"<層級>\"",
+        )
+    return None
+
+
 def execute_set_where(args: argparse.Namespace, version: str) -> int:
     """設定 Ticket 的 where 欄位（整體覆寫 value 或子欄位 --layer/--files）。
 
@@ -568,6 +774,16 @@ def execute_set_where(args: argparse.Namespace, version: str) -> int:
     layer = _get_str_arg(args, "layer")
     files_arg = getattr(args, "files", None)
     files_raw = files_arg if isinstance(files_arg, (str, list)) else None
+    rejection = _check_where_input(
+        args.ticket_id,
+        _get_str_arg(args, "value"),
+        layer,
+        files_raw,
+        _get_str_arg(args, "version"),
+    )
+    if rejection is not None:
+        print(format_error(rejection))
+        return 1
     if layer is None and files_raw is None:
         if getattr(args, "value", None) is None:
             print(format_error(ErrorMessages.MISSING_FIELD_VALUE, ticket_id=args.ticket_id, field_name="where"))

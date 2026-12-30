@@ -11,6 +11,7 @@ Dispatch 骨架純組裝邏輯（不依賴 filelock，供 CLI 與測試共用）
 本模組的 `build_skeleton`，兩者量測的是同一份程式碼路徑。
 """
 
+import re
 from pathlib import Path
 
 # --dry-run 輸出首行浮水印（3-F M-7）。正式骨架（SKELETON_TEMPLATE_* 與
@@ -26,13 +27,22 @@ DRY_RUN_WATERMARK = "[DRY-RUN 未落票]"
 SKELETON_TEMPLATE_NORMAL = """Ticket: {ticket_id}
 ## 任務
 {task_summary}
-讀取 ticket：`ticket track full {ticket_id}`
+讀取 ticket：`ticket track brief {ticket_id}`（需要全文才用 `ticket track full`）{note_hint}
 認領：`ticket track claim {ticket_id} --as {agent_name}`
-依 Context Bundle 執行流程。
-測試與其結果為後續步驟前置的命令一律前景執行（加 timeout、`| tail`），run_in_background 僅限真正可並行的旁路任務。
+{instruction}
+測試與其結果為後續步驟前置的命令一律前景執行（設 Bash 工具的 timeout 參數，不加 timeout 指令前綴；輸出加 `| tail`），run_in_background 僅限真正可並行的旁路任務。
 發現 prompt 與 ticket/框架正本衝突，停手寫入 ticket NeedsContext 上報，不自行選邊。
 遇阻立即停下回報，禁繞過 Hook。
 {closing}"""
+
+# normal 變體指示句：票面有 Context Bundle 時指向它；沒有（章節不存在或全空白）時
+# 改指向票面 what、how.strategy 與 acceptance。兩句佔同一行，骨架行數不變。
+# 第二句不斷言「沒有」：claim 會替帶來源欄位的票自動抽取，派發後票面可能才出現。
+INSTRUCTION_WITH_CONTEXT_BUNDLE = "依 Context Bundle 執行流程。"
+INSTRUCTION_WITHOUT_CONTEXT_BUNDLE = (
+    "依票面 what、how.strategy 與 acceptance 執行流程；"
+    "認領後票面若出現 Context Bundle，作為補充資料閱讀。"
+)
 
 # normal 變體收尾句（依 isolation 對表選用，不在 format 字串內寫條件分支）。
 # worktree：代理人收尾止於 ticket track commit 並回報 PM，complete 由 PM 於合併並驗證後執行。
@@ -51,26 +61,29 @@ CLOSING_BY_ISOLATION = {
     ),
 }
 
-# 非 worktree 派發豁免路徑（與 .claude/hooks/branch-verify-hook.py
-# is_exempt_path_on_protected_branch 的 same-repo 清單一致；該 hook 為權威）。
-EXEMPT_PATH_PREFIXES = (".claude/", "docs/", "scripts/experiments/")
-EXEMPT_EXACT_PATHS = (
-    "CLAUDE.md",
-    "README.md",
-    "CHANGELOG.md",
-    "package.json",
-    "manifest.json",
-    ".gitignore",
-    ".gitattributes",
+# --closing report 且非 worktree 時的收尾句：與 "none" 同到 commit，其後止於回報 PM。
+# worktree 變體本身已止於回報 PM，故不使用本常數。
+CLOSING_REPORT = (
+    "收尾：`ticket track set-acceptance {ticket_id} --check <編號>` → 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
+    "Test Results → {pre_commit}commit → 收尾到 commit 為止，回報 PM，不執行 complete。"
 )
 
+# where.files 非空但全為唯讀的票：沒有可提交的產出，收尾句不要求 commit。
+# "report" 用於止於回報 PM 的派發（--closing report 或 worktree 隔離）。
+_READONLY_CLOSING_HEAD = (
+    "收尾：`ticket track set-acceptance {ticket_id} --check <編號>` → 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
+    "Test Results → "
+)
+CLOSING_READONLY = {
+    "complete": _READONLY_CLOSING_HEAD + "`ticket track complete {ticket_id} --as {agent_name}`。",
+    "report": _READONLY_CLOSING_HEAD + "回報 PM，不執行 complete。",
+}
 
-def non_exempt_paths(paths) -> list:
-    """回傳 paths 中不屬豁免清單的路徑（需 worktree 隔離的候選）。"""
-    return [
-        p for p in paths
-        if not p.startswith(EXEMPT_PATH_PREFIXES) and p not in EXEMPT_EXACT_PATHS
-    ]
+# 有 --note 時接在讀票行尾（不加行）。
+DISPATCH_NOTE_HINT = "；本次派發的約束見〈派發日誌〉最後一筆"
+
+# 未帶 --task-summary 時的任務段佔位。
+DEFAULT_TASK_SUMMARY = "{一句話動作描述，≤ 40 字}"
 
 # review 變體：審查派發不觸發 claim/complete 生命週期（審查非執行票，票本身
 # 只是審查標的，任務書在 prompt），欄位改為審查標的/視角/裁決問題/回報格式。
@@ -84,7 +97,7 @@ Ticket: {ticket_id}
 審查標的：`ticket track full {ticket_id}`
 審查視角：{review_perspective}
 裁決問題：{decision_question}
-回報格式：結論 + 理由 + 建議 ticket（不 claim/complete 本票，審查結果寫回派發者指定位置）。
+回報格式：結論 + 理由 + 依據（每個數字與清單逐項標明量測／推論／建議值）+ 建議 ticket（不 claim/complete 本票，審查結果寫回派發者指定位置）。
 發現 prompt 與 ticket/框架正本衝突，停手回報，不自行選邊。"""
 
 # 精準 staging 制式句（權威版全文）——與
@@ -92,13 +105,12 @@ Ticket: {ticket_id}
 # （權威版）」節逐字一致（該文件段落改為引用本命令輸出，不再手動同步）。
 # 主路徑改為 `ticket track commit`（隔離索引提交 where.files 子集，全程不
 # 觸碰共用 index）；裸 git add/commit 降為 fallback，僅於新命令失敗或不可
-# 用時使用。fallback 段落仍保留 Category A/B/C 片語齊備（dispatch-staging-
-# phrase-guard-hook 的 _missing_categories 判定為空集——該 hook 不在本票
-# where.files，不可修改片語表，故以保留片語文字而非改寫方式維持相容）。
+# 用時使用。fallback 段落保留精準暫存、核對暫存區、裸提交三項要求；片語齊備
+# 由 test_dispatch_commit_policy_agent_has_all_staging_phrases 把關。
 #
 # 骨架瘦身後用途變更：本常數 26 行全文不再直接嵌入骨架（會使骨架超出
 # agent-prompt-length-guard 的 30 行硬上限），改由 `execute_dispatch` 冪等
-# 寫入 ticket body 的「### Commit 規範」固定子節（見 `_ensure_commit_section`
+# 寫入 ticket body 的「### Commit 規範」固定子節（見 `_ensure_managed_section`
 # / `COMMIT_SECTION_HEADING`）。骨架本身改附 `STAGING_PHRASE_AGENT_PROMPT`
 # 短版指標句，並指向本節供代理人 `ticket track full` 讀取全文。
 STAGING_PHRASE_AGENT = """Recommended: commit via isolated index (files must be a subset of this
@@ -129,15 +141,17 @@ The ONLY permitted actions are: stop, record the commit SHA and file
 list in the ticket, report to PM.
 Reason: swept-in content is diff-indistinguishable from a peer's
 legitimate concurrent write in the same window, so any of the forbidden
-actions above would also undo the peer's legitimate work."""
+actions above would also undo the peer's legitimate work.
+Locks and refs:
+- Never delete any *.lock file.
+- Never run git update-ref for a commit you did not start yourself.
+- If the commit is rejected by CAS (HEAD moved), re-run `ticket track commit`;
+  if it still fails, stop and record it in the ticket's NeedsContext section."""
 
 # 骨架用短版指標句（6 行，取代直接嵌入 STAGING_PHRASE_AGENT 全文 26 行）。
-# 仍逐句保留 dispatch-staging-phrase-guard-hook 判定所需的 Category A/B/C
-# 正面片語（"precise staging" / "git diff --cached --name-only" / "verified
-# bare commit" + "no pathspec"），故切換後該 hook 的 Layer 2 軟提示行為不變
-# （已以該 hook 的 `_missing_categories` 實測驗證為空集）。識別依據不可偽造
-# 的顧慮不適用於本取向：本取向未對 agent-prompt-length-guard 的 Layer 1
-# 硬上限新增豁免路徑，純粹是縮短骨架本體行數，判準仍是唯一的行數比較。
+# 片語齊備由 test_dispatch_commit_policy_agent_has_all_staging_phrases 把關。
+# 本取向未對 agent-prompt-length-guard 的 Layer 1 硬上限新增豁免路徑，純粹是
+# 縮短骨架本體行數，判準仍是唯一的行數比較。
 STAGING_PHRASE_AGENT_PROMPT = """Commit: `ticket track commit <ticket-id> -m "..." -- {exact files}` (isolated index, precise staging; linked worktree: add `--worktree <abs-path>`). Scope/criteria rejection: no fallback, stop & report PM. Swept-in content: forbid revert/reset/amend, stop & report.
 Environmental failure: re-run first; if it persists, fallback `git add {exact files}` -> `git diff --cached --name-only` to verify -> verified bare commit, no pathspec (forbid `-- <paths>` / `--only` / `-o` / `-a` / `git add .` / `git add -A`).
 Full text: this ticket's "### Commit 規範" section (`ticket track full <ticket-id>`)."""
@@ -156,6 +170,29 @@ STAGING_PHRASE_NONE = "Commit policy: none（本次派發不涉及 git commit）
 HOOK_TICKET_REMINDER = """本票觸及 hooks 目錄，acceptance 中 hook 模板各條的 <待填：…> 說明即為須填的證據；寫入 Test Results/Solution：hook-logs/ 日誌行（實地觸發、liveness，或貼 `ticket track hook-liveness` 輸出）、fail-open 或 fail-closed 並附「觸發條件：...」。
 產生路徑盤點表於建票時寫入 how.strategy（先於 acceptance），派發前確認存在，執行中只在發現新路徑時補列；格式見 .claude/pm-rules/ticket-body-schema.md「防護類 ticket」節。"""
 
+# 同一批票由 dispatch 寫入票面「### 結案前提」子節的內容（不加骨架行數）。表格須能被
+# 閘門的 parse_path_inventory_table 解析，照抄即合格；寫在 Problem Analysis，閘門只讀
+# how.strategy、Solution、Test Results，故不會被當成已附的盤點表或證據。
+HOOK_CLOSING_PREREQ_CONTENT = """產生路徑盤點表寫在 how.strategy，欄名與格式如下（逐列緊接不夾空行，「是否覆蓋」只寫是或否）：
+
+| 產生路徑 | 是否覆蓋 | 未覆蓋原因 |
+|---------|---------|-----------|
+| （範例）以 Edit 工具寫入受保護路徑 | 是 | 無 |
+
+hook 觸發與載入的證據寫在 Test Results：貼 hook-logs/ 日誌行引文，或 `ticket track hook-liveness` 的輸出；pytest 輸出與 importlib 載入不算。"""
+
+
+# 結案前提前移（措辭對齊 agent-dispatch-template.md〈結案前提清單〉）：
+# IMP 於 Phase 4 留多視角審查證據；ANA 結案閘門必填項。各一行，守 PROMPT_LINE_LIMIT。
+IMP_MULTI_VIEW_LINE = (
+    "Phase 4 評估由本代理人單人完成並寫入 Solution；多視角審查由派發者執行，"
+    "`multi_view_status` 如實填（未做填 skipped 並附 reason）。"
+)
+ANA_CLOSING_GATE_LINE = (
+    "結案閘門必填：Problem Analysis 不留 placeholder、Solution 平鋪 `multi_view_status`、"
+    "Spawn 落地確認、`### 自檢結果`。"
+)
+_TYPE_LINE_BY_TICKET_TYPE = {"IMP": IMP_MULTI_VIEW_LINE, "ANA": ANA_CLOSING_GATE_LINE}
 
 # 含測試 acceptance 的 IMP 票加一行：修改產品碼前先實跑紅燈。
 # 推論出口限於環境無法執行並須寫明原因與命令；出口不設條件時，
@@ -182,7 +219,7 @@ WORKTREE_SIBLING_TEST_LINE = (
     "改行為前以改動物字面 grep 所有測試目錄"
     "（範圍見 agent-dispatch-testing.md〈相關測試檔怎麼找〉）；需改的測試檔不在 where.files 內即停手回報。"
 )
-TEST_ENTRY_LINE = "測試入口（不自拼 --with）：{commands}"
+TEST_ENTRY_LINE = "測試入口（不自拼 --with；只跑相關測試檔，全套件由合併閘門執行）：{commands}"
 _HOOKS_ENTRY = "uv --directory <checkout>/.claude/hooks run pytest"
 
 
@@ -305,6 +342,90 @@ def requires_red_run(ticket_type, acceptance) -> bool:
     )
 
 
+# --- 骨架行判定 ---------------------------------------------------------------
+#
+# 樣式由本檔常數逐行推導並整行比對，不列關鍵字：骨架文字改了判定跟著改，
+# 手寫文字即使以「收尾：」等開頭也不會誤判。review 變體的行不納入（審查視角、
+# 裁決問題是個別內容）。
+
+# 閘門逐檔檢查子句的字面取自 GATE_CHECK_CLAUSE；命令清單與 build_skeleton 的組法一致
+_GATE_CLAUSE_HEAD, _GATE_CLAUSE_TAIL = GATE_CHECK_CLAUSE.split("{commands}")
+_GATE_COMMAND_LIST = r"`[^`]+`(?:；`[^`]+`)*"
+
+_PLACEHOLDER_PATTERNS = {
+    "ticket_id": r"\S+",
+    "agent_name": r"\S+",
+    "commands": r".+",
+    "pre_commit": (
+        f"(?:{re.escape(_GATE_CLAUSE_HEAD)}{_GATE_COMMAND_LIST}{re.escape(_GATE_CLAUSE_TAIL)})?"
+    ),
+    "note_hint": f"(?:{re.escape(DISPATCH_NOTE_HINT)})?",
+}
+_PLACEHOLDER_SPLIT = re.compile(r"\{(%s)\}" % "|".join(_PLACEHOLDER_PATTERNS))
+_PLACEHOLDER_ONLY_LINE = re.compile(r"(?:\{\w+\})+")
+
+
+def _line_pattern(template_line: str) -> str:
+    # split 帶 capture group：奇數位是佔位名，偶數位是字面
+    parts = _PLACEHOLDER_SPLIT.split(template_line)
+    return "".join(
+        _PLACEHOLDER_PATTERNS[part] if index % 2 else re.escape(part)
+        for index, part in enumerate(parts)
+    )
+
+
+def _build_skeleton_line_regex() -> "re.Pattern":
+    templates = (
+        SKELETON_TEMPLATE_NORMAL,
+        INSTRUCTION_WITH_CONTEXT_BUNDLE,
+        INSTRUCTION_WITHOUT_CONTEXT_BUNDLE,
+        *CLOSING_BY_ISOLATION.values(),
+        CLOSING_REPORT,
+        *CLOSING_READONLY.values(),
+        IMP_MULTI_VIEW_LINE,
+        ANA_CLOSING_GATE_LINE,
+        RED_RUN_LINE,
+        WORKTREE_SIBLING_TEST_LINE,
+        WORKTREE_CLI_REJECT_LINE,
+        WORKTREE_MULTILINE_LINE,
+        TEST_ENTRY_LINE,
+        HOOK_TICKET_REMINDER,
+    )
+    literals = (
+        DRY_RUN_WATERMARK,
+        STAGING_PHRASE_AGENT_PROMPT,
+        STAGING_PHRASE_PM,
+        STAGING_PHRASE_NONE,
+        DEFAULT_TASK_SUMMARY,
+    )
+    patterns = [
+        _line_pattern(line)
+        for template in templates
+        for line in template.split("\n")
+        if line and not _PLACEHOLDER_ONLY_LINE.fullmatch(line)
+    ]
+    patterns += [re.escape(line) for text in literals for line in text.split("\n")]
+    return re.compile("|".join(f"(?:{p})" for p in patterns))
+
+
+_SKELETON_LINE_REGEX = _build_skeleton_line_regex()
+
+
+def is_skeleton_line(line: str) -> bool:
+    """該行是否完全由 CLI 印出（空行視為骨架行）。"""
+    return not line or _SKELETON_LINE_REGEX.fullmatch(line) is not None
+
+
+def _closing_template(isolation: str, closing: str, read_only: bool) -> str:
+    """依隔離方式、收尾模式與唯讀與否選收尾句。"""
+    if read_only:
+        is_report = closing == "report" or isolation == "worktree"
+        return CLOSING_READONLY["report" if is_report else "complete"]
+    if closing == "report" and isolation != "worktree":
+        return CLOSING_REPORT
+    return CLOSING_BY_ISOLATION.get(isolation, CLOSING_BY_ISOLATION["none"])
+
+
 def build_skeleton(
     *,
     kind: str,
@@ -319,6 +440,11 @@ def build_skeleton(
     require_red_run: bool = False,
     test_entries=(),
     gate_checks=(),
+    ticket_type: str = "",
+    closing: str = "complete",
+    has_context_bundle: bool = True,
+    has_note: bool = False,
+    read_only: bool = False,
 ) -> str:
     """依 `kind` 產生骨架文字（review 變體不含 claim/收尾協議）。
 
@@ -338,14 +464,28 @@ def build_skeleton(
         GATE_CHECK_CLAUSE.format(commands="；".join(f"`{c}`" for c in gate_checks))
         if gate_checks else ""
     )
+    closing_template = _closing_template(isolation, closing, read_only)
+    if read_only and commit_policy == "agent":
+        commit_policy = "none"
+    instruction = (
+        INSTRUCTION_WITH_CONTEXT_BUNDLE
+        if has_context_bundle
+        else INSTRUCTION_WITHOUT_CONTEXT_BUNDLE
+    )
     skeleton = SKELETON_TEMPLATE_NORMAL.format(
+        instruction=instruction,
         ticket_id=ticket_id,
         task_summary=task_summary,
         agent_name=agent_name,
-        closing=CLOSING_BY_ISOLATION.get(isolation, CLOSING_BY_ISOLATION["none"]).format(
+        note_hint=DISPATCH_NOTE_HINT if has_note else "",
+        closing=closing_template.format(
             ticket_id=ticket_id, agent_name=agent_name, pre_commit=pre_commit
         ),
     )
+
+    type_line = _TYPE_LINE_BY_TICKET_TYPE.get(ticket_type)
+    if type_line:
+        skeleton = skeleton.replace(_RED_RUN_ANCHOR, f"{type_line}\n{_RED_RUN_ANCHOR}", 1)
 
     if require_red_run:
         skeleton = skeleton.replace(

@@ -23,11 +23,32 @@
 | SEARCH_SINGLE_SUFFIX_RE | agent-dispatch-logger-hook.py | 完整形，單層可選後綴，無群組 |
 | SEARCH_WITH_SUFFIX_RE | dispatch-record-hook.py／dispatch-identity-bind-hook.py | 完整形，多層後綴，單一群組（整段） |
 | SEARCH_WITH_SUFFIX_AND_SLUG_RE | version-tracking-consistency-guard-hook.py（TICKET_ID_REF_PATTERN） | 完整形，多層後綴＋選填 slug，無群組 |
-| SEARCH_BOUNDED_RE | command-entrance-gate-hook.py／reference-stability-rule8-guard-hook.py（VERSIONED_TICKET_PATTERN） | 完整形，無後綴，兩側 `\\b` 邊界，無群組（兩處定義原本字面即相同） |
+| SEARCH_BOUNDED_RE | wrap-decision 的 tripwire/signals.py | 完整形，無後綴，兩側 `\\b` 邊界，無群組 |
+| LEAK_BOUNDED_RE | reference-stability-rule8-guard-hook.py（VERSIONED_TICKET_PATTERN）／sync_commit_summary.py | 外流檢查專用：同 SEARCH_BOUNDED_RE，新格式邊界較寬 |
+| LEAK_WITH_SUFFIX_RE | changelog-assemble.py／skill_residue_detector.py | 外流檢查專用：同 SEARCH_WITH_SUFFIX_RE，新格式邊界較寬 |
 | MATCH_GROUPED_STR | file-ownership-guard-hook.py | 完整形，三個獨立群組（版本／wave／seq含後綴），原生字串（呼叫端用 `re.match`） |
 | FULL_ANCHORED_RE | version-tracking-consistency-guard-hook.py（CLOSED_BY_TICKET_ID_PATTERN；現由 close_resolution.py 使用） | 完整形，`^...$` 全字串錨定，三群組＋選填 slug 群組，與 ticket_system/constants.py 同構 |
 | BARE_START_BOUNDED_RE | phase4-decision-enforcement-hook.py | 裸形（無版本號），起始 `\\b` 邊界 |
 | BARE_BOTH_BOUNDED_RE | reference-stability-rule8-guard-hook.py（BARE_TICKET_PATTERN） | 裸形，兩側 `\\b` 邊界 |
+
+新舊聯集：上表的「完整形」與 FEAT_BRANCH_PREFIX_RE、FILENAME_PREFIX_RE、
+SCHEMA_LOOSE_PREFIX_STR、WHEN_TICKET_REF_RE、BARE_START_BOUNDED_RE 同時接受
+舊格式與新格式（<標籤>-<流水號>；標籤規則見 `_TAG`）。新格式前後不接英數、
+底線（前另不接連字號，`#Ticket-` 除外）；SEARCH_LOOKBEHIND_RE、
+SEARCH_LOOKAROUND_RE 的外層邊界把中文視為文字字元，緊鄰中文時不命中。
+FULL_ANCHORED_RE 命中新格式時版本、波次群組為 None。
+
+外流檢查（內容會進公開 repo 的檢查）用 LEAK_*：新格式前面可接連字號、底線，
+後面可接底線，分支名與目錄名內的票號也命中；公開後收不回，寧可多擋。
+其他用途一律用 SEARCH_*，放寬後會把分支名片段誤當成目標票。
+
+不接受新格式的常數：
+- MATCH_GROUPED_STR、RESIDUE_BOUNDED_RE、COORDINATOR_ID_ANCHORED_RE、
+  PREFIX_WAVE_*、VERSION_PREFIX_RE、WAVE_INFIX_RE、LOOSE_SEQ_VERSIONED_RE：
+  群組就是版本或波次，新票號沒有。RESIDUE_BOUNDED_RE 若改成聯集，
+  skill_residue_detector 會對 None 呼叫 split。
+- BARE_BOTH_BOUNDED_RE、BARE_SUFFIX_RE：使用端與完整形並用，改了會重複命中。
+- SHORT_ID_*、LOOSE_SEQ_BARE_RE、WAVE_ONLY_BOUNDED_RE：專指舊短號。
 
 此外新增 `extract_ticket_id_anchored()`：處理「prompt 首行同時含多個票號」
 殘留缺口（位置優先的 `.search()` 未必命中目標票，改為優先信任
@@ -50,9 +71,33 @@ _SUFFIX_SINGLE = r"(?:\.\d+)?"
 _SLUG_NONCAP = r"(?:-[a-z0-9][a-z0-9-]{0,59})?"
 _SLUG_CAPTURED = r"(-[a-z0-9][a-z0-9-]{0,59})?"
 
-# 完整形核心：版本號-W波次-序號（不含後綴、不含群組）
+# 舊格式核心：版本號-W波次-序號（不含後綴、不含群組）
 # rule8-exempt: illustration:核心片段組裝說明，非具體票號引用
-_FULL_CORE = rf"{_VERSION}-W{_WAVE_NUM}-{_SEQ_BASE}"
+_LEGACY_CORE = rf"{_VERSION}-W{_WAVE_NUM}-{_SEQ_BASE}"
+
+# 新格式標籤：Crockford 字元集（無 I L O U）3 碼，字母開頭、至少一個數字；
+# 不含 `W` 接數字，否則會與舊短號（W<波次>-<序號>）混淆。
+_TAG = (
+    r"(?![A-Z]?W[0-9])[A-HJKMNP-TV-Z]"
+    r"(?:[0-9][0-9A-HJKMNP-TV-Z]|[A-HJKMNP-TV-Z][0-9])"
+)
+_TAG_SEQ = r"\d{4,}"  # 補零到 4 位，超過 9999 自然延伸
+# 標籤的全字串驗證（產生與讀取標籤時共用）
+TICKET_TAG_RE = re.compile(rf"^{_TAG}$")
+# 新格式本體：流水號後不接英數、底線（緊鄰中文照樣命中）
+_TAG_BODY = rf"{_TAG}-{_TAG_SEQ}(?![0-9A-Za-z_])"
+# 新格式核心：另要求前不接英數、底線、連字號；`#Ticket-` 前綴例外
+_TAG_CORE = rf"(?:(?<![0-9A-Za-z_-])|(?<=#Ticket-)){_TAG_BODY}"
+
+# 外流檢查用的新格式核心：前面只排除英數（URL 編碼與字面跳脫字元例外），後面只排除英數。
+# skill-sync 與 teaching-sync 各有一份逐字相同的複本，由測試斷言。
+_LEAK_TAG_CORE = (
+    r"(?:(?<![0-9A-Za-z])|(?<=%2[Ff3])|(?<=\\[nrt]))"
+    rf"{_TAG}-{_TAG_SEQ}(?![0-9A-Za-z])"
+)
+
+# 完整形核心：新舊兩種格式都命中，無群組
+_FULL_CORE = rf"(?:{_LEGACY_CORE}|{_TAG_CORE})"
 
 # ============================================================================
 # 完整形變體（含版本號）
@@ -72,10 +117,14 @@ SEARCH_WITH_SUFFIX_RE = re.compile(rf"({_FULL_CORE}{_SUFFIX_MULTI})")
 # 的 TICKET_ID_REF_PATTERN
 SEARCH_WITH_SUFFIX_AND_SLUG_RE = re.compile(_FULL_CORE + _SUFFIX_MULTI + _SLUG_NONCAP)
 
-# 無後綴、兩側 \b 邊界、無群組 —— command-entrance-gate-hook.py 與
-# reference-stability-rule8-guard-hook.py 的 VERSIONED_TICKET_PATTERN
-# （兩處原定義字面完全相同，收斂為同一常數）
-SEARCH_BOUNDED_RE = re.compile(rf"\b{_FULL_CORE}\b")
+# 無後綴、兩側 \b 邊界、無群組 —— wrap-decision 的 tripwire/signals.py
+SEARCH_BOUNDED_RE = re.compile(rf"(?:\b{_LEGACY_CORE}\b|{_TAG_CORE})")
+
+# 外流檢查專用（舊格式部分與對應的 SEARCH_* 相同，只放寬新格式邊界）
+# —— reference-stability-rule8-guard-hook.py、sync_commit_summary.py
+LEAK_BOUNDED_RE = re.compile(rf"(?:\b{_LEGACY_CORE}\b|{_LEAK_TAG_CORE})")
+# 多層後綴、單一群組 —— changelog-assemble.py、skill_residue_detector.py
+LEAK_WITH_SUFFIX_RE = re.compile(rf"((?:{_LEGACY_CORE}|{_LEAK_TAG_CORE}){_SUFFIX_MULTI})")
 
 # 三個獨立群組（版本／wave 號／seq含多層後綴）、無邊界、無 slug —— 保留原生
 # 字串型態，因原呼叫端以 re.match(TICKET_ID_PATTERN, ...) 使用未預編譯物件
@@ -84,8 +133,11 @@ MATCH_GROUPED_STR = rf"({_VERSION})-W({_WAVE_NUM})-({_SEQ_BASE}{_SUFFIX_MULTI})"
 # 全字串錨定驗證（^...$）、三群組＋選填 slug 群組 —— version-tracking 的
 # CLOSED_BY_TICKET_ID_PATTERN，與 ticket_system/constants.py 的
 # TICKET_ID_PATTERN 同構（各自獨立維護，不互相 import，見模組頂部說明）
+# 新格式命中時群組 1（版本）與群組 2（波次）為 None，群組 3 為流水號含後綴；
+# 版本與波次改讀票的 version、wave 欄位。
 FULL_ANCHORED_RE = re.compile(
-    rf"^({_VERSION})-W({_WAVE_NUM})-({_SEQ_BASE}{_SUFFIX_MULTI}){_SLUG_CAPTURED}$"
+    rf"^(?:({_VERSION})-W({_WAVE_NUM})-|{_TAG}-(?={_TAG_SEQ}))"
+    rf"({_SEQ_BASE}{_SUFFIX_MULTI}){_SLUG_CAPTURED}$"
 )
 
 # ============================================================================
@@ -93,10 +145,78 @@ FULL_ANCHORED_RE = re.compile(
 # ============================================================================
 
 # 起始 \b 邊界 —— phase4-decision-enforcement-hook.py
-BARE_START_BOUNDED_RE = re.compile(rf"\bW{_WAVE_NUM}-{_SEQ_BASE}")
+BARE_START_BOUNDED_RE = re.compile(rf"(?:\bW{_WAVE_NUM}-{_SEQ_BASE}|{_TAG_CORE})")
 
 # 兩側 \b 邊界 —— reference-stability-rule8-guard-hook.py 的 BARE_TICKET_PATTERN
 BARE_BOTH_BOUNDED_RE = re.compile(rf"\bW{_WAVE_NUM}-{_SEQ_BASE}\b")
+
+# ============================================================================
+# 其他變體（S2 B0 新增，供後續批次呼叫端收斂；各自保留原定義點字面）
+# ============================================================================
+
+# lookbehind：完整形／短 ID／3 位以上數字三選一 —— coordination-queue-line-check-hook.py
+SEARCH_LOOKBEHIND_RE = re.compile(
+    rf"(?<![\w.-])({_FULL_CORE}{_SUFFIX_MULTI}|W{_WAVE_NUM}-{_SEQ_BASE}{_SUFFIX_MULTI}"
+    rf"|\d{{3,}}{_SUFFIX_MULTI})"
+)
+
+# lookaround：前不接 `.`/字元、後不接字元 —— agent-dispatch-validation-hook.py
+SEARCH_LOOKAROUND_RE = re.compile(rf"(?<![.\w])({_FULL_CORE}{_SUFFIX_MULTI})(?![\w])")
+
+# feat/ 分支錨定 —— reserved_branch.py
+FEAT_BRANCH_ANCHORED_RE = re.compile(rf"^feat/({_FULL_CORE}{_SUFFIX_MULTI})$")
+
+# 短 ID（無版本）全字串錨定 —— ticket_system/commands/show.py
+SHORT_ID_ANCHORED_RE = re.compile(rf"^W{_WAVE_NUM}-{_SEQ_BASE}{_SUFFIX_MULTI}$")
+
+# 帶 \b 邊界的版本化票號，版本為 group 1 —— skill_residue_detector.py
+RESIDUE_BOUNDED_RE = re.compile(rf"\b({_VERSION})-W{_WAVE_NUM}-{_SEQ_BASE}{_SUFFIX_MULTI}\b")
+
+# 裸票號：無前導邊界、多層後綴 —— prompt-submit-hook.py TICKET_ID_PATTERNS 第二項
+BARE_SUFFIX_RE = re.compile(rf"W{_WAVE_NUM}-{_SEQ_BASE}{_SUFFIX_MULTI}")
+
+# 協調者 ID 全字串錨定（可選 v 前綴；group 1 版本、group 2 含 W 的 wave）
+# —— coordination-queue-line hook、queue_line.py COORDINATOR_ID
+COORDINATOR_ID_ANCHORED_RE = re.compile(
+    rf"^v?({_VERSION})-(W{_WAVE_NUM})-{_SEQ_BASE}{_SUFFIX_MULTI}$"
+)
+
+# 短 ID 帶多層後綴為 group 1、其後尾段為 group 2 —— queue_line.py STEP_WAVE_ID
+SHORT_ID_TAIL_CAPTURE_RE = re.compile(rf"^(W{_WAVE_NUM}-{_SEQ_BASE}{_SUFFIX_MULTI})(.*)$")
+
+# feat/ 分支前綴（無尾錨定、版本段寬鬆，match 用）—— signals.py
+FEAT_BRANCH_PREFIX_RE = re.compile(rf"feat/(?P<id>[0-9.]+-W\d+-\d+|{_TAG_CORE})")
+
+# 版本前綴，match 取 group 1 —— hook_ticket.extract_version_from_ticket_id
+VERSION_PREFIX_RE = re.compile(rf"({_VERSION})-W")
+
+# wave 中綴，search 取 group 1 —— hook_ticket／ticket_validator extract_wave_from_ticket_id
+WAVE_INFIX_RE = re.compile(rf"-W({_WAVE_NUM})-")
+
+# 單獨 wave 提及 —— layer-boundary-validator-hook.py
+WAVE_ONLY_BOUNDED_RE = re.compile(rf"\bW{_WAVE_NUM}\b")
+
+# 前綴 `<prefix>-W<n>-` 結尾 —— queue_line.py／coordination-queue-line-check-hook.py
+PREFIX_WAVE_TAIL_RE = re.compile(rf"^(.+)-W{_WAVE_NUM}-$")
+
+# 前綴與 wave 分解 —— coordination_ticket.py
+PREFIX_WAVE_SPLIT_RE = re.compile(rf"^(.+?)-(W{_WAVE_NUM}-){_SEQ_BASE}{_SUFFIX_MULTI}$")
+
+# 寬鬆 seq（允許字母）—— stop-worklog-handoff-sync-check-hook.py
+_LOOSE_SEQ = rf"W{_WAVE_NUM}-[\d\w]+{_SUFFIX_SINGLE}"
+LOOSE_SEQ_VERSIONED_RE = re.compile(rf"\b({_VERSION})-({_LOOSE_SEQ})\b")
+LOOSE_SEQ_BARE_RE = re.compile(rf"\b({_LOOSE_SEQ})\b")
+
+# 檔名前綴 `<ver>-W<n>-<任意>.md` —— worklog-path-guard-hook.py（呼叫端用 re.match）
+FILENAME_PREFIX_RE = re.compile(rf"(?:{_VERSION}-W{_WAVE_NUM}-.+|{_TAG_CORE}.*)\.md")
+
+# when 欄位 ticket 引用（單層可選後綴）—— ticket_system/constants.py
+WHEN_TICKET_REF_RE = re.compile(rf"(?:W{_WAVE_NUM}-{_SEQ_BASE}|{_TAG_CORE}){_SUFFIX_SINGLE}")
+
+# schema id_pattern 寬鬆前綴字串 —— doc_system/core/tracking_schema.py
+SCHEMA_LOOSE_PREFIX_STR = (
+    rf"^(?:[\w.]+-W{_WAVE_NUM}-{_SEQ_BASE}|{_TAG}-{_TAG_SEQ})(\.\d+)*$"
+)
 
 # ============================================================================
 # 標籤錨定提取（多票號同行殘留缺口處理）
@@ -105,7 +225,8 @@ BARE_BOTH_BOUNDED_RE = re.compile(rf"\bW{_WAVE_NUM}-{_SEQ_BASE}\b")
 # 『Ticket』標籤後接（至多一個 `:`/`]`/`-` 標點 + 空白）再接完整形 ID，
 # 涵蓋既有三種標籤慣例：「Ticket: X」「[Ticket] X」「#Ticket-X」
 _TICKET_LABEL_ANCHOR_RE = re.compile(
-    rf"Ticket[:\]\-]?\s*({_FULL_CORE}{_SUFFIX_MULTI})"
+    # 標籤可能以連字號緊接票號（#Ticket-X），所以新格式用不檢查前一字元的本體
+    rf"Ticket[:\]\-]?\s*((?:{_LEGACY_CORE}|{_TAG_BODY}){_SUFFIX_MULTI})"
 )
 
 
@@ -129,3 +250,21 @@ def extract_ticket_id_anchored(line: str) -> Optional[str]:
         return anchored.group(1)
     fallback = SEARCH_WITH_SUFFIX_RE.search(line)
     return fallback.group(1) if fallback else None
+
+
+_DISPATCH_MODE_PREFIX = "Dispatch-Mode:"
+
+
+def prompt_ticket_line(prompt: str) -> str:
+    """回傳派發 prompt 中承載票號的那一行。
+
+    唯讀派發首行為 `Dispatch-Mode: ...` 宣告、票號在第二行；其餘派發票號在
+    首行。首行為 Dispatch-Mode 宣告時改讀第二行（無第二行回傳空字串），
+    否則回傳首行。空 prompt 回傳空字串。
+    """
+    lines = (prompt or "").strip().splitlines()
+    if not lines:
+        return ""
+    if lines[0].strip().startswith(_DISPATCH_MODE_PREFIX):
+        return lines[1] if len(lines) > 1 else ""
+    return lines[0]

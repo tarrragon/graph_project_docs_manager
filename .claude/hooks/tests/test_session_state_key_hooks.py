@@ -38,10 +38,22 @@ def _clean_state():
     wipe()
 
 
+RUN_MAIN = (
+    "import importlib.util, sys\n"
+    "s = importlib.util.spec_from_file_location('h', sys.argv[1])\n"
+    "m = importlib.util.module_from_spec(s)\n"
+    "s.loader.exec_module(m)\n"
+    "sys.exit(m.main())\n"
+)
+
+
 def _run(script, payload, tmp_path):
     env = dict(os.environ, HOOK_TEST_ISOLATION="1", CLAUDE_PROJECT_DIR=str(tmp_path))
+    command = [sys.executable, str(script)]
+    if script == DISPATCH:  # 只呼叫 main()、不經 run_hook_safely：不受觀察名單影響
+        command = [sys.executable, "-c", RUN_MAIN, str(script)]
     return subprocess.run(
-        [sys.executable, str(script)], input=json.dumps(payload),
+        command, input=json.dumps(payload),
         capture_output=True, text=True, env=env, timeout=60,
     )
 

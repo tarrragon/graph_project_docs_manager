@@ -1,3 +1,7 @@
+---
+paths: ["**/test_*.py", "**/*_test.py", "**/conftest.py", "**/*.test.*", "**/*_test.dart", "**/*_test.go", "**/tests/**", "**/test/**"]
+---
+
 # 測試斷言設計規則（速查 stub）
 
 > **完整論證與實證**：`.claude/references/test-assertion-design-details.md`（按需讀取，含各規則 Why/Consequence 全文、實證數字、`tests/perf/` 檔頭範本、適用範圍表、兩個延伸路由章與 quality-baseline 交叉引用）。
@@ -11,65 +15,29 @@
 
 **不可靠斷言 = 斷言結果依賴程式以外的可變因素，使紅燈不一定反映程式缺陷。**
 
-| 因素類型 | 識別方法 | Dart/Flutter 典型樣態 |
-|---------|---------|----------------------|
-| 機器負載 | `Stopwatch` + `lessThan(N)` 作 pass-fail；同一斷言跨環境 GREEN/RED 擺盪 | `expect(stopwatch.elapsedMilliseconds, lessThan(500))` |
-| 網路與外部服務 | 測試發出真實 HTTP 請求，無 mock/stub 介入 | `@Tags(['live'])`、`HttpClient` 直連外部 API |
-| 檔案系統時序 | 斷言依賴 File I/O 完成速度或暫存檔時間戳 | `File(...).lastModified()` 比較 |
-| 隨機數 | 斷言結果受 `Random()` 種子影響 | 未固定 seed 的隨機輸入 |
-| 時區 / 時鐘 | `DateTime.now()` 直接進入斷言比較 | `expect(x.isBefore(DateTime.now().add(...)))` |
-| 測試並行順序 | 共享可變靜態狀態使結果依賴執行順序 | `static var` 在 `setUpAll` 初始化但跨 group 共用 |
+| 因素類型 | 識別方法 | 典型樣態 |
+|---------|---------|---------|
+| 機器負載 | 量測執行時間後以「小於 N」判定通過；同一斷言跨環境時綠時紅 | 斷言某段程式在 500 毫秒內跑完 |
+| 網路與外部服務 | 測試發出真實 HTTP 請求，沒有 mock 或 stub 介入 | 測試直接連外部 API |
+| 檔案系統時序 | 斷言依賴檔案讀寫速度或暫存檔時間戳 | 比較兩個檔的修改時間 |
+| 隨機數 | 斷言結果受隨機種子影響 | 沒有固定 seed 的隨機輸入 |
+| 時區／時鐘 | 目前時間直接進入斷言比較 | 斷言某時間早於「現在」 |
+| 測試並行順序 | 共享可變靜態狀態使結果依賴執行順序 | 靜態變數初始化一次後由多組測試共用 |
 
 **判定流程**：對每個 `expect` / `assert`，問「若程式碼不變但環境改變（換機器 / 換時段 / 網路斷開），此斷言是否可能翻轉？」答案為「是」即命中。
 
 ---
 
-## JS/Jest 落地規則（四規則速查）
+## 語言落地規則（按需讀取）
 
-| 規則 | 核心約束 | 豁免 |
-|------|---------|------|
-| 1 主套件禁絕對計時門檻 | `tests/unit/` `tests/integration/` 禁用 `toBeLessThan(Nms)` 作 pass-fail 斷言 | mock 固定回傳值（需加註解標明非效能 SLA）；`tests/perf/` 內 |
-| 2 計時斷言集中 perf | 計時斷言全數放 `tests/perf/`，走 `npm run test:perf` 獨立執行 | — |
-| 3 toBeCloseTo 精度 ≤ 2 | `toBeCloseTo(v, numDigits)` 的 `numDigits` 不得 > 2 | 確定性整數計算（如 `5/5=1.0`，需同行附加說明） |
-| 4 快取驗證禁計時比較 | 禁 `secondRunTime < firstRunTime * N`；改用命中率 `getHitRate()` 或 `toBe` 參考比較 | — |
+不分語言的底線：主套件不以執行時間判定通過，計時斷言放獨立執行的效能測試；連外部服務的測試從預設執行排除；目前時間不直接進入斷言；隨機輸入固定 seed；快取以命中率或參考相等驗證，不比較時間。
 
-> 識別真實計時（不適用 mock 豁免）：斷言對象為 `Date.now()` / `performance.now()` / `getTimestamp()` 差值。
+寫或審查測試前，Read 該語言的規則：
 
----
-
-## Dart/Flutter 落地規則
-
-### 規則 D1：主套件禁絕對計時門檻
-
-`test/unit/`、`test/widget/`、`test/integration/`、`test/events/`、`test/regression/`、`test/domains/` 禁止以 `Stopwatch.elapsed*` + `lessThan(N)` / `greaterThan(N)` 作 pass-fail 斷言。
-
-| 合法位置 | 說明 |
-|---------|------|
-| `test/performance/` | 效能基準測試，獨立於主套件執行 |
-| mock 固定回傳值 | `Stopwatch` 測的是 mock delay 而非真實效能（需加 `// 非效能 SLA：測的是 mock 回傳值` 註解） |
-
-**識別真實計時**：斷言對象為 `stopwatch.elapsedMilliseconds`、`stopwatch.elapsedMicroseconds`、`averageTimeMicros`、`averageTime`、`Duration.inMilliseconds` 差值。mock 延遲（如 `Future.delayed` 後量測 >= N）視為行為驗證，不受本規則限制（但上界斷言 `<= N` 仍受限，因環境抖動可能突破上界）。
-
-### 規則 D2：外部服務測試必須隔離
-
-直接發出真實 HTTP/Socket 請求的測試必須：
-1. 標記 `@Tags(['live'])`
-2. 在 `dart_test.yaml` 以 `skip: '需要網路和外部服務'` 從預設執行中排除
-3. 由專用指令 `flutter test -t live --run-skipped` 顯式觸發（`dart_test.yaml` 的
-   `skip:` 對命中 tag 的測試無條件生效，單靠 `-t` 不覆蓋，須加 `--run-skipped`
-   才會真正執行，package:test 通用行為）
-
-**Why**：外部服務可用性非程式缺陷，混入主套件會使紅燈失去診斷價值——紅燈時無法分辨是程式壞了還是外部服務抖動，團隊因此學會忽略紅燈。
-
-### 規則 D3：`DateTime.now()` 不進入斷言比較
-
-測試中需要時間戳時，使用固定值（`DateTime(2024, 1, 1)`）或注入式 `Clock`，禁止 `DateTime.now()` 直接參與 `expect` 比較。
-
-**豁免**：`isBefore(DateTime.now().add(Duration(seconds: 1)))` 形式的「寬鬆範圍檢查」（容忍 1 秒以上）視為低風險，但建議改用固定時間。
-
-### 規則 D4：隨機輸入必須固定 seed 或窮舉
-
-測試使用 `Random` 產生輸入時，必須使用固定 seed（`Random(42)`）或改用窮舉邊界值。未固定 seed 的隨機測試紅燈不可重現。
+| 語言 | 位置 | 規則 |
+|------|------|------|
+| JS／Jest | `.claude/skills/test-assertion-design/references/javascript.md`〈斷言落地規則〉 | 1 至 4 |
+| Dart／Flutter | `.claude/skills/test-assertion-design/references/dart.md`〈斷言落地規則〉 | D1 至 D4 |
 
 ---
 
@@ -101,6 +69,8 @@
 
 **Action**：每個守衛的測試套件至少含一個正向對照輸入並斷言其為紅。守衛的判準擴充時，同批補一個落在新判準內的該紅輸入，否則新判準零覆蓋。
 
+阻擋閘門另須含讀不到與查詢失敗的輸入，樣式比對的守衛另須含變體輸入，見 `.claude/references/test-assertion-design-details.md`〈規則 E2 的必測輸入〉
+
 ---
 
 ## 延伸路由
@@ -131,19 +101,16 @@
 
 撰寫或審查測試時確認：
 
-- [ ] 新增斷言是否包含 `lessThan` + `elapsed*`（計時類）？若是，確認放在 `test/performance/` 而非主套件（D1）
-- [ ] 測試是否發出真實 HTTP 請求？若是，確認標記 `@Tags(['live'])` 且從預設執行排除（D2）
-- [ ] 斷言是否使用 `DateTime.now()`？若是，改用固定時間或注入式 Clock（D3）
-- [ ] 測試是否使用 `Random()` 且未固定 seed？若是，改用固定 seed 或窮舉（D4）
+- [ ] 新增斷言是否以執行時間判定通過？若是，移到獨立的效能測試（D1）
+- [ ] 測試是否發出真實 HTTP 請求？若是，確認已標記並從預設執行排除（D2）
+- [ ] 斷言是否直接用目前時間？若是，改用固定時間或注入式時鐘（D3）
+- [ ] 是否有未固定 seed 的隨機輸入？若是，固定 seed 或改窮舉（D4）
 - [ ] 外部 API 測資的預期值是否有驗證來源標註？若無，改為僅測可達性或補驗證（D5）
 - [ ] 快取驗證是否使用計時比較？改用命中率或參考比較
-- [ ] 效能測試是否已放在 `test/performance/` 並獨立執行
+- [ ] 效能測試是否放在獨立目錄並獨立執行
 - [ ] 本次新增或修改旗標？測試是否在同批 fixture 下各跑一次傳與不傳，並斷言產物不同（E1）
-- [ ] 本次撰寫的是守衛／檢核器／lint 規則／guard hook？測試是否含一個已知該紅的輸入並斷言它確實紅（E2）
+- [ ] 本次撰寫的是守衛／檢核器／lint 規則／guard hook？測試是否含一個已知該紅的輸入並斷言它確實紅（E2）；阻擋閘門含讀不到與查詢失敗、樣式比對含變體
 
 ---
 
-**Last Updated**: 2026-09-10
-**Version**: 3.2.1 — Layer 2 審查追修：E1 實例與延伸路由列原記測試函式名與 consumer 分域 error-pattern 編號，本檔隨 sync 擴散而該類識別符在他 consumer 不可解析（規則 8「尚未到達共用通道」列），已改為自足敘述；範圍指涉「D1～D5」改「D 系列」（規則 10，增列即失效）。
-**Version**: 3.2.0 — 新增「鑑別力規則（跨語言，E 系列）」：E1 明示旗標必須有對照測試（同批各跑傳與不傳、斷言產物不同）、E2 守衛的測試必須含正向對照輸入（已知該紅的輸入 + 斷言其為紅），各附一個已發生實例；章首明寫與 D 系列的軸差異（前者治斷言受程式以外因素干擾，後者治斷言對目標功能無鑑別力，兩軸各自檢查）。延伸路由與檢查清單同步各增列。**Source**: 同型實例的歸納——明示的意圖與明示的失敗，在可觀測面與預設或成功不可區分；該批實例無一靠自身測試被發現。
-**Version**: 3.1.0 — 新增規則 D5：外部 API 測資禁止虛構預期值（PC-APP-008 實證，ISBN 標籤虛構致錯誤結論）。歷史 3.0 版見 git log。
+**Last Updated**: 2026-12-30 | **Version**: 3.5.0（版本歷史：`.claude/references/auto-load-version-history.md`）

@@ -14,6 +14,8 @@ skill-cli-sync-check-hook 測試套件（0.2.1-W3-239 泛化：ticket 單一 ski
 
 import importlib.util
 import json
+import logging
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -361,3 +363,86 @@ def test_scenario_10_multi_skill_only_unsynced_reported(capsys):
     context = payload["hookSpecificOutput"]["additionalContext"]
     assert "[doc]" in context
     assert "[ticket]" not in context
+
+
+# ----------------------------------------------------------------------------
+# 反向對照（3.7.0-W1-151.2）：規則 / SKILL.md 改動 -> 引用該路徑的 hook
+# ----------------------------------------------------------------------------
+
+
+def _ctx(out: str) -> str:
+    return json.loads(out)["hookSpecificOutput"].get("additionalContext", "")
+
+
+def test_reverse_tool_selection_lists_guard_hook(capsys):
+    """正向對照：改 tool-selection.md -> 列出引用它的 mcp-write-tool guard hook"""
+    stdin = _make_input('git commit -m "docs: edit rule"', "1 file changed, 2 insertions(+)")
+    # 固定專案根為本測試所在 checkout，避免 get_project_root 解析到其他 checkout
+    with patch.object(hook, "get_project_root", return_value=hooks_path.parent.parent):
+        rc, out = _run_main(stdin, [".claude/rules/core/tool-selection.md"], capsys)
+    assert rc == 0
+    assert "mcp-write-tool-on-text-file-guard-hook" in _ctx(out)
+
+
+def test_reverse_unreferenced_rule_no_output(capsys):
+    stdin = _make_input('git commit -m "docs: edit rule"', "1 file changed, 2 insertions(+)")
+    rc, out = _run_main(stdin, [".claude/rules/core/zz-no-such-rule-xyz.md"], capsys)
+    assert rc == 0
+    assert "additionalContext" not in json.loads(out)["hookSpecificOutput"]
+
+
+def test_reverse_fixture_dir_and_skill_md(tmp_path):
+    (tmp_path / "a-hook.py").write_text('P = ".claude/skills/foo/SKILL.md"\n')
+    (tmp_path / "b-hook.py").write_text("nothing\n")
+    res = hook.find_hooks_referencing_docs(
+        [".claude/skills/foo/SKILL.md", ".claude/pm-rules/none.md", "src/x.py"], tmp_path
+    )
+    assert res == {".claude/skills/foo/SKILL.md": ["a-hook.py"]}
+
+
+# ----------------------------------------------------------------------------
+# 合併 commit 取檔（真實 git repo）
+# ----------------------------------------------------------------------------
+
+MERGE_FILES = {".claude/rules/a.md": "甲\n乙\n丙\n", "CHANGELOG.md": "log\n"}
+
+
+def _git(repo, *args):
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+         "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True,
+    )
+
+
+def _build_repo(repo, files, as_merge):
+    """同一批變更以一般 commit 或合併 commit（merge --no-commit 加 commit）進入 HEAD。"""
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "seed.txt").write_text("seed\n", encoding="utf-8")
+    _git(repo, "add", "seed.txt")
+    _git(repo, "commit", "-q", "-m", "seed")
+    if as_merge:
+        _git(repo, "checkout", "-q", "-b", "wt")
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        _git(repo, "add", "--", rel)
+    _git(repo, "commit", "-q", "-m", "change")
+    if as_merge:
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "merge", "-q", "--no-ff", "--no-commit", "wt")
+        _git(repo, "commit", "-q", "-m", "merge wt")
+    return repo
+
+
+@pytest.mark.parametrize("as_merge", [False, True], ids=["ordinary", "merge"])
+def test_get_commit_files_same_for_merge_and_ordinary(tmp_path, as_merge):
+    repo = _build_repo(tmp_path / "r", MERGE_FILES, as_merge)
+    assert sorted(hook.get_commit_files(repo, logging.getLogger("t"))) == sorted(MERGE_FILES)
+
+
+def test_get_commit_files_git_failure_returns_none_and_warns(tmp_path, caplog):
+    assert hook.get_commit_files(tmp_path, logging.getLogger("t")) is None
+    assert any(r.levelno == logging.WARNING for r in caplog.records)

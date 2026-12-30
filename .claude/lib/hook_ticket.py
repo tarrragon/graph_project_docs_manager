@@ -28,6 +28,7 @@ from typing import List, Optional, Tuple, Union
 import yaml
 
 from .hook_base import get_shared_state_root
+from .ticket_id_pattern import FULL_ANCHORED_RE, VERSION_PREFIX_RE, WAVE_INFIX_RE
 
 # ============================================================================
 # 快取變數（模組級，用於效能改善）
@@ -543,6 +544,111 @@ def find_ticket_files(
     return all_tickets
 
 
+# 全域索引：project_root -> {ticket_id: 全部票檔路徑}（process 內快取）
+_TICKET_INDEX_CACHE: "dict[Path, dict[str, List[Path]]]" = {}
+
+# 已就多檔輸出過警告的 (project_root, ticket_id)，同一程序只輸出一次
+_DUPLICATE_TICKET_WARNED: "set[Tuple[Path, str]]" = set()
+
+
+def _build_ticket_index(project_root: Path) -> "dict[str, List[Path]]":
+    """掃描 docs/work-logs 下所有 tickets/ 目錄，建立 ID -> 全部票檔路徑對照。"""
+    index: "dict[str, List[Path]]" = {}
+    work_logs_dir = project_root / "docs" / "work-logs"
+    if not work_logs_dir.exists():
+        return index
+    try:
+        for tickets_dir in work_logs_dir.rglob("tickets"):
+            if not tickets_dir.is_dir():
+                continue
+            for ticket_file in tickets_dir.glob("*.md"):
+                index.setdefault(ticket_file.stem, []).append(ticket_file)
+    except (OSError, PermissionError) as e:
+        # 掃描失敗降級為部分索引，呼叫端會再走全量掃描 fallback
+        sys.stderr.write("[hook_ticket] ticket 索引掃描失敗: {}\n".format(e))
+    return index
+
+
+def _is_in_own_version_dir(ticket_file: Path) -> "Tuple[bool, Optional[str]]":
+    """票檔的 version 欄位是否與所在版本目錄相同；回傳 (是否相同, 讀取失敗原因)。
+
+    只看欄位，不退回票號前綴：前綴是出生版本，搬過版本的票會誤判。
+    """
+    try:
+        content = ticket_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        # 原因交由呼叫端寫 stderr（同一票號只輸出一次）
+        return False, str(e)
+    version = str(parse_ticket_frontmatter(content).get("version") or "").lstrip("v")
+    return version == ticket_file.parent.parent.name.lstrip("v"), None
+
+
+def _warn_duplicate_ticket(
+    ticket_id: str,
+    candidates: List[Path],
+    selected: Path,
+    read_errors: "List[Tuple[Path, str]]",
+    project_root: Path,
+) -> None:
+    """在 stderr 列出同票號的全部票檔與採用者；同一程序對同一票號只輸出一次。"""
+    key = (project_root, ticket_id)
+    if key in _DUPLICATE_TICKET_WARNED:
+        return
+    _DUPLICATE_TICKET_WARNED.add(key)
+
+    for path, reason in read_errors:
+        sys.stderr.write("[hook_ticket] 讀取票檔失敗 {}: {}\n".format(
+            path.relative_to(project_root).as_posix(), reason
+        ))
+    sys.stderr.write("[hook_ticket] 票號 {} 對應多個票檔，採用 {}；全部路徑：{}\n".format(
+        ticket_id,
+        selected.relative_to(project_root).as_posix(),
+        "、".join(p.relative_to(project_root).as_posix() for p in candidates),
+    ))
+
+
+def _select_ticket_path(
+    ticket_id: str, candidates: List[Path], project_root: Path
+) -> Optional[Path]:
+    """由同票號的票檔選出一個，結果不受掃描順序影響。
+
+    優先取 version 欄位與所在版本目錄相同者；沒有或仍有多個時取路徑排序第一個。
+    只有一個票檔時不讀檔、不輸出。
+    """
+    existing = sorted((p for p in candidates if p.exists()), key=lambda p: p.as_posix())
+    if len(existing) <= 1:
+        return existing[0] if existing else None
+
+    matched: List[Path] = []
+    read_errors: "List[Tuple[Path, str]]" = []
+    for path in existing:
+        is_match, reason = _is_in_own_version_dir(path)
+        if is_match:
+            matched.append(path)
+        if reason is not None:
+            read_errors.append((path, reason))
+
+    selected = (matched or existing)[0]
+    _warn_duplicate_ticket(ticket_id, existing, selected, read_errors, project_root)
+    return selected
+
+
+def find_ticket_path_in_index(ticket_id: str, project_root: Path) -> Optional[Path]:
+    """以全域索引由 ID 找票檔，不依賴 ID 前綴推導的版本目錄。
+
+    快取命中但檔案皆已不存在、或快取未命中時重建一次索引，確保新增／搬移後可見。
+    同票號有多個票檔時的選擇規則見 _select_ticket_path。
+    """
+    cached = _TICKET_INDEX_CACHE.get(project_root)
+    if cached is not None:
+        hit = _select_ticket_path(ticket_id, cached.get(ticket_id, []), project_root)
+        if hit is not None:
+            return hit
+    rebuilt = _build_ticket_index(project_root)
+    _TICKET_INDEX_CACHE[project_root] = rebuilt
+    return _select_ticket_path(ticket_id, rebuilt.get(ticket_id, []), project_root)
+
+
 def find_ticket_file(
     ticket_id: str,
     project_root: Optional[Path] = None,
@@ -607,6 +713,13 @@ def find_ticket_file(
         if logger:
             logger.info("找到 Ticket: {} 於 {} (old location)".format(ticket_id, old_path))
         return old_path
+
+    # Strategy 2.5: 全域索引（票已搬出出生版本目錄時，ID 前綴路徑必然落空）
+    indexed = find_ticket_path_in_index(ticket_id, project_root)
+    if indexed is not None:
+        if logger:
+            logger.info("找到 Ticket: {} 於 {} (global index)".format(ticket_id, indexed))
+        return indexed
 
     # Strategy 3: Fallback 到全量掃描（版本號解析失敗或直接路徑不存在）
     if logger:
@@ -780,10 +893,15 @@ def extract_where_files(
 
 
 def extract_version_from_ticket_id(ticket_id: str) -> Optional[str]:
-    """從 Ticket ID 中提取版本號
+    """取得 Ticket 的版本號（全專案唯一定義）
 
-    Ticket ID 標準格式：{version}-W{wave}-{seq}
-    回傳 {version} 段（如 "0.1.0"）
+    取值來源優先序：
+    1. 全域索引找到票檔 -> 票檔 frontmatter 的 `version` 欄位
+    2. 找不到票檔或欄位缺失 -> 舊格式 ID 前綴（{version}-W{wave}-{seq} 的 {version} 段）
+
+    ID 前綴只代表出生版本；票搬出出生版本目錄後以 version 欄位為準。
+    新格式票號（<標籤>-<流水號>）沒有前綴，查無票檔或欄位缺失時回傳 None。
+    兩種格式都不符的字串不查索引，直接回傳 None。
 
     Args:
         ticket_id: Ticket ID 字串
@@ -794,19 +912,47 @@ def extract_version_from_ticket_id(ticket_id: str) -> Optional[str]:
     if not ticket_id:
         return None
 
-    # 使用正則表達式提取版本號（格式：\d+\.\d+\.\d+）
-    version_match = re.match(r'(\d+\.\d+\.\d+)-W', ticket_id)
-    if version_match:
-        return version_match.group(1)
+    if not (VERSION_PREFIX_RE.match(ticket_id) or FULL_ANCHORED_RE.match(ticket_id)):
+        return None
 
-    return None
+    return version_from_frontmatter(_read_ticket_frontmatter(ticket_id), ticket_id)
+
+
+def _read_ticket_frontmatter(ticket_id: str) -> dict:
+    """經全域索引讀票檔 frontmatter；查無票檔或讀取失敗回傳空 dict。"""
+    try:
+        indexed = find_ticket_path_in_index(ticket_id, get_shared_state_root())
+        return parse_ticket_frontmatter(indexed) if indexed is not None else {}
+    except Exception as e:  # 取值為輔助路徑，失敗降級為 ID 前綴並留 stderr 痕跡
+        sys.stderr.write("[hook_ticket] 讀取票檔欄位失敗 {}: {}\n".format(ticket_id, e))
+        return {}
+
+
+def version_from_frontmatter(frontmatter: Optional[dict], ticket_id: str) -> Optional[str]:
+    """已持有 frontmatter 時取版本（不讀檔）：version 欄位，缺席時取舊格式 ID 前綴。"""
+    value = (frontmatter or {}).get("version")
+    if value:
+        return str(value).lstrip("v")
+    prefix_match = VERSION_PREFIX_RE.match(ticket_id)
+    return prefix_match.group(1) if prefix_match else None
+
+
+def wave_from_frontmatter(frontmatter: Optional[dict], ticket_id: str) -> Optional[int]:
+    """已持有 frontmatter 時取波次（不讀檔）：wave 欄位，缺席或不是整數時取舊格式 ID 的波次。"""
+    value = (frontmatter or {}).get("wave")
+    if value is not None and not isinstance(value, bool) and re.fullmatch(r"\d+", str(value).strip()):
+        return int(value)
+    wave_match = WAVE_INFIX_RE.search(ticket_id)
+    return int(wave_match.group(1)) if wave_match else None
 
 
 def extract_wave_from_ticket_id(ticket_id: str) -> Optional[int]:
-    """從 Ticket ID 中提取 Wave 號
+    """取得 Ticket 的 Wave 號（全專案唯一定義）
 
-    Ticket ID 標準格式：{version}-W{wave}-{seq}
-    回傳 {wave} 段的整數（W 後的數字）
+    取值來源優先序與 extract_version_from_ticket_id 相同：票檔的 `wave` 欄位，
+    其次舊格式 ID（{version}-W{wave}-{seq}）的 {wave} 段。新格式票號查無票檔或
+    欄位缺失時回傳 None。每次呼叫都會讀票檔；已持有 frontmatter 的呼叫端
+    改用 wave_from_frontmatter。
 
     Args:
         ticket_id: Ticket ID 字串
@@ -817,12 +963,10 @@ def extract_wave_from_ticket_id(ticket_id: str) -> Optional[int]:
     if not ticket_id:
         return None
 
-    # 使用正則表達式提取 Wave 號
-    wave_match = re.search(r'-W(\d+)-', ticket_id)
-    if wave_match:
-        return int(wave_match.group(1))
+    if not (VERSION_PREFIX_RE.match(ticket_id) or FULL_ANCHORED_RE.match(ticket_id)):
+        return None
 
-    return None
+    return wave_from_frontmatter(_read_ticket_frontmatter(ticket_id), ticket_id)
 
 
 def _parse_version_from_ticket_id(ticket_id: str) -> Optional[str]:
@@ -982,9 +1126,15 @@ def find_active_in_progress_ticket(
         return None
 
     try:
-        # glob 限定 docs/work-logs/v*/**/tickets/*.md（thyme 視角：排除非版本目錄）
+        # glob 限定 docs/work-logs/v*/**/tickets/*.md（thyme 視角：排除非版本目錄），
+        # 另納入 backlog/tickets（version: backlog 的票）。目錄規則（flat、三層、backlog）
+        # 與 ticket skill 的 lib/paths.iter_ticket_dirs 相同；.claude/lib 不能 import
+        # ticket skill，故在此複製規則，兩處待統一為單一實作（另案追蹤）。
         candidates = [
-            p for p in work_logs_dir.glob("v*/**/tickets/*.md")
+            p for p in (
+                *work_logs_dir.glob("v*/**/tickets/*.md"),
+                *work_logs_dir.glob("backlog/tickets/*.md"),
+            )
             if not _is_excluded_ticket_path(p)
         ]
         # 依 mtime 由新到舊排序，命中第一個 in_progress 即返回

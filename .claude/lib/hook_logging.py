@@ -27,7 +27,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Optional
 
-from lib.hook_base import get_project_root, get_shared_state_root, ENV_PROJECT_DIR, CLAUDE_MD_SEARCH_DEPTH  # re-export for backward compatibility
+from lib import denial_hint
+from lib.hook_base import get_project_root,get_shared_state_root, ENV_PROJECT_DIR, CLAUDE_MD_SEARCH_DEPTH  # re-export for backward compatibility
+from lib.hook_observation import OutputCapture, classify, load_observed, record
 
 # ============================================================================
 # 常數定義
@@ -55,6 +57,7 @@ LOGGER_LEVEL = logging.DEBUG
 ENV_HOOK_DEBUG = "HOOK_DEBUG"
 
 # Exit code 常數
+EXIT_SUCCESS = 0
 EXIT_ERROR = 1
 EXIT_DENY = 2  # CC runtime PreToolUse 僅此值觸發 DENY，其餘（含 0 與 1）均放行
 
@@ -168,6 +171,46 @@ def _create_stream_handler(is_debug: bool = False) -> logging.StreamHandler:
     return handler
 
 
+class _NonRaisingFileHandler(logging.FileHandler):
+    """開檔或寫入失敗時只在 stderr 寫一行，不外拋：日誌失敗不得改變守衛的判定。
+
+    FileHandler 採延遲開檔，當日日誌檔唯讀、路徑是目錄時，例外會在主函式的
+    logger 呼叫處拋出（較新的 Python 改走 handleError）；磁碟寫滿時寫入走
+    handleError，關檔時再拋一次。三處都在此收斂。
+    """
+
+    _failure_reported = False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            super().emit(record)
+        except OSError as e:  # 延遲開檔失敗；寫入失敗由 handleError 處理
+            self._report_failure(e)
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        error = sys.exc_info()[1]
+        if isinstance(error, OSError):
+            self._report_failure(error)
+        else:  # 格式化錯誤等程式缺陷：保留標準庫的完整 traceback
+            super().handleError(record)
+
+    def close(self) -> None:
+        try:
+            super().close()
+        except OSError as e:  # 磁碟寫滿時，未送出的緩衝在關檔時才失敗
+            self._report_failure(e)
+
+    def _report_failure(self, error: Optional[BaseException]) -> None:
+        if self._failure_reported:
+            return
+        self._failure_reported = True
+        try:
+            sys.stderr.write("[hook-logging] 日誌寫入失敗，判定不受影響（{}）: {}\n".format(
+                self.baseFilename, error))
+        except (OSError, ValueError):  # stderr 也不可寫：沒有其他管道，判定優先
+            pass
+
+
 def _create_file_handler(log_file_path: Path) -> Optional[logging.FileHandler]:
     """建立 FileHandler（檔案）
 
@@ -270,7 +313,7 @@ def _setup_logger_handlers(logger: logging.Logger, log_base_dir: Path,
         # delay=True 延遲檔案建立至第一次寫入時；mode='a'（append，非覆寫）
         # 明確指定：同日多次觸發須 append 至同檔，FileHandler 預設雖為 'a'，
         # 顯式聲明避免未來誤改為 'w' 而破壞每日輪替 append 語意
-        file_handler = logging.FileHandler(
+        file_handler = _NonRaisingFileHandler(
             str(log_file_path), mode='a', encoding='utf-8', delay=True
         )
         file_handler.setLevel(FILE_HANDLER_LEVEL)
@@ -512,6 +555,45 @@ def mark_hook_entry(
             logger.warning(message)
 
 
+def _record_observation(
+    hook_name: str,
+    exit_code: int,
+    capture: OutputCapture,
+    logger: logging.Logger,
+    project_root: Optional[Path],
+) -> None:
+    """寫當日計數；觀察中把原本要輸出的內容改寫進該 hook 的日誌。
+
+    任何失敗只寫 critical 日誌，不改變結束碼。
+    """
+    # 分派器的輸出是成員輸出的合併，成員各自已計數
+    if hook_name == denial_hint.DISPATCHER_HOOK_NAME:
+        return
+    try:
+        signal, would_block = classify(exit_code, capture.stdout_text)
+        if capture.observed:
+            if signal:
+                # 重建 handler：main 內重新設定過的 logger 仍指向攔截器
+                setup_hook_logging(hook_name, project_root=project_root).info(
+                    "觀察模式未輸出（would_block={}）\nstdout: {}\nstderr: {}".format(
+                        would_block, capture.stdout_text, capture.stderr_text))
+            else:
+                # 沒有判定輸出時的 stderr 是故障通報（例如缺 session_id），照常印出
+                sys.stderr.write(capture.stderr_text)
+        root = project_root if project_root is not None else _default_log_root()
+        record(root, hook_name, _current_session_id(), signal, would_block, capture.observed)
+    except Exception as exc:
+        message = "hook 計數失敗: {}: {}".format(type(exc).__name__, exc)
+        # 日誌檔不可寫時 logger 本身會拋例外，不得外拋到結束碼判定
+        try:
+            logger.critical(message)
+        except Exception:
+            try:
+                sys.stderr.write(message + "\n")
+            except Exception:  # 沒有可用的回報管道，判定優先
+                pass
+
+
 def run_hook_safely(
     main_func: Callable[[], int],
     hook_name: str,
@@ -554,8 +636,15 @@ def run_hook_safely(
     mark_hook_entry(hook_name, logger, project_root=project_root)
     start_time = time.time()
 
+    blocked = False
+    # 分派器不受名單影響：攔下它的輸出等於一次放掉所有成員守衛
+    observed = hook_name != denial_hint.DISPATCHER_HOOK_NAME and hook_name in load_observed()
+    capture = OutputCapture(observed)
+    # 觀察中的 deny 不會送出，不得用掉同程序下一支守衛的阻擋提醒
+    sent_hints = set(denial_hint._sent_channels)
     try:
-        exit_code = main_func()
+        with capture:
+            exit_code = main_func()
         # 驗證返回值是整數
         if not isinstance(exit_code, int):
             try:
@@ -566,8 +655,23 @@ def run_hook_safely(
         # 記錄執行時間
         elapsed_time = time.time() - start_time
         logger.debug("Hook execution time: {:.2f}s".format(elapsed_time))
+        _record_observation(hook_name, exit_code, capture, logger, project_root)
+        if observed:
+            return EXIT_SUCCESS
+        blocked = exit_code == EXIT_DENY
         return exit_code
-    except (KeyboardInterrupt, SystemExit):
+    except SystemExit as exc:
+        code = exc.code
+        if not isinstance(code, int):
+            if observed and code is not None:  # sys.exit("訊息")：訊息併入 stderr
+                capture.stderr_text += "{}\n".format(code)
+            code = EXIT_SUCCESS if code is None else EXIT_ERROR
+        _record_observation(hook_name, code, capture, logger, project_root)
+        if observed:
+            return EXIT_SUCCESS
+        blocked = exc.code == EXIT_DENY
+        raise
+    except KeyboardInterrupt:
         raise
     except Exception:
         elapsed_time = time.time() - start_time
@@ -575,6 +679,18 @@ def run_hook_safely(
         logger.debug("Hook execution time before failure: {:.2f}s".format(elapsed_time))
         _log_exception(logger, hook_name, tb_str)
         return EXIT_DENY if fail_closed else EXIT_ERROR
+    finally:
+        if observed:
+            denial_hint._sent_channels.clear()
+            denial_hint._sent_channels.update(sent_hints)
+        # 只在守衛判定阻擋時附提醒；例外路徑的 2 是 hook 故障，blocked 維持 False
+        if blocked and hook_name != denial_hint.DISPATCHER_HOOK_NAME:
+            try:
+                hint = denial_hint.take_hint("stderr")
+                if hint:
+                    sys.stderr.write(hint + "\n")
+            except Exception as exc:  # 不可改變判定；critical 會寫 stderr 與日誌且不外拋
+                logger.critical("附加阻擋提醒失敗: {}: {}".format(type(exc).__name__, exc))
 
 
 def get_hook_log_dir(hook_name: str) -> Path:

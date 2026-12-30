@@ -9,6 +9,10 @@ L10n 生成流程同步驗證 Hook (PostEdit)
 功能: 偵測 ARB 檔案變更，驗證是否需要執行 flutter gen-l10n 生成步驟
 規範: ARB 檔案修改後必須執行 flutter gen-l10n 更新對應的 Dart 生成檔案
 
+為何需要: ARB 改了沒重新生成時，執行的是舊字串；本 hook 偵測到不同步會直接執行 gen-l10n，失敗時回報阻擋。
+來源: 不明，由行為反推
+對應規則: .claude/references/hooks/L10N_SYNC_VERIFICATION_README.md〈目的〉
+
 觸發時機: 編輯 .arb 檔案後執行
 檢查位置: lib/l10n/ 目錄中的所有 ARB 檔案
 

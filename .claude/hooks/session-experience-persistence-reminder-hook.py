@@ -5,25 +5,21 @@
 # ///
 
 """
-Session 經驗持久化提醒 Hook (v1.0.0)
+Session 經驗持久化記錄 Hook (v2.0.0)
 
-Stop hook — 在 session 結束前提醒 Claude 評估是否有未持久化的重要 context。
+Stop hook — 記下需要當前 session context 的票號，不輸出。
 
 目的:
     對沖 /clear 建議。當 session 中建立了審查/分析/review 類型的 Ticket，
     這些 Ticket 的執行可能需要當前 session 的 context 作為輸入。
-    此 hook 提醒 Claude（非使用者）在結束前評估 context 保存需求。
+    Stop 的 additionalContext 會使模型多跑一回合，故本 hook 只記票號，
+    由下一次 UserPromptSubmit 併送
+    （.claude/hooks/deferred-stop-reminder-inject-hook.py）。
 
 運作方式:
     1. 掃描今天建立的 pending 狀態 Ticket
     2. 識別「context 敏感」的 Ticket（審查、分析、review 類型）
-    3. 若有，透過 reason 欄位提醒 Claude 評估 context 保存需求
-    4. 若無，靜默通過
-
-設計原則:
-    - 提醒對象是 Claude（系統），不是使用者
-    - 不阻止退出（僅在有 context 敏感 Ticket 時輸出提醒）
-    - 與 handoff-auto-resume-stop-hook 互補，不衝突
+    3. 本 session 尚未記過的票號寫入狀態檔
 """
 
 import sys
@@ -31,19 +27,18 @@ import json
 import re
 from pathlib import Path
 from datetime import datetime
-from typing import Optional
 
 # 加入 hook_utils 路徑
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from lib.deferred_stop_reminder import record_signal
 from lib.hook_base import get_shared_state_root
 from lib import (
     setup_hook_logging,
     run_hook_safely,
     get_project_root,
     read_json_from_stdin,
-    emit_model_reminder,
     find_ticket_files,
     parse_ticket_frontmatter,
 )
@@ -172,34 +167,6 @@ def scan_context_sensitive_tickets(project_root: Path, logger) -> list:
     return sensitive_tickets
 
 
-def format_reminder_reason(tickets: list) -> str:
-    """
-    格式化提醒訊息（reason 欄位，Claude 讀取）。
-
-    Args:
-        tickets: context 敏感 Ticket 清單
-
-    Returns:
-        str - 提醒訊息
-    """
-    ticket_list = "\n".join(
-        f"  - {t['id']}: {t['title']} (type: {t['type']})"
-        for t in tickets
-    )
-
-    return (
-        f"[Session Context 保護提醒]\n"
-        f"偵測到 {len(tickets)} 個今天建立的 context 敏感 Ticket（審查/分析類）尚未完成：\n"
-        f"{ticket_list}\n\n"
-        f"這些 Ticket 的執行可能需要當前 session 的 context（決策脈絡、分析依據、討論背景）。\n"
-        f"請評估：\n"
-        f"1. 這些 Ticket 是否需要當前 session 的 context 作為輸入？\n"
-        f"2. 若需要，相關 context 是否已持久化到 memory/ticket/worklog？\n"
-        f"3. 若未持久化，應先記錄關鍵 context 再結束 session。\n"
-        f"禁止在未評估的情況下直接建議使用者 /clear。"
-    )
-
-
 def scan_tickets(logger) -> list:
     """掃描 context 敏感票；掃描失敗回傳空清單（已記錄日誌）。"""
     try:
@@ -264,46 +231,24 @@ def cleanup_old_state(logger) -> None:
         logger.warning(f"清理過期節流狀態失敗: {e}")
 
 
-def select_new_tickets(tickets: list, session_id: str, logger) -> list:
-    """回傳本 session 尚未提醒過的票，並把本次要提醒的票記入狀態檔。
-
-    缺 session_id 時無法分檔，採保守行為：全數回傳、不寫狀態（照舊每次提醒）。
-    """
-    if not session_id:
-        logger.info("缺 session_id，不節流（保守：照舊提醒）")
-        return tickets
-    try:
-        state_file = state_file_for(session_id)
-        notified = load_notified_ids(state_file, logger)
-        new_tickets = [t for t in tickets if str(t["id"]) not in notified]
-        if new_tickets:
-            save_notified_ids(
-                state_file, notified | {str(t["id"]) for t in new_tickets}, logger
-            )
-            cleanup_old_state(logger)
-        return new_tickets
-    except Exception as e:
-        logger.warning(f"節流判定失敗，fail-open 照舊提醒: {e}")
-        return tickets
-
-
-def build_reminder(logger, session_id: str = "") -> Optional[str]:
-    """
-    掃描並產生增量提醒文字（只含本 session 尚未提醒過的票）。
-
-    Returns:
-        str - 提醒訊息；None 表示無需提醒
-    """
+def record_new_tickets(hook_input: dict, logger) -> None:
+    """把本 session 尚未記過的票號寫入併送狀態檔；寫入成功才記入 notified。"""
     tickets = scan_tickets(logger)
     if not tickets:
-        logger.info("無 context 敏感的待執行 Ticket，靜默通過")
-        return None
-    new_tickets = select_new_tickets(tickets, session_id, logger)
-    if not new_tickets:
-        logger.info("清單無新增票，本 session 已提醒過，不重複輸出")
-        return None
-    logger.info(f"提醒 context 保護（{len(new_tickets)} 個 Ticket）")
-    return format_reminder_reason(new_tickets)
+        logger.info("無 context 敏感的待執行 Ticket")
+        return
+    session_id = str(hook_input.get("session_id") or "")
+    state_file = state_file_for(session_id)
+    notified = load_notified_ids(state_file, logger) if session_id else set()
+    new_ids = [str(t["id"]) for t in tickets if str(t["id"]) not in notified]
+    if not new_ids:
+        logger.info("清單無新增票，本 session 已記過")
+        return
+    if not record_signal(hook_input, logger, tickets=new_ids):
+        return
+    save_notified_ids(state_file, notified | set(new_ids), logger)
+    cleanup_old_state(logger)
+    logger.info(f"已記錄 {len(new_ids)} 個票號: {', '.join(new_ids)}")
 
 
 def main() -> int:
@@ -311,23 +256,16 @@ def main() -> int:
     logger = setup_hook_logging("session-experience-persistence-reminder")
 
     try:
-        logger.info("Session 經驗持久化提醒 Hook 啟動")
+        logger.info("Session 經驗持久化記錄 Hook 啟動")
 
         hook_input = read_json_from_stdin(logger) or {}
 
-        # Stop 事件的 additionalContext 會讓模型續跑一次（意圖內：讓模型評估
-        # context 持久化）；續跑後的下一次 Stop 不得再輸出，避免無限迴圈。
         if hook_input.get("stop_hook_active"):
-            logger.info("stop_hook_active 為真，不再輸出提醒")
-            print(json.dumps({"suppressOutput": True}))
-            return 0
-
-        reminder = build_reminder(logger, str(hook_input.get("session_id") or ""))
-        if reminder:
-            emit_model_reminder("Stop", reminder, input_data=hook_input)
+            logger.info("stop_hook_active 為真，不記錄")
         else:
-            print(json.dumps({"suppressOutput": True}))
+            record_new_tickets(hook_input, logger)
 
+        print(json.dumps({"suppressOutput": True}))
         logger.info("Hook 執行完成")
         return 0
 

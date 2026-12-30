@@ -216,9 +216,10 @@ Step 0：資料充足度檢查
 - `.claude/skills/wrap-decision/SKILL.md` — WRAP 決策框架 Step 0（通用原理）
 - `.claude/skills/wrap-decision/references/project-integration/personalized-advice.md` — 本專案銜接層
 - `.claude/pm-rules/askuserquestion-rules.md` — AUQ 使用規則（本規則中的關鍵變數詢問建議搭配 AUQ 執行）
-- `.claude/pm-rules/pm-quality-baseline.md` — PM 品質基線規則 6（框架修改優先於專案進度）
+- `.claude/pm-rules/pm-quality-baseline.md` — PM 品質基線規則 6（框架問題發現當下就記錄：主控方建票，consumer 回報 issue）
 
 ---
 
-**Last Updated**: 2026-04-16
+**Last Updated**: 2026-12-27
+**Version**: 1.0.1 — 相關文件中規則 6 的摘要依角色分寫：主控方建票，consumer 回報 issue。
 **Version**: 1.0.0 — 初始建立，基於 ANA 分析與 2026-04-16 羽球選拍對話實證（PC-071）

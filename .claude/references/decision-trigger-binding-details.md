@@ -139,7 +139,7 @@
 | **G2 載體閘門** | 編號必須來自工作項表主檔，該表須同時具備下列與可驗證性直接相關的全部必留欄位：項目編號、狀態、驗收條件、前置項（含順序層）。缺任一欄，該編號不是合法載體 | 查欄位，非判語意 |
 | **G3 唯一主檔閘門** | 一個交付案只有一份工作項表主檔。**追蹤主檔**指逐項登記待辦、且被當作狀態來源的清單——分析者端逐項對應的影子票是其典型形態，一次性的交接摘要與涵蓋多項的單張分析票則不是。存在第二份追蹤主檔時，兩份的編號皆不合法 | 數主檔份數 |
 | **G4 推進閘門** | 分析者端必須有**一張本框架 ticket** 作為該交付案的對帳載體，其 acceptance 記載對帳觸發條件與承擔者，工作項表為其產出。產出該表的分析票本身即可擔任此載體，不需另開空票。缺此票時，工作項編號退回不合法 | 查票是否存在 |
-| **G5 收件方閘門** | 射程由**發現的收件方**決定，不由手邊有無 ticket 系統決定。本框架自身的發現（框架缺陷、分析者端專案的技術債）不適用射程切換，仍須建 ticket 或走 framework issue | **分類判斷**（唯一一道），依 `.claude/skills/framework-issue/references/escalation-flow.md`〈介入判斷：框架問題 vs 專案問題〉的兩條 AND 判準逐條套，不憑印象 |
+| **G5 收件方閘門** | 射程由**發現的收件方**決定，不由手邊有無 ticket 系統決定。本框架自身的發現（框架缺陷、分析者端專案的技術債）不適用射程切換：分析者端專案的技術債建 ticket；框架缺陷由主控方建 ticket，consumer 以 framework issue 記錄 | **分類判斷**（唯一一道），依 `.claude/skills/framework-issue/references/escalation-flow.md`〈介入判斷：框架問題 vs 專案問題〉的兩條 AND 判準逐條套，不憑印象 |
 
 項目編號的格式本規則不規定，只要求在該表內唯一且不重用；形如 `INV-001` 的連號即可。 <!-- rule8-exempt: illustration:工作項編號格式舉例，非任何專案的識別符 -->
 
@@ -222,11 +222,11 @@ phase4-decision-enforcement-hook 對「Phase X 再決定」「延後評估」等
 | Category | 適用情境 | reason 要求 |
 |---------|---------|------------|
 | `rule-quote` | 引用 `.claude/rules/` 或 `.claude/pm-rules/` 規則名稱 | reason 須含 `.claude/rules/` 或 `.claude/pm-rules/` 路徑 |
-| `ticket-tracked` | 引用既有 ticket ID（如 source ticket why 含歷史延後話術描述） | reason 須含 `W\d+-\d+` 格式 ticket ID |
+| `ticket-tracked` | 引用既有 ticket ID（如 source ticket why 含歷史延後話術描述） | reason 須含 ticket ID（新舊格式皆可） |
 | `baseline-gated` | 量化基線觸發條件（如「baseline > 100ms 則重啟」） | reason 須含數字 |
 | `tdd-transition` | TDD phase 轉換的合法延後 | 一般說明 ≥ 10 字 |
 | `user-override` | 用戶明確授權的延後 | 一般說明 ≥ 10 字 |
-| `history` | 引用已完成歷史 / 動機脈絡（如 IMP ticket 開頭引用 parent ANA 多視角審查發現作 Problem Analysis 背景） | reason 須含 `W\d+-\d+` 格式 ticket ID 作歷史錨點 |
+| `history` | 引用已完成歷史 / 動機脈絡（如 IMP ticket 開頭引用 parent ANA 多視角審查發現作 Problem Analysis 背景） | reason 須含 ticket ID（新舊格式皆可）作歷史錨點 |
 
 **`history` vs `ticket-tracked` 語意區分**：
 
@@ -327,11 +327,13 @@ ticket frontmatter（YAML 區塊，`when` / `why` / `strategy` 等欄位）內�
 - [ ] 內容含「之後」「再決定」「以後」「將來」「暫緩」「Phase X 再」「待後續」「下週」「下個月」等表述？
 - [ ] 載體為 `.claude/` 框架檔案且內容為「當條件成立時該做 X」？先問「此刻是否還有未回答的問題」定位規則 2.5 表格所在格；若屬自指維護閾值（本區 / 本檔 / 本清單達 N），是否已指名偵測承擔者且粒度相符？
 - [ ] 載體屬 worklog / ticket / Phase 4 結論？若是，必須為狀態 (a) 或狀態 (b)，不可述「未來考量」（規則 1.5）
-- [ ] 若有，已建立對應 follow-up ticket 並標 `spawned_tickets` / `blockedBy` 連結，或內文有 `W\d+-\d+` 格式 ticket ID 引用？
+- [ ] 若有，已建立對應 follow-up ticket 並標 `spawned_tickets` / `blockedBy` 連結，或內文有 ticket ID 引用？
 - [ ] 若無 follow-up ticket，是否能立刻下結論（狀態 a）？
 - [ ] Phase 4 評估結論是否為明確結論（「無需重構」「採方案 A」），而非「Phase 5 再決定」？
 - [ ] 發現的收件方是另一個 repo 且該 repo 無本框架 ticket 系統？若是，已依規則 2.6 逐道核對閘門（G1 射程、G2 必留欄位、G3 唯一主檔、G4 對帳票、G5 收件方），並確認交付後的狀態權威已切換？
 
 ---
 
-**Last Updated**: 2026-09-16 | **Version**: 1.7.0 — 新增規則 2.6（協作射程：被操作 repo 無本框架 ticket 系統時，通過閘門的盤點工作項表編號為合法 trigger）：射程分離不改規則 2 原條文；含與規則 2.5 的差異（本案落在「決策未下完」列，非同類豁免，且管轄對象不同）、防架空閘門（射程／載體必留欄位／唯一主檔／對帳票／收件方；除收件方歸屬為分類判斷並指名既有 SOP 外皆機械可查，核對結果須寫入對帳票 acceptance）、指涉穩定與狀態權威的交付前後切換表、`quality-baseline.md` 規則 5 三種終態對應與強制層零改動接法。檢查清單增一列。**Version**: 1.6.0 — 新增規則 2.5（條件式操作規範不綁 ticket trigger）：以「決策是否已下完」單一判別問題收窄規則 2 適用範圍，解消其與 reference-stability 規則 8 在 `.claude/` 框架檔案上不可同時滿足的衝突；處置改為「決策狀態 x 有無偵測承擔者」兩軸四格表；指名偵測承擔者的要求收窄至自指維護閾值一類並加粒度相符判準；明示存量不回溯、與 `baseline-gated` 豁免的分工、以及「指名不等於會被執行」的強度邊界。規則 1.5 既有「規則 / 方法論 / 提案」列擴含 `.claude/` 框架檔案（避免同一檔案命中兩列）；規則 2 加適用範圍註；規則 3 表與檔頭適用範圍表同步；邊界表增列規則 8。**Version**: 1.5.0 — 主文 substance 自 `.claude/rules/core/decision-trigger-binding.md` 外移至本檔（auto-load token 收斂）；core/ 原檔降為速查 stub。歷史 1.0–1.4 版見 git log。**Source**: PC-093 / PC-146。
+**Last Updated**: 2026-12-30 | **Version**: 1.7.2 — 豁免 reason 的 ticket ID 要求改述為新舊格式皆可。
+**Version**: 1.7.1 — 規則 2.6 閘門表 G5 列依角色分寫：分析者端專案的技術債建 ticket；框架缺陷由主控方建 ticket，consumer 以 framework issue 記錄。
+**Version**: 1.7.0 — 新增規則 2.6（協作射程：被操作 repo 無本框架 ticket 系統時，通過閘門的盤點工作項表編號為合法 trigger）：射程分離不改規則 2 原條文；含與規則 2.5 的差異（本案落在「決策未下完」列，非同類豁免，且管轄對象不同）、防架空閘門（射程／載體必留欄位／唯一主檔／對帳票／收件方；除收件方歸屬為分類判斷並指名既有 SOP 外皆機械可查，核對結果須寫入對帳票 acceptance）、指涉穩定與狀態權威的交付前後切換表、`quality-baseline.md` 規則 5 三種終態對應與強制層零改動接法。檢查清單增一列。**Version**: 1.6.0 — 新增規則 2.5（條件式操作規範不綁 ticket trigger）：以「決策是否已下完」單一判別問題收窄規則 2 適用範圍，解消其與 reference-stability 規則 8 在 `.claude/` 框架檔案上不可同時滿足的衝突；處置改為「決策狀態 x 有無偵測承擔者」兩軸四格表；指名偵測承擔者的要求收窄至自指維護閾值一類並加粒度相符判準；明示存量不回溯、與 `baseline-gated` 豁免的分工、以及「指名不等於會被執行」的強度邊界。規則 1.5 既有「規則 / 方法論 / 提案」列擴含 `.claude/` 框架檔案（避免同一檔案命中兩列）；規則 2 加適用範圍註；規則 3 表與檔頭適用範圍表同步；邊界表增列規則 8。**Version**: 1.5.0 — 主文 substance 自 `.claude/rules/core/decision-trigger-binding.md` 外移至本檔（auto-load token 收斂）；core/ 原檔降為速查 stub。歷史 1.0–1.4 版見 git log。**Source**: PC-093 / PC-146。

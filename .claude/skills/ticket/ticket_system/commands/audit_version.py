@@ -34,9 +34,11 @@ from ticket_system.lib.audit_version import (
     detect_mismatches,
     detect_duplicates,
     detect_orphan_references,
+    detect_stale_blocked,
     VersionMismatch,
     DuplicateTicket,
     OrphanReference,
+    StaleBlocked,
 )
 from ticket_system.lib.messages import format_error, format_info
 from ticket_system.lib.ui_constants import SEPARATOR_CHAR, SEPARATOR_WIDTH
@@ -54,11 +56,24 @@ def _format_separator() -> str:
     return SEPARATOR_CHAR * SEPARATOR_WIDTH
 
 
+def _format_stale_blocked_section(stale_blocked: List[StaleBlocked]) -> List[str]:
+    """格式化殘留 blocked 小節"""
+    lines = [AuditVersionMessages.SECTION_STALE_BLOCKED, ""]
+    for item in stale_blocked:
+        lines.append(AuditVersionMessages.STALE_BLOCKED_ITEM.format(
+            ticket_id=item.ticket_id, blocked_by=item.blocked_by,
+        ))
+        lines.append(AuditVersionMessages.STALE_BLOCKED_FILE.format(file_path=item.file_path))
+        lines.append("")
+    return lines
+
+
 def _format_version_audit_report(
     mismatches: List[VersionMismatch],
     duplicates: List[DuplicateTicket],
     total_tickets: int,
     orphans: List[OrphanReference] = None,
+    stale_blocked: List[StaleBlocked] = None,
 ) -> str:
     """
     格式化版本審計報告
@@ -69,10 +84,13 @@ def _format_version_audit_report(
         total_tickets: 掃描的總 Ticket 數
         orphans: 發現的孤兒引用清單（source_ticket 未被父票 spawned_tickets 回列）
 
+        stale_blocked: 前驅皆已結案仍為 blocked 的 Ticket 清單
+
     Returns:
         格式化後的報告字串
     """
     orphans = orphans or []
+    stale_blocked = stale_blocked or []
     lines = []
     separator = _format_separator()
 
@@ -83,7 +101,7 @@ def _format_version_audit_report(
     lines.append("")
 
     # 統計摘要
-    issue_count = len(mismatches) + len(duplicates) + len(orphans)
+    issue_count = len(mismatches) + len(duplicates) + len(orphans) + len(stale_blocked)
     if issue_count == 0:
         lines.append(AuditVersionMessages.AUDIT_PASSED.format(total=total_tickets))
         lines.append("")
@@ -107,33 +125,12 @@ def _format_version_audit_report(
             ))
 
             # 根據不一致類型顯示詳細資訊
-            if mismatch.mismatch_type == "id_vs_directory":
-                lines.append(AuditVersionMessages.MISMATCH_ID_VERSION.format(
-                    version=ticket_info.id_version,
-                ))
-                lines.append(AuditVersionMessages.MISMATCH_DIR_VERSION.format(
-                    version=ticket_info.directory_version,
-                ))
-                lines.append(AuditVersionMessages.FIX_SUGGESTION_MOVE.format(
-                    old_version=ticket_info.id_version,
-                    new_version=ticket_info.directory_version,
-                ))
-            elif mismatch.mismatch_type == "frontmatter_vs_directory":
+            if mismatch.mismatch_type == "frontmatter_vs_directory":
                 lines.append(AuditVersionMessages.MISMATCH_FRONTMATTER_VERSION.format(
                     version=ticket_info.frontmatter_version,
                 ))
                 lines.append(AuditVersionMessages.MISMATCH_DIR_VERSION.format(
                     version=ticket_info.directory_version,
-                ))
-                lines.append(AuditVersionMessages.FIX_SUGGESTION_FRONTMATTER.format(
-                    version=ticket_info.directory_version,
-                ))
-            elif mismatch.mismatch_type == "id_vs_frontmatter":
-                lines.append(AuditVersionMessages.MISMATCH_ID_VERSION.format(
-                    version=ticket_info.id_version,
-                ))
-                lines.append(AuditVersionMessages.MISMATCH_FRONTMATTER_VERSION.format(
-                    version=ticket_info.frontmatter_version,
                 ))
                 lines.append(AuditVersionMessages.FIX_SUGGESTION_FRONTMATTER.format(
                     version=ticket_info.directory_version,
@@ -152,13 +149,19 @@ def _format_version_audit_report(
                 ticket_id=dup.ticket_id,
             ))
 
+            keepable = _has_recommended_copy(dup)
             for location in dup.locations:
-                status = "[Y] 正確" if location.directory_version == dup.recommended_version else "[N] 錯誤"
+                if not keepable:
+                    status = "[?] 無法判定"
+                elif location.directory_version == dup.recommended_version:
+                    status = "[Y] 正確"
+                else:
+                    status = "[N] 錯誤"
                 lines.append(f"  {status}: {location.file_path}")
 
             lines.append(AuditVersionMessages.DUPLICATE_SUGGESTION.format(
                 recommended_version=dup.recommended_version,
-            ))
+            ) if keepable else f"  {_DUPLICATE_UNDECIDABLE}")
             lines.append("")
 
     # 孤兒引用部分
@@ -182,6 +185,9 @@ def _format_version_audit_report(
                     child_id=orphan.child_ticket_id,
                 ))
             lines.append("")
+
+    if stale_blocked:
+        lines.extend(_format_stale_blocked_section(stale_blocked))
 
     # 結論
     lines.append(separator)
@@ -243,18 +249,32 @@ def _fix_mismatches(mismatches: List[VersionMismatch]) -> int:
                 print(format_error(f"修復 {ticket_info.ticket_id} 失敗: {str(e)}"))
                 fail_count += 1
 
-        elif mismatch.mismatch_type == "id_vs_directory":
-            # Ticket ID 和目錄版本不一致
-            # 需要透過 git mv 搬移檔案（不在此實作，只提示）
-            print(f"[INFO] {ticket_info.ticket_id}: 需要搬移檔案（手動操作）")
-            print(f"       從 v{ticket_info.id_version} 搬移到 v{mismatch.expected_version}")
-
     return 0 if fail_count == 0 else 1
+
+
+_DUPLICATE_UNDECIDABLE = (
+    "無法由票號判定保留哪一份（新格式票號沒有版本，或票已搬離出生版本），不自動刪除；"
+    "處置見 .claude/README.md〈多個 clone 同時建票〉"
+)
+
+
+def _has_recommended_copy(dup: DuplicateTicket) -> bool:
+    """建議版本的目錄內確實有一份主票；沒有時刪除其他份等於全部刪光。
+
+    比對檔名：`<票號>-design.md` 之類的附屬檔與主票同組，不算一份。
+    """
+    return any(
+        loc.directory_version == dup.recommended_version
+        and Path(loc.file_path).stem == dup.ticket_id
+        for loc in dup.locations
+    )
 
 
 def _fix_duplicates(duplicates: List[DuplicateTicket]) -> int:
     """
     修復重複 Ticket
+
+    建議版本的目錄內沒有主票時不刪除，計為失敗。
 
     Args:
         duplicates: 重複 Ticket 清單
@@ -266,6 +286,10 @@ def _fix_duplicates(duplicates: List[DuplicateTicket]) -> int:
     fail_count = 0
 
     for dup in duplicates:
+        if not _has_recommended_copy(dup):
+            print(f"[ERROR] {dup.ticket_id} {_DUPLICATE_UNDECIDABLE}")
+            fail_count += 1
+            continue
         # 找到不在建議版本的重複檔案並刪除
         for location in dup.locations:
             if location.directory_version != dup.recommended_version:
@@ -319,13 +343,15 @@ def execute_audit_version(args: argparse.Namespace, version: str) -> int:
         else:
             tickets = all_tickets
 
-        # 偵測不一致、重複和孤兒引用
+        # 偵測不一致、重複、孤兒引用和殘留 blocked
         mismatches = detect_mismatches(tickets)
         duplicates = detect_duplicates(tickets)
         orphans = detect_orphan_references(tickets)
+        stale_blocked = detect_stale_blocked(tickets)
 
         # 輸出報告
-        report = _format_version_audit_report(mismatches, duplicates, len(tickets), orphans)
+        report = _format_version_audit_report(
+            mismatches, duplicates, len(tickets), orphans, stale_blocked)
         print(report)
 
         # 如果有問題且指定了 --fix，進行修復
@@ -349,8 +375,8 @@ def execute_audit_version(args: argparse.Namespace, version: str) -> int:
             print("")
             print(AuditVersionMessages.FIX_COMPLETED)
 
-        # 檢查結果（孤兒引用無自動修復，僅列入結果判定）
-        if mismatches or duplicates or orphans:
+        # 檢查結果（孤兒引用與殘留 blocked 無自動修復，僅列入結果判定）
+        if mismatches or duplicates or orphans or stale_blocked:
             return 1
         else:
             return 0

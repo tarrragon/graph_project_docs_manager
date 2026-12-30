@@ -11,6 +11,10 @@ Worktree 和分支檢查 Hook - PreToolUse Hook
 防護措施: 避免遺漏其他 session 在不同 worktree 或 feature branch 上的進度，
           以及避免合併到錯誤的分支。
 
+為何需要: 合併到非預期分支或漏掉其他 worktree 的未合併分支時，工作落在錯的位置且不易察覺。
+來源: 不明，由行為反推（主題相同的紀錄：PC-025）
+對應規則: .claude/pm-rules/worktree-operations.md〈Worktree 狀態檢查觸發點（強制，來源 PC-039）〉
+
 觸發時機: Bash 工具執行前，命令實際呼叫 git push/merge/cherry-pick（含 git -C 等全域選項；
           echo 或引號內字樣不觸發；無法解析時 fail-open 並記日誌）
 
@@ -18,9 +22,11 @@ Worktree 和分支檢查 Hook - PreToolUse Hook
   1. 執行 git worktree list 掃描所有 worktree
   2. 對每個 worktree（排除主倉庫）執行 git status --short 檢查未提交變更
   3. 執行 git branch --no-merged main 檢查未合併分支
-  4. (merge/cherry-pick) 檢查主倉庫 HEAD 是否指向 main/master，不符時輸出 WARNING
-  5. 有發現時：以 additionalContext 輸出 WARNING，列出所有未提交/未合併的詳情
-  6. 無發現時：靜默通過
+  4. (merge/cherry-pick) 命令作用在主倉庫時，檢查其 HEAD 是否指向 main/master，不符時輸出
+     WARNING；作用在 linked worktree（含隔離派發的代理人）時不檢查
+  5. 只對與本命令有關的分支或 worktree 輸出 WARNING（additionalContext），其餘附件數與查詢命令；
+     有關指命令引數寫到的分支；命令所在的 linked worktree 只看未提交變更
+  6. 沒有與本命令有關者時：靜默通過，件數寫入日誌
   7. 永遠 exit 0（不阻止操作，僅警告）
 """
 
@@ -130,6 +136,8 @@ class CheckResult:
     uncommitted_worktrees: List[WorktreeInfo]
     unmerged_branches: List[str]
     reserved_branches: Optional[dict] = None  # {保留分支: 保留給的票號}
+    other_worktrees: int = 0  # 與本命令無關、有未提交變更的 worktree 數
+    other_branches: int = 0   # 與本命令無關的未合併分支數
 
 
 # ============================================================================
@@ -335,6 +343,45 @@ def check_git_state() -> CheckResult:
     )
 
 
+def related_branch_names(
+    invocations: list, cwd: Optional[str], worktrees: List[WorktreeInfo]
+) -> Tuple[set, set]:
+    """回傳 (引數寫到的分支名, 命令所在 linked worktree 的分支名)。"""
+    named, current = set(), set()
+    for inv in invocations:
+        for token in inv.args:
+            for ref in token.lstrip("+").split(":"):
+                named.add(ref.removeprefix("refs/heads/").removeprefix("origin/"))
+        directory = cwd if inv.dir_unknown else (inv.effective_dir or cwd)
+        if directory:
+            resolved = Path(directory).resolve()
+            current.update(
+                wt.branch for wt in worktrees
+                if not wt.is_main and resolved.is_relative_to(Path(wt.path).resolve())
+            )
+    return named, current
+
+
+def select_related(result: CheckResult, named: set, current: set) -> CheckResult:
+    """只留與本命令有關的項目，其餘改記件數。
+
+    命令所在 worktree 的分支只用來挑未提交變更：在自己的分支上合併 main 時，
+    該分支尚未合併是正常狀態，不必提醒。
+    """
+    worktrees = [wt for wt in result.uncommitted_worktrees if wt.branch in named | current]
+    branches = [branch for branch in result.unmerged_branches if branch in named]
+    reserved = {b: t for b, t in (result.reserved_branches or {}).items() if b in named}
+    return CheckResult(
+        has_uncommitted_worktrees=bool(worktrees),
+        has_unmerged_branches=bool(branches),
+        uncommitted_worktrees=worktrees,
+        unmerged_branches=branches,
+        reserved_branches=reserved,
+        other_worktrees=len(result.uncommitted_worktrees) - len(worktrees),
+        other_branches=len(result.unmerged_branches) - len(branches),
+    )
+
+
 def format_warning_output(result: CheckResult) -> str:
     """
     格式化警告輸出
@@ -372,6 +419,11 @@ def format_warning_output(result: CheckResult) -> str:
             lines.append(f"  - {branch} 保留給票 {ticket_id}（票為 pending），無需合併")
         lines.append("")
 
+    if result.other_worktrees or result.other_branches:
+        lines.append(
+            f"另有與本命令無關的：未提交變更的 worktree {result.other_worktrees} 個、"
+            f"未合併分支 {result.other_branches} 個。查詢：/worktree status"
+        )
     lines.append("建議：先處理這些變更再推送，避免遺漏進度")
     lines.append("=" * 60)
 
@@ -391,11 +443,11 @@ def extract_command(bash_command: str) -> str:
     return bash_command.strip().split()[0] if bash_command else ""
 
 
-def _find_invocations(bash_command: str, subcommands) -> list:
+def _find_invocations(bash_command: str, subcommands, cwd: Optional[str] = None) -> list:
     """以共用解析找出指定子命令的 git 呼叫；無法解析時 fail-open 回空清單並記日誌。"""
     if not contains_git_word(bash_command):
         return []
-    invocations = find_git_invocations(bash_command, subcommands)
+    invocations = find_git_invocations(bash_command, subcommands, base_dir=cwd)
     if invocations is None:
         logging.getLogger("worktree-branch-check").warning(
             f"無法解析命令（長度 {len(bash_command)}），fail-open 不檢查"
@@ -414,14 +466,42 @@ def should_check_git_operation(bash_command: str) -> bool:
     return bool(_find_invocations(bash_command, CHECKED_SUBCOMMANDS))
 
 
-def check_target_branch() -> Optional[str]:
+def _git_dirs(directory: Optional[str]) -> Optional[Tuple[str, str]]:
+    """回傳 (共用 git 目錄, 本工作區 git 目錄)；兩者不同即為 linked worktree。取不到回 None。"""
+    success, output = run_git_command(
+        ["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"], cwd=directory
+    )
+    parts = output.split("\n")
+    return (parts[0], parts[1]) if success and len(parts) == 2 else None
+
+
+def check_target_branch(invocations: list, cwd: Optional[str]) -> Optional[str]:
     """
-    檢查主倉庫 HEAD 是否指向預期的合併目標分支（main 或 master）
+    命令作用在主倉庫時，檢查其 HEAD 是否指向預期的合併目標分支（main 或 master）
+
+    作用在 linked worktree（合併進自己的分支，含隔離派發的代理人）或其他 repo 時不檢查。
+    工作區種類取不到時照常檢查。
 
     Returns:
-        不符時回傳警告訊息，符合時回傳 None
+        不符時回傳警告訊息，符合或不檢查時回傳 None
     """
-    success, current_branch = run_git_command(["symbolic-ref", "--short", "HEAD"])
+    session = _git_dirs(cwd)
+    for inv in invocations:
+        directory = cwd if inv.dir_unknown else (inv.effective_dir or cwd)
+        target = _git_dirs(directory)
+        if target and target[0] != target[1]:
+            continue
+        if target and session and target[0] != session[0]:
+            continue
+        warning = _head_warning(directory)
+        if warning:
+            return warning
+    return None
+
+
+def _head_warning(directory: Optional[str]) -> Optional[str]:
+    """該目錄的 HEAD 不在預期分支時回傳警告訊息。"""
+    success, current_branch = run_git_command(["symbolic-ref", "--short", "HEAD"], cwd=directory)
     if not success:
         # detached HEAD 或其他異常，不阻止
         return None
@@ -450,6 +530,7 @@ def main() -> int:
     tool_input = payload.get("tool_input") if isinstance(payload, dict) else None
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
     bash_command = command.strip() if isinstance(command, str) else ""
+    cwd = payload.get("cwd") or None
 
     if not bash_command:
         logger.warning("無法從 payload 取得 tool_input.command，靜默通過")
@@ -467,13 +548,18 @@ def main() -> int:
 
     # 目標分支比對（僅 merge/cherry-pick，push 不需要）
     if is_merge_or_cherry_pick(bash_command):
-        target_warning = check_target_branch()
+        target_warning = check_target_branch(
+            _find_invocations(bash_command, MERGE_SUBCOMMANDS, cwd), cwd
+        )
         if target_warning:
             warnings.append(target_warning)
             logger.warning("主倉庫 HEAD 未指向預期的合併目標分支")
 
-    # 執行 worktree 和未合併分支檢查
-    result = check_git_state()
+    # 執行 worktree 和未合併分支檢查，只留與本命令有關者
+    named, current = related_branch_names(
+        _find_invocations(bash_command, CHECKED_SUBCOMMANDS, cwd), cwd, get_worktree_list()
+    )
+    result = select_related(check_git_state(), named, current)
 
     # 如果有發現，收集警告
     if result.has_uncommitted_worktrees or result.has_unmerged_branches:
@@ -487,8 +573,11 @@ def main() -> int:
             )
         )
     else:
-        # 無發現，靜默通過
-        logger.debug("無未提交或未合併進度，靜默通過")
+        # 沒有與本命令有關者，靜默通過；件數留在日誌
+        logger.info(
+            f"沒有與本命令有關的未合併進度，靜默通過（無關：{result.other_worktrees} 個 worktree，"
+            f"{result.other_branches} 個分支）"
+        )
 
     if warnings:
         # 提醒對象是模型，走 additionalContext（exit 0 stderr 對模型不可見）

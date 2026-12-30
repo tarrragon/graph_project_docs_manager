@@ -1,0 +1,27 @@
+{
+  ".claude/hooks/tests/test_docs_script_invocation.py": [
+    ".claude/**/*.md",
+    "docs/roadmap.md"
+  ],
+  ".claude/hooks/tests/test_session_start_framework_self_checks.py": [
+    ".claude/*",
+    ".gitignore",
+    ".claude/agents/*.md",
+    ".claude/error-patterns/**/*.md",
+    ".claude/methodologies/**/*.md",
+    ".claude/pm-rules/**/*.md",
+    ".claude/references/**/*.md",
+    ".claude/rules/**/*.md",
+    ".claude/skills/**/*.md",
+    ".claude/skills/*/scripts/*.py",
+    ".claude/skills/*/lib/*.py",
+    ".claude/skills/ticket/ticket_system/constants.py",
+    ".claude/skills/ticket/ticket_system/lib/ticket_validator.py",
+    ".claude/lib/sync_exclude_manifest.py",
+    ".claude/config/auto-load-budget.yaml",
+    ".claude/hooks/acceptance_checkers/custom_h2_checker.py",
+    ".claude/hooks/acceptance_checkers/execution_log_checker.py",
+    ".claude/hooks/askuserquestion-charset-guard-hook.py",
+    ".claude/hooks/language-guard-hook.py"
+  ]
+}

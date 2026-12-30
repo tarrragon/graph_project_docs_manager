@@ -26,15 +26,19 @@ reference-transaction 讀已提交的 commit 物件），此模組即為兩者�
 
 from __future__ import annotations
 
+import difflib
 import importlib.util
 import json
 import re
 import sys
 import types
+from collections import Counter
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 _VERSION_FILE_NAMES = frozenset({"pubspec.yaml", "package.json", "pyproject.toml"})
+# __init__.py 的版號豁免只認 skill：其他位置的 __init__.py 是產品碼或 hook 匯入的程式
+_SKILL_INIT_PREFIX = ".claude/skills/"
 _LIB_DIR = Path(__file__).resolve().parent
 _CLAUDE_DIR = _LIB_DIR.parent
 _HOOKS_DIR = _CLAUDE_DIR / "hooks"
@@ -50,12 +54,17 @@ class Finding(NamedTuple):
 
 
 class StagedFile(NamedTuple):
-    """單一變更檔案的三種重建文字（變更前 / 變更後 / 本次新增行）。"""
+    """單一變更檔案的三種重建文字（變更前 / 變更後 / 本次新增行）。
+
+    deleted：本次變更刪除此檔。刪除的檔與 0 位元組的檔在 post_text 同為空字串，
+    需要區分兩者的檢查看本欄。只列 ACMR 的呼叫端沿用預設值。
+    """
 
     rel_path: str
     pre_text: str
     post_text: str
     added_text: str
+    deleted: bool = False
 
 
 def _load_module(mod_name: str, file_path: Path) -> Optional[types.ModuleType]:
@@ -202,6 +211,12 @@ _PUBSPEC_VERSION_RE = re.compile(r"^version:\s*(\S+)\s*$")
 _TOML_VERSION_RE = re.compile(r"""^version\s*=\s*["']([^"']+)["']\s*$""")
 _TOML_SECTION_RE = re.compile(r"^\[([^\[\]]+)\]\s*$")
 _TOML_VERSION_SECTIONS = ("project", "tool.poetry")
+_DUNDER_VERSION_RE = re.compile(r"""^__version__\s*=\s*["']([^"']+)["']\s*$""")
+_LINE_VERSION_RES = {
+    "pubspec.yaml": _PUBSPEC_VERSION_RE,
+    "pyproject.toml": _TOML_VERSION_RE,
+    "__init__.py": _DUNDER_VERSION_RE,
+}
 
 
 def _toml_section_at(lines: List[str], index: int) -> str:
@@ -240,7 +255,7 @@ def _line_version_bump(
     index = _single_changed_line(pre_lines, post_lines)
     if index is None:
         return None
-    pattern = _PUBSPEC_VERSION_RE if name == "pubspec.yaml" else _TOML_VERSION_RE
+    pattern = _LINE_VERSION_RES[name]
     old_match = pattern.match(pre_lines[index])
     new_match = pattern.match(post_lines[index])
     if not (old_match and new_match):
@@ -256,11 +271,15 @@ def _pure_version_bump(sf: StagedFile) -> Optional[Tuple[str, str]]:
     """版本檔且前後差異只有版本欄位那一行時回傳 (舊版本, 新版本)，否則 None。
 
     版本欄位：pubspec.yaml 頂層 `version:`；package.json 頂層 `"version"`；
-    pyproject.toml 的 `[project]` 或 `[tool.poetry]` 下 `version =`。
-    檔名以 basename 比對，涵蓋 monorepo 子目錄。新增檔案（pre 為空）不算 bump。
+    pyproject.toml 的 `[project]` 或 `[tool.poetry]` 下 `version =`；
+    `.claude/skills/` 下 `__init__.py` 的 `__version__ =`。
+    前三者以 basename 比對，涵蓋 monorepo 子目錄。新增檔案（pre 為空）不算 bump。
     """
     name = Path(sf.rel_path).name
-    if name not in _VERSION_FILE_NAMES or not sf.pre_text or sf.pre_text == sf.post_text:
+    is_version_file = name in _VERSION_FILE_NAMES or (
+        name == "__init__.py" and sf.rel_path.startswith(_SKILL_INIT_PREFIX)
+    )
+    if not is_version_file or not sf.pre_text or sf.pre_text == sf.post_text:
         return None
     if name == "package.json":
         return _json_version_bump(sf.pre_text, sf.post_text)
@@ -365,7 +384,7 @@ def _check_branch_verify(
             "deny",
             "branch-verify",
             f"[branch-verify] 保護分支 '{ctx.current_branch}' 上 commit 非豁免檔案 {sf.rel_path}，"
-            "請切換至 feature 分支後再提交。",
+            "請改在 linked worktree（/worktree create <ticket-id>）內提交，再經合併閘門合入。",
         )
     ]
 
@@ -654,6 +673,170 @@ def _check_wrap_skill_yaml(sf: StagedFile, logger, project_root: Path) -> List[F
     ]
 
 
+_SETTINGS_REL = ".claude/settings.json"
+
+
+def _check_settings_json_syntax(sf: StagedFile, logger) -> List[Finding]:
+    """轉呼 settings-json-syntax-precommit 的 find_syntax_error：提交後的
+    settings.json 不是合法 JSON 即 deny（含 0 位元組），刪除不判定。
+
+    合併 commit 不豁免。模組載入失敗時拋例外，由 _isolated 轉成 WARN 放行，
+    不靜默略過：語法錯誤會讓全部 hook 不載入且沒有訊號。
+    """
+    if sf.rel_path != _SETTINGS_REL or sf.deleted:
+        return []
+    m = _load_module(
+        "commit_gate_settings_json_syntax", _HOOKS_DIR / "settings-json-syntax-precommit.py"
+    )
+    if m is None:
+        raise RuntimeError("settings-json-syntax-precommit.py 載入失敗")
+    error = m.find_syntax_error(sf.post_text)
+    if error is None:
+        return []
+    logger.warning("settings-json-syntax 命中：%s：%s", sf.rel_path, error)
+    # git 讀取失敗、非 UTF-8 與空檔在 post_text 同為空字串，此處無法分辨
+    empty_hint = "" if sf.post_text else (
+        "\n讀到的內容是空的。檔案若不是空檔，先重送一次；仍被擋時檢查編碼是否為 UTF-8。")
+    return [
+        Finding(
+            "deny",
+            "settings-json-syntax",
+            f"{sf.rel_path} 不是合法 JSON：{error}\n"
+            f"語法錯誤會讓全部 Claude Code hook 不載入。修正內容後重新提交。{empty_hint}",
+        )
+    ]
+
+
+def _may_contain_swap(sf: StagedFile, pairs: Dict[str, set]) -> bool:
+    """次數增加的行含誤改字，且次數減少的行含對應正確字。
+
+    不滿足就不跑 difflib（大檔多處修改時成本接近行數平方，而事件層執行期間
+    持有 ref 鎖）。依次數比較，檔內另有相同的行也看得出其中一行被改。
+    含正確字的行沒有減少，或含誤改字的行沒有增加時（調換位置，或改了一行又在
+    別處補回相同的行），不進入判定；逐行 diff 對這類輸入可能命中。
+    """
+    pre_lines, post_lines = Counter(sf.pre_text.split("\n")), Counter(sf.post_text.split("\n"))
+    new = "\n".join(post_lines - pre_lines)
+    gone = "\n".join(pre_lines - post_lines)
+    return any(w in new and any(c in gone for c in rights) for w, rights in pairs.items())
+
+
+def _zero_context_diff(sf: StagedFile) -> str:
+    """pre -> post 的逐行 diff，格式同原 hook 所讀的 `git diff -U0`。
+
+    兩者的對齊演算法不同，重複行多的改動切出的 hunk 可能不同。
+    difflib 不產生 `diff --git` 行，掃描函式靠該行取檔名，故自行補上。
+    """
+    lines = difflib.unified_diff(
+        sf.pre_text.split("\n"), sf.post_text.split("\n"), n=0, lineterm="")
+    return "\n".join([f"diff --git a/{sf.rel_path} b/{sf.rel_path}", *lines])
+
+
+def _check_homoglyph(sf: StagedFile, logger, commit_message: str = "") -> List[Finding]:
+    """轉呼 homoglyph-guard-hook：重用 SKIP_MARKER、_scan_diff_for_homoglyph、
+    _format_block_message。提交訊息含放行標記時不判定。
+
+    模組載入失敗時拋例外，由 _isolated 轉成 WARN 放行。
+    """
+    if not sf.pre_text or not sf.post_text:
+        return []  # 新增、刪除、清空的檔沒有成對的刪除行與新增行
+    m = _load_module("commit_gate_homoglyph", _HOOKS_DIR / "homoglyph-guard-hook.py")
+    if m is None:
+        raise RuntimeError("homoglyph-guard-hook.py 載入失敗")
+    if m.SKIP_MARKER in commit_message or not _may_contain_swap(sf, m.HOMOGLYPH_PAIRS):
+        return []
+    hits = m._scan_diff_for_homoglyph(_zero_context_diff(sf))  # noqa: SLF001（刻意重用）
+    if not hits:
+        return []
+    logger.warning("homoglyph-guard 命中：%s：%d 處", sf.rel_path, len(hits))
+    return [Finding("deny", "homoglyph-guard", m._format_block_message(hits))]  # noqa: SLF001
+
+
+def _is_domain_dart(rel_path: str) -> bool:
+    return rel_path.startswith("lib/domain/") and rel_path.endswith(".dart")
+
+
+def _domain_package_name(
+    staged_files: List[StagedFile], project_root: Path, logger
+) -> Optional[str]:
+    """本次有 lib/domain 的 .dart 檔時，讀一次專案套件名；讀不到時 None。
+
+    模組載入失敗時 None，失敗本身由 _check_domain_import 回報。
+    """
+    if not any(_is_domain_dart(sf.rel_path) for sf in staged_files):
+        return None
+    m = _load_module("commit_gate_domain_import", _HOOKS_DIR / "domain-import-lint-hook.py")
+    if m is None:
+        return None
+    return m.read_package_name(str(project_root), logger)
+
+
+def _check_domain_import(
+    sf: StagedFile, logger, package_name: Optional[str] = None
+) -> List[Finding]:
+    """轉呼 domain-import-lint-hook 的 match_forbidden_import：lib/domain/ 的
+    .dart 檔新增違反方向的 import 時回傳 warn。只看新增行，存量違規不輸出。
+
+    模組載入失敗時拋例外，由 _isolated 轉成 WARN 放行。
+    """
+    if not _is_domain_dart(sf.rel_path):
+        return []
+    imports = [line.strip() for line in sf.added_text.split("\n")
+               if line.strip().startswith("import")]
+    if not imports:
+        return []
+    m = _load_module("commit_gate_domain_import", _HOOKS_DIR / "domain-import-lint-hook.py")
+    if m is None:
+        raise RuntimeError("domain-import-lint-hook.py 載入失敗")
+    hits = [line for line in imports if m.match_forbidden_import(line, package_name)]
+    if not hits:
+        return []
+    logger.warning("domain-import-lint 命中：%s：%d 行", sf.rel_path, len(hits))
+    return [
+        Finding(
+            "warn",
+            "domain-import-lint",
+            f"{sf.rel_path} 新增違反方向的 import：\n"
+            + "\n".join(f"  {line}" for line in hits)
+            + "\ndomain/ 禁止 import data/ / presentation/ / flutter/ / riverpod。",
+        )
+    ]
+
+
+_PKILL_SCRIPT_SUFFIXES = (".sh", ".bash", ".zsh", ".py")
+# 守衛自身列出這些字樣作為比對對象；它的測試在 tests 目錄，由路徑條件排除
+_PKILL_GUARD_REL = ".claude/hooks/global-pkill-guard-hook.py"
+_PKILL_LINE_RE = re.compile(r"""(?:^|(?<=[\s;&|()'"]))(?:pkill|killall)(?=[\s'"]|$)""")
+_PKILL_MAX_LINES = 5
+
+
+def _check_global_pkill(sf: StagedFile, logger) -> List[Finding]:
+    """腳本新增行含 pkill／killall 時回傳 warn。
+
+    命令層守衛看不到腳本內容，本檢查在提交時補上提醒；只比對字面，故不阻擋。
+    """
+    path = Path(sf.rel_path)
+    if path.suffix not in _PKILL_SCRIPT_SUFFIXES:
+        return []
+    if sf.rel_path == _PKILL_GUARD_REL or "tests" in path.parts[:-1]:
+        return []
+    hits = [line.strip() for line in sf.added_text.splitlines()
+            if not line.lstrip().startswith("#") and _PKILL_LINE_RE.search(line)]
+    if not hits:
+        return []
+    logger.warning("global-pkill 命中：%s：%d 行", sf.rel_path, len(hits))
+    return [
+        Finding(
+            "warn",
+            "global-pkill",
+            f"{sf.rel_path} 新增行含全機終止命令（以名稱比對，會波及其他專案的程序）：\n"
+            + "\n".join(f"  {line}" for line in hits[:_PKILL_MAX_LINES])
+            + "\n替代做法：清理孤兒測試程序用 python3 .claude/scripts/orphan-test-procs.py；"
+            "已知目標以 PID 終止（kill <PID>）。",
+        )
+    ]
+
+
 # 10. suggest-compact.py：純 session 步調建議（tool-call 計數），與檔案
 #     內容正確性無關，非補網範疇，刻意不建立對應 `_check_*` 函式（見
 #     commit-stage-guard-gate-hook.py 檔頭「產生路徑盤點表」第 10 項）。
@@ -662,6 +845,8 @@ def _check_wrap_skill_yaml(sf: StagedFile, logger, project_root: Path) -> List[F
 # _check_branch_verify 不列入本清單：其判斷需額外的 is_merge_commit 旗標
 # （見該函式 docstring），_run_all_checks 對它單獨呼叫，與 _check_wrap_
 # skill_yaml（需額外 project_root 參數，同理不列入）採同一種特例模式。
+# _check_homoglyph、_check_domain_import 亦不列入：只在呼叫端提供提交訊息時
+# 執行，前者另排除合併 commit。
 _PER_FILE_CHECKS: List[Callable[[StagedFile, "object"], List[Finding]]] = [
     _check_rule8,
     _check_uc_reference,
@@ -672,7 +857,22 @@ _PER_FILE_CHECKS: List[Callable[[StagedFile, "object"], List[Finding]]] = [
     _check_presence_detection,
     _check_proposal_evaluation,
     _check_ticket_path,
+    _check_settings_json_syntax,
+    _check_global_pkill,
 ]
+
+
+def _isolated(check: Callable, logger, *args, **kwargs) -> List[Finding]:
+    """只包 check 呼叫本身；例外轉成 warn finding（不升 deny），stderr 與日誌皆含 check 名稱。"""
+    name = getattr(check, "__name__", repr(check))
+    try:
+        return check(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 — 單支例外不得使其他 check 的 deny 失效
+        summary = f"{type(exc).__name__}: {exc}"
+        msg = f"[commit-content-guards] check {name} 執行例外，已隔離未判定：{summary}"
+        sys.stderr.write(msg + "\n")
+        logger.warning("%s", msg, exc_info=True)
+        return [Finding("warn", name, msg)]
 
 
 def _run_all_checks(
@@ -681,6 +881,7 @@ def _run_all_checks(
     logger,
     is_merge_commit: bool = False,
     branch: Optional[str] = None,
+    commit_message: Optional[str] = None,
 ) -> List[Finding]:
     """對每個變更檔案跑過 per-file 轉呼函式，另跑一次全域的
     wrap-skill-yaml 一致性檢查（該 guard 語意上是「專案狀態一致性」而非
@@ -692,6 +893,10 @@ def _run_all_checks(
 
     branch：本次寫入的分支名（見 _resolve_branch_context）；分支判定的專案根
     一律採呼叫端傳入的 project_root，不再重新解析 CLAUDE_PROJECT_DIR。
+
+    commit_message：提供時才跑 _check_domain_import 與 _check_homoglyph，後者
+    合併 commit 除外（分支內以標記放行的替換不因合併重判）。PreToolUse 掃 index
+    時不提供，該路徑由兩支原 hook 判定。
     """
     findings: List[Finding] = []
     wrap_checked = False
@@ -700,17 +905,29 @@ def _run_all_checks(
     # 與檔案無關的解析提到迴圈外，避免每個檔案各付一輪 git 子程序。
     branch_ctx = _resolve_branch_context(is_merge_commit, project_root, branch)
     root_str = str(project_root)
+    package_name = None
+    if commit_message is not None:
+        package_name = _domain_package_name(staged_files, project_root, logger)
     for sf in staged_files:
         for check in _PER_FILE_CHECKS:
             if check is _check_uc_reference:
-                findings.extend(check(sf, logger, project_root=root_str))
+                findings.extend(_isolated(check, logger, sf, logger, project_root=root_str))
             else:
-                findings.extend(check(sf, logger))
+                findings.extend(_isolated(check, logger, sf, logger))
         findings.extend(
-            _check_branch_verify(sf, logger, is_merge_commit=is_merge_commit, ctx=branch_ctx)
+            _isolated(
+                _check_branch_verify, logger, sf, logger,
+                is_merge_commit=is_merge_commit, ctx=branch_ctx,
+            )
         )
+        if commit_message is not None:
+            findings.extend(_isolated(
+                _check_domain_import, logger, sf, logger, package_name=package_name))
+            if not is_merge_commit:
+                findings.extend(
+                    _isolated(_check_homoglyph, logger, sf, logger, commit_message=commit_message))
         if not wrap_checked:
-            wrap_findings = _check_wrap_skill_yaml(sf, logger, project_root)
+            wrap_findings = _isolated(_check_wrap_skill_yaml, logger, sf, logger, project_root)
             if wrap_findings:
                 findings.extend(wrap_findings)
                 wrap_checked = True

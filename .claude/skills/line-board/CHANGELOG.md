@@ -1,6 +1,31 @@
 # line-board 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`.claude-plugin/plugin.json` 的 `version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 0.18.1（2026-12-30）— 本版變更：
+
+- **看板認得新格式票號與四位數短號**：協調票是新格式時照常顯示佇列、票狀態與用戶待辦；新格式票的檔案位置由協調票解析 CLI 查詢。四位數短號不再讀成三位加註記。
+
+**Version**: 0.18.0（2026-12-28）— 本版變更：
+
+- **主控狀態提示**：`line-board` 把上次提示之後才出現的過期項與暫停中的定期全套件附加在主控收到的下一則訊息，閒置滿 10 分鐘仍未送出時喚醒一次（兩次喚醒至少間隔 30 分鐘）；送出與不送的原因記在 `.claude/hook-logs/line-board/master-notice.log`。說明見 `multi-session-orchestration` 的 `references/line-continuity.md`〈主控狀態提示〉。
+- **看板的用戶待辦分欄顯示**：項與項之間空一行，事項含在哪裡、命令、時機、做完欄位時各欄另起一行並縮排。
+- **`line_status` 多三種用戶待辦過期項**：開線待辦缺開線命令或自動壓縮參數；線待 clear 或待 compact 且已停下而沒有用戶待辦；要用戶 compact 的待辦其實已完成。
+- **版本空窗與 patch 期間找得到協調票**：協調票解析先找 active 版本，沒有時找 planned 版本；`line_status`、SessionStart 提示與狀態列都讀得到登記在 planned 版本的協調票，`line_status` 與提示並標明它登記在 planned 版本。
+- **找不到協調票時不再問單一線或多線**：規劃期預設單一線，主控把接續段寫進當前處理的票；版本在 todolist 標記 `scope: frozen` 後，改為建協調票並列多線開線計畫表請用戶確認。主控接續提示、`line_status` 與 `line-continuity.md` 說法一致。
+
+**Version**: 0.17.0（2026-12-26）— 本版變更：
+
+- 票號不變而搬到後續版本目錄的票，看板與 `line_status` 原本讀不到狀態；現在找不到票號版號目錄的票檔時，再找協調票所在的版本目錄
+- 看板每條線的標題改標結論狀態（待開線・請開 session、已收線・請關閉、已收線、等你、等主控、停擺、佇列做完・待收線、進行中），取代 session 的 busy、idle；已收線而 session 仍存活的線與已排定未開的線會顯示
+- 看板頂端新增摘要行，列出要開、要關的 session 數、等你的線數與其他待辦件數；`line_status` 輸出同一份結論狀態與摘要行
+- 用戶待辦鍵與線的對應寫入 `line-continuity.md`：`L<n>-開線`、`L<n>-關閉` 等；主控寫佇列行時保留本線已結案的票號
+
+**Version**: 0.16.0（2026-12-04）— 新增「閒置無進度」訊號：線回合結束後既不續做也不寫標記時，原本 line_status 三種訊號都不成立，停擺看不出來。判定以 session 檔的 `statusUpdatedAt` 算閒置時長（實測 busy 與 idle 互轉時都會更新，busy 期間不更新，所以只判 idle）：session 為 idle 且超過門檻、佇列有未 completed 的票、沒有等用戶項（S1／S2／S3）、未完成的票都沒有等候標記時，看板線標題標［閒置無進度 <n> 分］，`line_status` 列過期項「閒置無進度」，兩處呼叫同一個函式 `laneIdleNoProgress`（`hooks/waiting.ts`）。
+- 等候標記（`**等候**：<對象>｜<事項>`，解除行 `**等候解除**：`，格式權威 multi-session-orchestration `references/line-continuity.md` §2〈等候〉）在讀票檔的同一次解析，`TicketStatus` 加 `holding`；與等用戶標記各自判定、互不解除。
+- 門檻預設 30 分鐘，可由 `.claude/project-integration/multi-session.json` 的 `idleNoProgressMinutes` 覆寫；與協調票同一輪讀取（`readLanes`，`LanesResult.idleThresholdMinutes`），看板與 `line_status` 取同一個值。值無效時用預設值並寫 debug log。
+- `lineStatusReport` 新增選用輸入 `nowMs`（判定時間）與 `idleThresholdMinutes`；未提供 `nowMs` 時不判閒置無進度。
+- 測試：正向（idle 超過門檻、未完成票、無標記）、反向（S1、等候、S3、S2、busy、未達門檻、佇列全 completed、無判定時間）、等候解除後恢復列出、門檻覆寫，以及看板與 `line_status` 對同一條線的端到端對照。`boardLaneContext.test.ts` 的 352 票加等候標記，讓該檔只測用量標記。
 
 **Version**: 0.15.0（2026-11-13）— 恢復開工通知改以 sessionId 寄給本專案的主控，不再以裸名稱「主控」寄送。本機同時有多個專案時，每個專案的主控都叫「主控」，裸名稱可能送到別的專案。新增 `coordinatorAddress`（`hooks/resumeNotice.ts`）：從已依 checkout 路徑過濾的存活 session 中，取名稱為「主控」且帶 sessionId 的那一個；沒有時不送並記 `coordinator-not-found`，不只一個時不送並記 `coordinator-ambiguous`。送出紀錄檔的 skipped reason 型別同步擴充。測試：恰好一個、沒有、缺 sessionId、多個四種輸入，以及名稱不符的對照。multi-session-orchestration `references/line-continuity.md` §4 的 reason 欄同步。
 - 移除框架檔內的專案層級票號（規則 8 存量清理）：一處註解的票號範例改為 `<版號>-W<波次>-<序號>` 佔位符；行為不變。

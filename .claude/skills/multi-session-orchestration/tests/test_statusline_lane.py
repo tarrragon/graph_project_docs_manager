@@ -132,6 +132,14 @@ def test_auto_multiple_tickets_omits_lane_with_stderr(tmp_path):
     assert "multiple" in r.stderr and "Traceback" not in r.stderr
 
 
+def test_auto_coordination_ticket_in_planned_version(tmp_path):
+    proj = make_project(tmp_path)
+    todolist = proj / "docs/todolist.yaml"
+    todolist.write_text(TODOLIST.replace('"active"', '"planned"'), encoding="utf-8")
+    r = run_auto(tmp_path, proj)
+    assert r.stdout == "L6 │ alpha\nINNER-OUT\n"
+
+
 def test_e1_coordination_flag_vs_no_flag(tmp_path):
     proj = make_project(tmp_path)
     with_flag = run_auto(tmp_path, proj)

@@ -9,6 +9,10 @@ Skill Description Length Check Hook
 掃描所有 .claude/skills/*/SKILL.md 的 YAML frontmatter description 欄位長度。
 超過 250 字的輸出 warning，協助維持 description 精簡以避免觸發詞截斷。
 
+為何需要: skill description 超過上限時觸發詞被截斷，skill 不再被選中，且沒有任何訊號。
+來源: CHANGELOG 1.10.0
+對應規則: .claude/skills/skill-design-guide/references/frontmatter-and-description.md〈三個長度口徑，只有一個是閘門〉
+
 執法升級：
   本檔同時扮演兩個角色，依 stdin 是否帶 `tool_name` 判斷：
     - 無 tool_name（SessionStart 等資訊性事件）→ 沿用既有全量掃描，
@@ -39,6 +43,7 @@ from typing import Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from lib import setup_hook_logging, run_hook_safely, get_project_root, get_code_root, read_json_from_stdin
+from lib.hook_base import get_target_root
 from lib.skill_case_guard import warn_skill_md_case_mismatch
 
 # description 長度閾值（字元數）
@@ -348,7 +353,9 @@ def _run_pretooluse_enforcement(logger, input_data: dict) -> int:
     if char_count <= WARNING_THRESHOLD:
         return EXIT_ALLOW
 
-    project_root = get_project_root()
+    # baseline 讀 file_path 所屬 checkout（worktree 內改 skill 時用 worktree 的 baseline）
+    project_root = get_target_root(file_path)
+    logger.debug("baseline 作用根（get_target_root）: %s", project_root)
     baseline_path = get_baseline_path(project_root)
     baseline = load_baseline(baseline_path)
 

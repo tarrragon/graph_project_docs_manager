@@ -78,6 +78,7 @@ rename 檔案（含純 rename 與 rename 併內容變更）不略過，改以 `g
 | 10| suggest-compact.py                                      | （無對應函式）                | 排除：純 session 步調建議（tool-call 計數），與檔案內容正確性無關，非 commit 補網範疇 |
 | 11| ticket-path-guard-hook.py（skills/ticket）              | `_check_ticket_path`         | 完整重用（is_forbidden_ticket_path） |
 | 12| wrap-skill-yaml-consistency-hook.py（skills/wrap-decision）| `_check_wrap_skill_yaml`  | 完整重用（`_is_watched` + `check_version_no_regress`，皆讀磁碟現況，不依賴 tool_input） |
+| — | settings-json-syntax-precommit.py（不屬原分組）         | `_check_settings_json_syntax` | 重用 `find_syntax_error`；來源是 git pre-commit 閘門，非 Edit/Write guard，不計入「12 支」 |
 
 第 3、10 項無實際攔截邏輯可轉呼（原 hook 從不 deny／與內容無關），計入
 「12 支」是因來源分析票原始分組清單即含此二者；本票如實記錄其 no-op
@@ -102,20 +103,29 @@ rename 檔案（含純 rename 與 rename 併內容變更）不略過，改以 `g
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin  # noqa: E402
-from lib.checkout_identity import same_repo  # noqa: E402
+from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin, emit_hook_output  # noqa: E402
+from lib.checkout_identity import same_repo, strip_root_prefix  # noqa: E402
+from lib.command_target import mentions_push, proven_git_dirs  # noqa: E402
 from lib.git_command_parse import find_git_invocations, contains_git_word  # noqa: E402
 from lib.git_utils import (  # noqa: E402
     get_project_root,
+    decode_git_text,
     parse_name_status_z,
     run_git_command,
+    run_git_command_bytes,
+    get_current_branch,
+    is_protected_branch,
 )
 from lib.commit_content_guards import (  # noqa: E402
     Finding,
@@ -184,10 +194,10 @@ def _get_staged_rename_map(project_root: Path) -> Dict[str, str]:
 
 def _git_show(rev_spec: str, project_root: Path) -> str:
     """`git show <rev_spec>`，失敗（檔案不存在等）回傳空字串。"""
-    success, output = run_git_command(["show", rev_spec], cwd=str(project_root))
+    success, raw = run_git_command_bytes(["show", rev_spec], cwd=str(project_root))
     if not success:
         return ""
-    return output
+    return decode_git_text(raw, rev_spec.split(":", 1)[-1])
 
 
 def _merge_in_progress(project_root: Path) -> bool:
@@ -219,8 +229,11 @@ def _get_added_text(
     if old_path is not None:
         diff_args.append(old_path)
     diff_args.append(rel_path)
-    success, output = run_git_command(diff_args, cwd=str(project_root))
-    if not success or not output:
+    success, raw = run_git_command_bytes(diff_args, cwd=str(project_root))
+    if not success:
+        return ""
+    output = decode_git_text(raw, rel_path)
+    if not output:
         return ""
     added_lines = [
         line[1:]
@@ -281,6 +294,14 @@ def _resolve_commit_dir(inv, logger) -> Tuple[Optional[str], bool]:
     return target, False
 
 
+def _with_literal_dir(inv):
+    """最後一個 `-C` 是字面絕對路徑時，前面的 cd 不影響目錄：以該路徑為提交目錄，否則原樣回傳。"""
+    path = inv.dash_c_paths[-1] if inv.dash_c_paths else ""
+    if inv.dir_unknown and os.path.isabs(path) and not re.search(r"[$`*?\[]", path):
+        return replace(inv, effective_dir=path, dir_unknown=False)
+    return inv
+
+
 def _session_toplevel(payload_cwd: Optional[str]) -> Optional[str]:
     """session 所在 checkout 的 toplevel（payload cwd，缺省為 hook 行程 cwd）；失敗回傳 None。"""
     ok, top = run_git_command(["rev-parse", "--show-toplevel"], cwd=payload_cwd)
@@ -288,7 +309,7 @@ def _session_toplevel(payload_cwd: Optional[str]) -> Optional[str]:
 
 
 def _build_unknown_dir_message(inv) -> str:
-    """commit 目標目錄無法靜態解析時的 deny 訊息。"""
+    """commit 目標目錄無法靜態解析而同一命令出現推送字樣時的 deny 訊息。"""
     return "\n".join([
         "[commit-stage-guard-gate] git commit 的目標目錄無法靜態解析",
         "",
@@ -297,8 +318,87 @@ def _build_unknown_dir_message(inv) -> str:
         "`cd` 或 `-C` 的目錄含變數、命令替換、`cd -` 等，hook 在命令執行前",
         "看不出 commit 會作用在哪個 repo，也就無法掃描該 repo 的 staged 內容。",
         "",
-        "請改用展開後的字面絕對路徑重新執行，例如：git -C /abs/path commit ...",
+        "同一命令出現推送字樣（push 或 version-release），內容沒有檢查就會推送出去，",
+        "所以不放行。擇一改寫：",
+        "  1. 改用展開後的字面絕對路徑，例如：git -C /abs/path commit ...",
+        "  2. 把推送移到下一次 Bash 呼叫",
     ])
+
+
+def _build_undecided_note(inv) -> str:
+    """commit 目標看不出來時給模型的提醒（放行）。"""
+    return (
+        f"[commit-stage-guard-gate] 看不出 git commit 會作用在哪個 repo：{' '.join(inv.statement)[:200]}。"
+        "本次放行；同一命令中看得出目錄的提交已掃描，其餘沒有掃描。"
+        "要由守衛掃描，改用字面絕對路徑 git -C /abs/path commit。"
+    )
+
+
+DIRECT_COMMIT_QUERY_TIMEOUT = 20
+_DIRECT_COMMIT_HINT = (
+    "[直接提交提示] 這次提交不經合併閘門，會影響套件：{suites}。"
+    "紅燈要到下一次有人合併或定期全套件才會出現，先跑受影響的測試檔再推送。"
+)
+
+
+def _query_suites(paths: List[str], project_root: Path) -> List[str]:
+    """以 worktree skill 的環境查詢 paths 會選中的套件（宣告檔需要 pyyaml，hook 環境不保證有）。"""
+    skill = _CLAUDE_DIR / "skills" / "worktree"
+    proc = subprocess.run(
+        ["uv", "run", "--quiet", "--project", str(skill), "python", str(skill / "scripts" / "merge_gate.py"),
+         "suites", "--repo", str(project_root)],
+        input="\n".join(paths) + "\n", capture_output=True, text=True, encoding="utf-8",
+        timeout=DIRECT_COMMIT_QUERY_TIMEOUT,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"結束碼 {proc.returncode}：{proc.stderr.strip()[-300:]}")
+    return proc.stdout.splitlines()
+
+
+def _paths_added_in_command(command: str, base_dir: Optional[str], project_root: Path) -> List[str]:
+    """同一命令內 git add 的路徑（repo 相對，目錄以 / 結尾）。
+
+    `git add X && git commit` 在本 hook 執行時尚未暫存，只看 index 會漏掉這種寫法。
+    """
+    found = []
+    for inv in find_git_invocations(command, {"add"}, base_dir=base_dir, scan=True) or []:
+        for arg in inv.args:
+            if arg.startswith("-"):
+                continue
+            path = os.path.realpath(os.path.join(inv.effective_dir or base_dir or os.getcwd(), arg))
+            rel = strip_root_prefix(path, os.path.realpath(project_root))
+            if rel:
+                found.append(rel + "/" if os.path.isdir(path) else rel)
+    return found
+
+
+def _add_direct_commit_hint(
+    contexts: List[str], staged_paths: List[str], command: str, base_dir: Optional[str],
+    project_root: Path, is_merge: bool, logger,
+) -> None:
+    """保護分支上的非合併提交含非免驗路徑時，提示會影響哪些套件；任何失敗只留紀錄，不影響放行。"""
+    try:
+        branch = get_current_branch(cwd=str(project_root))
+        if is_merge or not branch or not is_protected_branch(branch):
+            return
+        scripts = _CLAUDE_DIR / "skills" / "worktree" / "scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        gate = _load_module("merge_gate_for_direct_commit", scripts / "merge_gate.py")
+        if gate is None:
+            raise RuntimeError("merge_gate.py 無法載入")
+        candidates = staged_paths + _paths_added_in_command(command, base_dir, project_root)
+        paths = [p for p in candidates if not gate.is_reuse_exempt(p)]
+        suites = _query_suites(paths, project_root) if paths else []
+        if suites:
+            logger.info("直接提交提示：branch=%s suites=%s", branch, suites)
+            contexts.append(_DIRECT_COMMIT_HINT.format(suites="、".join(suites)))
+    except Exception as exc:
+        # 提示是附加輸出：任何失敗都不得改變放行結果，也不得讓後面的 WARN 遺失。
+        # 原因可能含單獨代理字元，先轉成可編碼的文字，避免寫出時再拋例外。
+        reason = str(exc).encode("utf-8", "backslashreplace").decode("utf-8")
+        logger.warning("無法判定受影響套件，照常放行：%s", reason)
+        sys.stderr.write(f"[commit-stage-guard-gate] 無法判定受影響套件，照常放行：{reason}\n")
 
 
 def main() -> int:
@@ -324,12 +424,48 @@ def main() -> int:
         logger.debug("命令不含 git commit 呼叫，或無法安全解析，放行")
         return EXIT_ALLOW
 
+    base_dir = input_data.get("cwd") or None
     target_dir, dir_unknown = _resolve_commit_dir(invocations[0], logger)
-    if dir_unknown:
-        logger.warning("git commit 目標目錄無法靜態解析，阻擋：%s", command[:200])
-        sys.stderr.write(_build_unknown_dir_message(invocations[0]) + "\n")
-        return EXIT_BLOCK
+    # 每一次提交都證明得出目錄時，逐一掃描實際的 checkout；證明不出時維持只看第一個呼叫
+    proven = proven_git_dirs(command, {"commit"}, base_dir or os.getcwd())
+    if proven is not None and len(proven) != len(invocations):
+        proven = None  # 證明漏看了呼叫，不可據以放行
+    note = None
+    if dir_unknown and proven is None:
+        located = [_with_literal_dir(inv) for inv in invocations]
+        undecided = next((inv for inv in located if inv.dir_unknown), None)
+        if undecided and mentions_push(command):
+            logger.warning("decision=deny reason=undecided_with_push command=%s", command[:200])
+            sys.stderr.write(_build_unknown_dir_message(undecided) + "\n")
+            return EXIT_BLOCK
+        # 這一類原本整條擋下；改成提醒後，看得出目錄的提交仍要掃描。全部看得出時不提醒
+        directories = [_resolve_commit_dir(inv, logger)[0] for inv in located if not inv.dir_unknown]
+        note = _build_undecided_note(undecided) if undecided else None
+    elif proven is None:
+        directories = [target_dir]
+    else:
+        # 證明得出而不在 repo 內的目錄，提交本身會失敗，沒有東西可掃
+        directories = [d for d in proven if run_git_command(["rev-parse", "--git-dir"], cwd=d)[0]]
+    contexts: List[str] = []
+    for directory in dict.fromkeys(directories):
+        if _scan_checkout(directory, command, base_dir, contexts, logger) == EXIT_BLOCK:
+            return EXIT_BLOCK
+    if note:
+        logger.info("decision=remind reason=undecided command=%s", command[:200])
+        contexts.append(note)
+    if contexts:
+        # stdout 只能有一份 JSON，全部收集後一次輸出
+        emit_hook_output("PreToolUse", "\n".join(dict.fromkeys(contexts)))
+    return EXIT_ALLOW
 
+
+def _scan_checkout(
+    target_dir: Optional[str], command: str, base_dir: Optional[str], contexts: List[str], logger
+) -> int:
+    """掃描一個提交目錄所在 checkout 的 staged 內容，回傳結束碼；要給模型的提示加進 contexts。
+
+    target_dir 為 None 代表 hook 行程 cwd。
+    """
     # 提交發生處的 toplevel 優先於 CLAUDE_PROJECT_DIR（後者在 worktree 情境可能
     # 指向別的 checkout，staged 清單與分支判定都會取錯）。提交發生處取命令實際
     # 作用的目錄（-C 與語句前的 cd），未指定時為 hook 行程 cwd。
@@ -341,7 +477,7 @@ def main() -> int:
     # 其他 repo 由該 repo 自己的 session 與 hook 管，維持修改前不擋的結果
     # （用戶裁定 2026-11-13：例如 teaching-sync 在 blog 的 main 上提交）。
     # session 根無法解析時不略過，照常掃描（落在阻擋側）。
-    session_root = _session_toplevel(input_data.get("cwd") or None)
+    session_root = _session_toplevel(base_dir)
     if target_dir is not None and session_root and not same_repo(str(project_root), session_root):
         logger.info(
             "commit 目標不是 session 所屬 repo，略過內容守衛並放行：target=%s session=%s",
@@ -349,7 +485,9 @@ def main() -> int:
         )
         return EXIT_ALLOW
     staged_paths = _get_staged_file_list(project_root)
+    is_merge = _merge_in_progress(project_root)
     if not staged_paths:
+        _add_direct_commit_hint(contexts, [], command, base_dir, project_root, is_merge, logger)
         logger.debug("無 staged 檔案，放行")
         return EXIT_ALLOW
 
@@ -358,7 +496,7 @@ def main() -> int:
         _build_staged_file(p, project_root, rename_map) for p in staged_paths
     ]
     findings = _run_all_checks(
-        staged_files, project_root, logger, is_merge_commit=_merge_in_progress(project_root)
+        staged_files, project_root, logger, is_merge_commit=is_merge
     )
 
     deny_findings = [f for f in findings if f.severity == "deny"]
@@ -371,6 +509,8 @@ def main() -> int:
         )
         sys.stderr.write(_build_deny_message(deny_findings) + "\n")
         return EXIT_BLOCK
+
+    _add_direct_commit_hint(contexts, staged_paths, command, base_dir, project_root, is_merge, logger)
 
     if warn_findings:
         logger.info(

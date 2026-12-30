@@ -5,6 +5,7 @@ registry_path() 皆以 project_root 引數顯式指定 tmp_path，避免真實 g
 subprocess 呼叫或觸碰開發者本機的 .claude/state/。
 """
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -16,6 +17,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import todo_pending_registry as registry  # noqa: E402
+from lib import state_write_ledger as ledger  # noqa: E402
 from lib.hook_base import get_shared_state_root  # noqa: E402
 
 
@@ -168,6 +170,28 @@ def test_sync_section_rows_swallows_oserror_without_raising(tmp_path, monkeypatc
 # --- 回歸：cwd 在 linked worktree 時，傳入根優先（不被改寫到主 repo） ---
 
 
+# --- 寫入登記：合併閘門以此判定變動來自哪個行程 ---
+
+
+def test_sync_registers_linked_hashes(tmp_path):
+    path = registry.registry_path(tmp_path)
+    registry.sync_section_rows(33, "owner-1", [_row()], "t1", tmp_path)
+    registry.sync_section_rows(34, "owner-1", [_row()], "t2", tmp_path)
+    _, entries = ledger.read_entries(tmp_path, 0)
+    assert [e["file"] for e in entries] == [path.name, path.name]
+    assert entries[0]["before"] is None
+    assert entries[1]["before"] == entries[0]["after"]
+    assert entries[1]["after"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_register_failure_does_not_block_sync(tmp_path, capsys):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "logs").write_text("不是目錄", encoding="utf-8")
+    assert registry.sync_section_rows(33, "owner-1", [_row()], "t1", tmp_path) == (1, 0)
+    assert len(registry.pending_entries(tmp_path)) == 1
+    assert "狀態檔寫入登記失敗" in capsys.readouterr().err
+
+
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
@@ -217,3 +241,54 @@ def test_old_wrapping_would_land_in_main_repo_for_same_input(cwd_in_linked_workt
     old_root = get_shared_state_root(passed_root)
     assert old_root.resolve() == main
     assert old_root.resolve() != passed_root.resolve()
+
+
+# --- 區段維度：同一 (issue, owner) 的不同 comment 互不影響 ---
+
+
+def _tickets(root):
+    return sorted(e["source_ticket"] for e in registry.pending_entries(root))
+
+
+def test_sync_keeps_other_section_rows(tmp_path):
+    rows_a = [_row(來源票="A1"), _row(來源票="A2")]
+    registry.sync_section_rows(33, "o", rows_a, "t1", tmp_path, comment_id=11)
+    registry.sync_section_rows(33, "o", [_row(來源票="B1")], "t1", tmp_path, comment_id="12")
+    assert _tickets(tmp_path) == ["A1", "A2", "B1"]
+
+    rows_a = [_row(來源票="A1", 狀態="已裁票"), _row(來源票="A2")]
+    result = registry.sync_section_rows(33, "o", rows_a, "t2", tmp_path, comment_id="11")
+
+    assert result == (0, 1)
+    assert _tickets(tmp_path) == ["A2", "B1"]
+
+
+def test_sync_legacy_entries(tmp_path):
+    """沒有 comment_id 的舊項目：來源票在這次的列中（不論狀態）才被取代。"""
+    legacy = [_row(來源票=t) for t in ("L1", "L2", "L3")]
+    registry.sync_section_rows(33, "o", legacy, "t0", tmp_path)
+
+    rows = [_row(來源票="L1"), _row(來源票="L2", 狀態="已裁票")]
+    result = registry.sync_section_rows(33, "o", rows, "t1", tmp_path, comment_id=11)
+
+    assert result == (0, 1)
+    entries = {e["source_ticket"]: e.get("comment_id") for e in registry.pending_entries(tmp_path)}
+    assert entries == {"L1": "11", "L3": None}
+
+
+# --- load_status ---
+
+
+@pytest.mark.parametrize("content,expected", [
+    (None, "missing"),
+    (b"{bad", "corrupt"),
+    (b"\xff\xfe", "corrupt"),
+    (b'{"schema_version": 999, "pending": []}', "corrupt"),
+    (b'{"schema_version": 1, "pending": []}', "ok"),
+])
+def test_load_status(tmp_path, content, expected):
+    if content is not None:
+        path = registry.registry_path(tmp_path)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(content)
+    assert registry.load_status(tmp_path) == expected

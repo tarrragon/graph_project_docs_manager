@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from 'claude-code/testing'
 
-import { parseUserTodos, userTodoRows } from '../hooks/userTodos'
+import { parseUserTodos, userTodoDisplayLines, userTodoRows } from '../hooks/userTodos'
 import type { WaitingItem } from '../types'
 import { USER_TODO_CASES } from './fixtures'
 
@@ -107,6 +107,23 @@ describe('parseUserTodos', () => {
   test('沒有 Solution 段或沒有待辦行時為空陣列', () => {
     expect(parseUserTodos('## Problem Analysis\n**用戶待辦**：x')).toEqual([])
     expect(parseUserTodos(coordination(['**L7 現行佇列**：100']))).toEqual([])
+  })
+})
+
+describe('userTodoDisplayLines', () => {
+  const command = `claude -n 拆檔 --autocompact 400k --settings '{"autoCompactEnabled":true}'`
+
+  test('事項含欄位時各欄一行，來源接在第一行', () => {
+    const text = `開一個 session 接 L8。在哪裡：專案根目錄的新終端機。命令：${command} 時機：隨時。做完：不用回報｜L8-開線`
+    expect(userTodoDisplayLines(text)).toEqual(['開一個 session 接 L8｜L8-開線', '在哪裡：專案根目錄的新終端機', `命令：${command}`, '時機：隨時', '做完：不用回報'])
+  })
+
+  test('沒有欄位時原樣一行', () => {
+    expect(userTodoDisplayLines('裁定標注｜560')).toEqual(['裁定標注｜560'])
+  })
+
+  test('欄位名出現在句子中間時不切', () => {
+    expect(userTodoDisplayLines('把下列命令：x 貼上｜560')).toEqual(['把下列命令：x 貼上｜560'])
   })
 })
 

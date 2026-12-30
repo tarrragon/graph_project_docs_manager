@@ -7,9 +7,12 @@ Ticket 操作共用函式模組
 - ticket_ops.py：命令層工具集，結合載入、驗證和錯誤輸出
 """
 
+import sys
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
+from ticket_system.lib.parser import YAMLParseError, parse_frontmatter
+from ticket_system.lib.paths import get_ticket_state_root, get_tickets_dir
 from ticket_system.lib.ticket_loader import (
     get_ticket_path,
     load_ticket,
@@ -18,6 +21,87 @@ from ticket_system.lib.messages import (
     ErrorMessages,
     format_error,
 )
+from ticket_system.lib.version import normalize_version
+
+_EXPLICIT_VERSION_MISMATCH = "[Error] 指定的版本 {version} 與票不符，未執行：{details}"
+
+
+def find_ticket_path_by_id(
+    ticket_id: str, project_root: Optional[Path] = None
+) -> Optional[Path]:
+    """經全域索引由 Ticket ID 找票檔路徑（票已搬出出生版本目錄也找得到）。
+
+    查無票檔回傳 None；供後續批次取代「ID 前綴 -> 版本 -> 路徑」推導。
+    """
+    from ticket_system.lib.claude_lib_loader import load_claude_lib
+
+    hook_ticket = load_claude_lib("hook_ticket")
+    if hook_ticket is None:
+        return None
+    return hook_ticket.find_ticket_file(ticket_id, project_root=project_root)
+
+
+def _locate_for_version(version: str, ticket_id: str) -> Optional[Path]:
+    """找票檔：先看明示版本的目錄，再查全域索引；查無回傳 None。"""
+    direct = get_tickets_dir(version) / f"{ticket_id}.md"
+    if direct.is_file():
+        return direct
+    return find_ticket_path_by_id(ticket_id, project_root=get_ticket_state_root())
+
+
+def _actual_version(path: Path) -> str:
+    """票的實際版本：version 欄位；欄位缺席或 frontmatter 無法解析時取所在目錄的版本。
+
+    讀檔失敗（OSError、UnicodeDecodeError）往上拋，由呼叫端拒絕。
+    """
+    content = path.read_text(encoding="utf-8")
+    try:
+        frontmatter, _body = parse_frontmatter(content)
+        field = frontmatter.get("version") if isinstance(frontmatter, dict) else None
+    except (YAMLParseError, ValueError):
+        # 壞檔的欄位讀不到，視同欄位缺席；格式錯誤由後續載入回報。
+        # 不合法日期（如 2026-02-30）由 yaml 拋 ValueError，parse_frontmatter 不轉換
+        field = None
+    return normalize_version(str(field or path.parent.parent.name))
+
+
+def explicit_version_rejected(
+    explicit_version: Optional[str], ticket_ids: Iterable[Optional[str]]
+) -> bool:
+    """使用者明示的 --version 與任一票的實際版本不符時，印出原因並回傳 True。
+
+    路徑解析的 version 只是提示值，分不出是使用者明示還是程式推得，所以明示值在
+    命令入口比對。沒有明示版本時一律回傳 False；查無票檔者略過，由後續流程回報找不到。
+    批次命令任一張不符即整批不執行。
+
+    Returns:
+        bool: True 表示呼叫端應以非 0 結束，且不得執行命令
+    """
+    if not explicit_version:
+        return False
+    expected = normalize_version(str(explicit_version))
+    mismatched = []
+    unreadable = False
+    for ticket_id in ticket_ids:
+        path = _locate_for_version(expected, ticket_id) if ticket_id else None
+        if path is None:
+            continue
+        try:
+            actual = _actual_version(path)
+        except (OSError, UnicodeDecodeError) as exc:
+            unreadable = True
+            sys.stderr.write(
+                f"[Error] 無法讀取 {ticket_id} 以比對 --version，未執行"
+                f"（{type(exc).__name__}: {exc}）：{path}\n"
+            )
+            continue
+        if actual != expected:
+            mismatched.append(f"{ticket_id} 在 {actual}")
+    if mismatched:
+        print(format_error(
+            _EXPLICIT_VERSION_MISMATCH, version=expected, details="、".join(mismatched)
+        ))
+    return unreadable or bool(mismatched)
 
 
 def resolve_id_from_ref(ref: Any) -> str:

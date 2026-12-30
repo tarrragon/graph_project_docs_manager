@@ -182,8 +182,12 @@ class TestAssignWave:
 class TestGenerate:
     """測試 generate 函式"""
 
-    def test_generate_success(self):
+    def test_generate_success(self, mocker):
         """測試成功生成"""
+        mocker.patch(
+            "ticket_system.lib.ticket_generator.iter_root_ticket_ids",
+            return_value=iter(["0.31.0-W5-001"]),
+        )
         task = PlanTask(
             title="實作功能 X",
             description="詳細說明",
@@ -333,8 +337,12 @@ class TestGenerate:
         assert "# Execution Log" in ticket.content  # Body 標題
         assert ticket.content.count("---") >= 2  # 至少有開始和結束 YAML 標記
 
-    def test_generated_ticket_structure(self):
+    def test_generated_ticket_structure(self, mocker):
         """測試生成的 Ticket 結構"""
+        mocker.patch(
+            "ticket_system.lib.ticket_generator.iter_root_ticket_ids",
+            return_value=iter(["0.32.0-W3-001"]),
+        )
         task = PlanTask(
             title="建立應用程式",
             description="建立新應用程式",
@@ -468,47 +476,30 @@ class TestGenerate:
 
 
 class TestGenerateSparseCollisionGuard:
-    """測試 generate 路徑稀疏佔用不覆寫既有票（1.0.0-W1-052）。
+    """測試 generate 路徑稀疏佔用不覆寫既有票。
 
-    根因：lib/ticket_generator.py 配號採 `wave_seq_map[wave] += 1` 純遞增無探測，
-    稀疏佔用（起始可用但後續 seq 已被既有票佔用）時會配出撞號 ID，經
-    get_ticket_path + save_ticket 靜默連鎖覆寫。修復後配號應經
-    resolve_available_seq 探測檔案系統，跳過已佔用序號。
+    取號起點是全部版本的最大號加 1，之後逐一遞增，不逐號探測空缺。
     """
 
     @staticmethod
-    def _occupy(version, wave, seqs):
-        """在 tmp tickets dir 預建指定 seq 的既有票檔案。"""
+    def _occupy(version, seqs):
+        """在 tmp tickets dir 預建指定流水號的既有票檔案。"""
         from ticket_system.lib.paths import get_tickets_dir
-        from ticket_system.lib.ticket_builder import format_ticket_id
+        from ticket_system.lib.ticket_builder import format_tagged_ticket_id
 
         tickets_dir = get_tickets_dir(version)
         tickets_dir.mkdir(parents=True, exist_ok=True)
         for seq in seqs:
-            ticket_id = format_ticket_id(version, wave, seq)
+            ticket_id = format_tagged_ticket_id("T9T", seq)
             (tickets_dir / f"{ticket_id}.md").write_text(
                 f"---\nid: {ticket_id}\n---\n既有票\n", encoding="utf-8"
             )
 
-    def test_sparse_occupancy_single_wave_skips_occupied_seq(self, mocker):
-        """起始可用但後續 seq 已佔用時，配號跳過既有票不覆寫。
-
-        場景：get_next_seq 回傳起始 1（例如 stale base worktree / 降級路徑掃不到
-        較高的既有票），但檔案系統實際存在 002（稀疏佔用）。生成 3 票期望配
-        001, 003, 004——跳過已佔用的 002。
-        舊行為 `wave_seq_map += 1` 純遞增無探測會配 001, 002, 003，導致 002
-        撞號經 save_ticket 靜默覆寫既有票（R1 殘留）。
-
-        以 mock get_next_seq 固定起始值精確隔離 `+= 1` 遞增邏輯的撞號面，
-        不依賴 get_next_seq 內部 max+1 行為（該行為對同集合天然不撞）。
-        """
+    def test_sparse_occupancy_single_wave_skips_occupied_seq(self):
+        """既有流水號有空缺時，從最大號加 1 起配，不撞既有票。"""
         version = "0.31.0"
         wave = 5
-        self._occupy(version, wave, [2])
-        mocker.patch(
-            "ticket_system.lib.ticket_generator.get_next_seq",
-            return_value=1,
-        )
+        self._occupy(version, [2])
 
         tasks = [
             PlanTask(title=f"任務 {i}", files=[f"lib/{i}.dart"],
@@ -528,23 +519,13 @@ class TestGenerateSparseCollisionGuard:
         # ID 全唯一且遞增
         assert len(seqs) == len(set(seqs)), f"配號應唯一: {seqs}"
         assert seqs == sorted(seqs), f"配號應遞增: {seqs}"
-        assert seqs == [1, 3, 4], f"應跳過 002 配 001,003,004: {seqs}"
+        assert seqs == [3, 4, 5], f"應自最大號 2 之後配號: {seqs}"
 
-    def test_sparse_occupancy_multi_wave_each_wave_guarded(self, mocker):
-        """多 wave 並存時，每個 wave 各自跳過其佔用序號。
-
-        ticket_generator 是真正 per-task 多 wave 的呼叫端（wave_seq_map 多 key
-        並存）。W5 佔用 001（起始即撞），W6 佔用 001。每個 wave 的首張票都應
-        跳過已佔用的 001——驗證 guard 對每個 wave_seq_map key 獨立生效。
-        """
+    def test_sparse_occupancy_multi_wave_each_wave_guarded(self):
+        """多 wave 並存時流水號不分 wave，一律接在既有最大號之後。"""
         version = "0.31.0"
-        self._occupy(version, 5, [1])
-        self._occupy(version, 6, [1])
-        # 兩 wave 起始皆 mock 為 1，逼迫首張票即撞既有 001
-        mocker.patch(
-            "ticket_system.lib.ticket_generator.get_next_seq",
-            return_value=1,
-        )
+        self._occupy(version, [1])
+        self._occupy("0.32.0", [4])
 
         tasks = [
             PlanTask(title="任務 1", files=["lib/a.dart"],
@@ -566,21 +547,14 @@ class TestGenerateSparseCollisionGuard:
             seq = int(t.id.split("-")[-1])
             by_wave.setdefault(t.wave, []).append(seq)
 
-        # 每個 wave 都不得撞既有佔用的 001
-        for wave, seqs in by_wave.items():
-            assert 1 not in seqs, f"W{wave} 配號不應撞既有票 001: {seqs}"
-            assert len(seqs) == len(set(seqs)), f"W{wave} 配號應唯一: {seqs}"
-            assert seqs == sorted(seqs), f"W{wave} 配號應遞增: {seqs}"
+        # 起點是全部版本的最大號 4 加 1，跨 wave 連續
+        assert by_wave == {5: [5], 6: [6, 7]}, f"配號應跨版本接續: {by_wave}"
 
-    def test_consecutive_occupancy_resolves_past_block(self, mocker):
-        """連續佔用區塊（001-003）時，配號應解析到區塊之後（004 起）。"""
+    def test_consecutive_occupancy_resolves_past_block(self):
+        """連續佔用區塊（流水號 1 至 3）時，配號接在區塊之後。"""
         version = "0.31.0"
         wave = 5
-        self._occupy(version, wave, [1, 2, 3])
-        mocker.patch(
-            "ticket_system.lib.ticket_generator.get_next_seq",
-            return_value=1,
-        )
+        self._occupy(version, [1, 2, 3])
 
         tasks = [
             PlanTask(title=f"任務 {i}", files=[f"lib/{i}.dart"],

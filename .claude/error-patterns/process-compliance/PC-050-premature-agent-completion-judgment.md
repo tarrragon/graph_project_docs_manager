@@ -83,11 +83,6 @@ PM 缺乏「代理人完成確認」的系統性流程。具體表現：
 
 ### PM 代理人完成確認 SOP（強制，已整合到決策樹）
 
-**派發後**（dispatch-gate.md「派發後清點」）：
-```bash
-cat .claude/dispatch-active.json  # 確認派發數量正確
-```
-
 **收到完成通知時**（pm-rules/agent-failure-sop.md「代理人完成確認 SOP」）：
 ```bash
 cat .claude/dispatch-active.json  # 確認剩餘活躍派發

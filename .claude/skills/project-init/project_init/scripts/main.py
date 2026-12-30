@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from project_init.commands.adopt import run_adopt
 from project_init.commands.check import run_check
 from project_init.commands.gitignore_entries import run_gitignore_entries
 from project_init.commands.onboard import run_onboard
@@ -65,13 +66,15 @@ def main() -> int:
     # 派發到子指令
     try:
         if args.command == "check":
-            result = run_check(project_root)
+            result = run_check(project_root, problems_only=args.problems_only)
             return 0 if result.all_ok else 1
         elif args.command == "onboard":
             result = run_onboard(project_root)
             return 0 if result.all_ok else 1
         elif args.command == "gitignore-entries":
             return run_gitignore_entries(project_root)
+        elif args.command == "adopt":
+            return run_adopt(project_root, args.source)
         elif args.command == "setup":
             result = run_setup(project_root)
             return 0 if result.all_ok else 1
@@ -118,9 +121,14 @@ def _create_parser() -> argparse.ArgumentParser:
     )
 
     # check 子指令
-    subparsers.add_parser(
+    check_parser = subparsers.add_parser(
         "check",
         help="掃描環境狀態（唯讀檢查，不修改任何東西）",
+    )
+    check_parser.add_argument(
+        "--problems-only",
+        action="store_true",
+        help="只列狀態不是 [OK] 的區段與總結",
     )
 
     # onboard 子指令
@@ -134,6 +142,13 @@ def _create_parser() -> argparse.ArgumentParser:
         "gitignore-entries",
         help="印出專案 .gitignore 必要條目（與 SessionStart 檢查同源）",
     )
+
+    # adopt 子指令
+    adopt_parser = subparsers.add_parser(
+        "adopt",
+        help="導入框架：clone 到暫存區，導入前偵測既有 .claude/ 與 CLAUDE.md",
+    )
+    adopt_parser.add_argument("source", help="框架 git 來源（URL 或本地路徑）")
 
     # setup 子指令
     subparsers.add_parser(

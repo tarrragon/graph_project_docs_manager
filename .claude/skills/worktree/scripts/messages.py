@@ -18,13 +18,30 @@ class MergeMessages:
     """merge 子命令訊息常數"""
 
     # ===== 阻擋訊息（exit 1）=====
-    TICKET_NOT_COMPLETED = "[阻擋] Ticket {ticket_id} 狀態為 {status}，尚未完成。\n請先執行：\n  /ticket track complete {ticket_id}"
+    TICKET_NOT_COMPLETED = (
+        "[阻擋] Ticket {ticket_id} 狀態為 {status}，尚未完成。\n"
+        "先合併、驗收後再 complete（worktree 派發都走這條）：\n"
+        "  worktree merge {ticket_id} --pre-acceptance \"<已核對的三項驗收結果>\"\n"
+        "不是 worktree 派發、且票確實已做完時，才先執行：\n"
+        "  ticket track complete {ticket_id}"
+    )
 
     DIRTY_WORKING_TREE = "[阻擋] Working tree 有 {count} 個未 commit 的變更。\n請先 commit 或 stash 後再執行 merge。"
 
     WORKING_TREE_STATUS_UNAVAILABLE = "[阻擋] 無法確認 working tree 是否乾淨：{reason}\n排除原因後再執行 merge。"
 
     # ===== 警告/提示訊息（不阻擋，exit 0）=====
+    WHERE_FILES_MISSING_LIST = "[提示] 分支改動了不在 Ticket {ticket_id} where.files 內的檔案：\n{files}"
+    WHERE_FILES_READONLY_MODIFIED = "[提示] 宣告為唯讀（::read）但分支有修改：\n{files}"
+    WHERE_FILES_SET_WHERE = (
+        "驗收第 2 項「有沒有動到範圍外的檔案」以 where.files 為準，補登命令（--files 覆寫整個清單）：\n"
+        "  ticket track set-where {ticket_id} --files {args}"
+    )
+    WHERE_FILES_NOT_COMPARED = (
+        "[警告] 未比對 Ticket {ticket_id} 的 where.files：{reason}\n"
+        "合併照常進行，但範圍外的改動不會被提示，請自行以 git diff --name-only 核對。"
+    )
+
     TICKET_STATUS_UNAVAILABLE = (
         "[阻擋] 無法讀取 Ticket {ticket_id} 的狀態：{reason}\n"
         "合併前須確認票已 completed。若要在票完成前合併，改用 --pre-acceptance <理由>。"
@@ -36,7 +53,10 @@ class MergeMessages:
     # ===== 驗證進度訊息 =====
     VERIFICATION_IN_PROGRESS = "正在驗證 Ticket 的合併前置條件..."
 
+    # 依實際處置三選一：沒有查票時不得寫 checked
     VERIFICATION_TICKET_STATUS = "  Ticket 狀態：checked"
+    VERIFICATION_TICKET_STATUS_PRE_ACCEPTANCE = "  Ticket 狀態：未查（--pre-acceptance）"
+    VERIFICATION_TICKET_STATUS_BRANCH = "  Ticket 狀態：未查（--branch 不查票狀態）"
 
     VERIFICATION_WORKING_TREE = "  Working tree：乾淨（無未 commit 變更）"
 
@@ -64,9 +84,19 @@ class MergeMessages:
     CAS_RETRY_LIMIT = "CAS 重試超過上限 {limit} 次，已中止，未寫入任何 ref；最後一次失敗原因：{error}"
     SKIP_GATE_NEEDS_REASON = "[錯誤] --skip-gate 必須附理由"
     CAS_SYNC_FAILED = "(同步共用 index 失敗：{error})"
-    CAS_RESULT = "合併提交：{commit}（嘗試 {attempts} 次）\n同步共用 index/工作區：{synced} 檔；三平面核對不一致：{bad} 檔"
+    CAS_SYNC_FAILED_GUIDE = (
+        "[merge-cas] [警告] 合併已寫入，但共用 index 與工作區沒有同步完成。此狀態下勿裸 commit，否則會把本次合併回退。"
+        "受影響的檔可能是 staged 反向變更，也可能只有工作區停在舊版（顯示為未暫存修改）。"
+        "處置：確認 .git/index.lock 已不存在、沒有 git 行程，且下列檔案沒有他人的編輯，再只對它們執行 "
+        "git restore --staged --worktree --source=HEAD -- {files}\n"
+        "其他檔即使出現在 git status 也不要還原，那是他人的工作。最後一次失敗原因：{error}"
+    )
+    CAS_SYNC_FILES_UNKNOWN = "<檔名取不到，先以 git diff --name-only {old} {new} 列出>"
+    CAS_VERIFY_FAILED = "[merge-cas] [警告] 已同步 {count} 檔，但三平面核對沒有完成，請以 git status 確認：{error}"
+    CAS_RESULT ="合併提交：{commit}（嘗試 {attempts} 次）\n同步共用 index/工作區：{synced} 檔；三平面核對不一致：{bad} 檔"
     CAS_SKIPPED_FILE = "  [未同步，index 或工作區已被改動] {path}"
     CAS_PLANE_MISMATCH = "  [三平面不一致] {path}"
+    CAS_PLANE_TRANSIENT = "  [他線暫態，不計入上列不一致；判讀見 multi-session-orchestration shared-resources §1] {path}"
 
 
 class CreateMessages:
@@ -78,6 +108,13 @@ class CreateMessages:
     DEPENDENCY_BRANCH_NOT_FOUND = "依賴分支不存在，跳過：{branch}"
     DEPENDENCY_TICKET_NOT_COMPLETED = "依賴 Ticket {ticket_id} 狀態非 completed（{status}），跳過合併"
     DEPENDENCY_SECTION_HEADER = "正在檢查 blockedBy 依賴分支..."
+    DEPENDENCY_MERGE_ABORT_HINT = "放棄本次合併：\n  git -C {worktree_path} merge --abort"
+
+    # 合併失敗的共用訊息（併 main 與併依賴分支）
+    GIT_NO_OUTPUT = "git 沒有輸出訊息"
+    MERGE_INCOMPLETE = "合併未完成（沒有衝突檔）：git -C {worktree_path} merge --abort 後重新合併"
+    LEFTOVER_LOCK = "殘留鎖檔：{path}（{size} 位元組）"
+    LEFTOVER_LOCK_HINT = "確認沒有 git 程序在執行後再刪除；refs/heads 的鎖會擋住其他票的自動提交"
     TICKET_FILE_NOT_FOUND = "[警告] 找不到 Ticket 檔案：{path}"
     TICKET_FILE_PARSE_ERROR = "[警告] 解析 Ticket 檔案失敗：{error}"
 
@@ -90,26 +127,29 @@ class CreateMessages:
         "[阻擋] 合併 {base} 發生衝突，worktree 需要人工處理才能安全使用。\n\n"
         "衝突詳情：\n{output}\n\n"
         "請手動處理：\n"
-        "  cd {worktree_path}\n"
-        "  git status              # 檢視衝突檔案\n"
+        "  git -C {worktree_path} status    # 檢視衝突檔案\n"
         "  # 編輯解決衝突後：\n"
-        "  git add <file>\n"
-        "  git commit\n\n"
+        "  git -C {worktree_path} add <file>\n"
+        "  GIT_EDITOR=true git -C {worktree_path} merge --continue\n\n"
         "或放棄本次合併：\n"
-        "  cd {worktree_path} && git merge --abort"
+        "  git -C {worktree_path} merge --abort"
     )
     MAIN_MERGE_FAILED = (
         "[警告] 合併 {base} 失敗：{error}\n"
         "請手動檢查 worktree 狀態：\n"
-        "  cd {worktree_path} && git status"
+        "  git -C {worktree_path} status"
     )
+
+    # 框架檔不進版控的專案：帶入框架檔
+    FRAMEWORK_COPIED = "已帶入框架 {count} 檔"
+    FRAMEWORK_COPY_FAILED = "[WARNING] 框架檔未帶入 worktree：{reason}\nworktree 已保留；框架 CLI 會改用主 checkout 的框架。"
 
     # macOS 建置前置檔案自動補齊
     MACOS_XCCONFIG_SYNCED = "已補齊 macOS 建置所需的 xcconfig 檔案（{files}）。"
     MACOS_PODS_HINT = (
         "提示：如需執行 flutter build macos / flutter test -d macos，"
         "請先安裝 CocoaPods 依賴：\n"
-        "  cd {worktree_path}/macos && pod install"
+        "  (cd {worktree_path}/macos && pod install)"
     )
 
 
@@ -136,6 +176,54 @@ class CleanupMessages:
     CLEANUP_SUCCESS = "清理完成：\n  已移除 worktree：{path}\n  已刪除分支：{branch}"
 
     BRANCH_DELETE_FAILED = "[提示] Worktree 已移除，但分支 {branch} 刪除失敗（可能未完全合併）。\n若確認不需要，可手動執行：\n  git branch {force_flag} {branch}"
+
+    BRANCH_LOCKED = "[提示] Worktree 已移除，但分支 {branch} 未刪除：分支鎖被占用，稍後重試 git branch -d {branch}\n  git：{error}"
+
+    BRANCH_DELETE_FAILED_MERGED = "[提示] Worktree 已移除，但分支 {branch} 刪除失敗（分支已併入 main）。\n  git：{error}\n排除原因後重試 git branch -d {branch}"
+
+    # ===== 不可清理由（not_removable_reasons）=====
+    NOT_REMOVABLE_NO_TICKET = "分支沒有對應票號"
+    NOT_REMOVABLE_TICKET_STATUS = "票狀態為 {status}"
+    NOT_REMOVABLE_TICKET_QUERY = "查票失敗：{reason}"
+    NOT_REMOVABLE_DIRTY = "{count} 個未 commit 變更"
+    NOT_REMOVABLE_STATUS_UNAVAILABLE = "讀不到工作區狀態：{reason}"
+    NOT_REMOVABLE_NOT_DELIVERED = "分支沒有自己的提交、reflog 缺失或尚未併入 main"
+    NOT_REMOVABLE_LOCKED = "有鎖：{reason}"
+    NOT_REMOVABLE_LOCK_UNAVAILABLE = "讀不到鎖狀態（{error}）"
+    NOT_REMOVABLE_DISPATCHED = "有派發指向此 worktree"
+    NOT_REMOVABLE_DISPATCH_UNAVAILABLE = "派發狀態讀不到：{reason}"
+    NOT_REMOVABLE_CALLER_INSIDE = "呼叫者在此 worktree 內"
+    NOT_REMOVABLE_MAIN_CHECKOUT = "主 checkout 不可清除"
+    NOT_REMOVABLE_MAIN_UNKNOWN = "無法確認是否為主 checkout：{error}"
+    NOT_REMOVABLE_LOSS = "{count} {label}：{names}"
+    LOSS_NEXT_STEP = "（要留的先移到 worktree 以外；確定不要時執行 worktree cleanup {target} --discard-ignored）"
+    NOT_REMOVABLE_IGNORED_UNAVAILABLE = "讀不到被忽略的檔：{reason}"
+    REASON_SEPARATOR = "；"
+
+    # ===== 移除時會一起消失的檔 =====
+    DISPOSABLE_NOTICE = "一併刪除 scratch/ 的自用檔 {count} 個：{names}"
+    LOSS_GROUP = "{count} {label}：\n{names}"
+    LOSS_REJECTED = (
+        "[拒絕] 移除會一併刪除下列檔案，刪除後無法還原：\n{files}\n"
+        "要留的先移到 worktree 以外；確定不要時加 --discard-ignored 重跑（--force 無效）。"
+    )
+    LOSS_DISCARDED = "已依 --discard-ignored 一併刪除無法還原的檔 {count} 個：{names}"
+    LOSS_UNAVAILABLE = (
+        "[拒絕] 讀不到被忽略的檔：{reason}\n"
+        "無法確認會失去什麼，不移除（--force 與 --discard-ignored 都無效）。排除原因後重跑。"
+    )
+    IN_USE_REJECTED = "[停手] {reason}。確認代理人已停止後，以 --unlock 重跑。"
+    IN_USE_LOCK_NOTE = "此 worktree 另有鎖，--unlock 會一併解開：\n  鎖原因：{reason}\n  持鎖者：{holder}"
+    DISCARD_NEEDS_TARGET = "[錯誤] --discard-ignored 需搭配 <ticket-id> 或 --branch，不可用於掃描、--merged 或 --if-removable"
+
+    # ===== --merged / --if-removable =====
+    MERGED_REMOVE_HEADER = "將清除："
+    MERGED_SKIP_HEADER = "略過："
+    MERGED_NONE = "  （無）"
+    SKIPPED = "略過：{reasons}"
+    SKIPPED_BEFORE_REMOVE = "略過：{name}  [判定可清之後才出現：{reasons}]"
+    MERGED_EXCLUSIVE = "[錯誤] --merged 不可與 <ticket-id>、--branch、--force、--unlock、--if-removable 併用"
+    IF_REMOVABLE_NEEDS_TICKET = "[錯誤] --if-removable 需指定 <ticket-id>，且不可與 --branch 併用"
 
     # ===== 掃描模式訊息 =====
     SCAN_HEADER = "Worktree 清理建議報告"

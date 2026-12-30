@@ -7,37 +7,57 @@ cmd_cleanup 為入口；Level 1（未 commit）、Level 2（未推送）、Level
 WORKTREE_REMOVE_TIMEOUT_SECONDS 是測試注入點，只在本模組替換。
 """
 
+import json
 import os
 import re
 import shlex
 import subprocess
 import sys
 import time
-from typing import Optional
+from pathlib import Path
+from typing import NamedTuple, Optional
 
 try:
-    from .constants import BRANCH_FORCE_DELETE_FLAG, CLEANUP_OUTPUT_WIDTH, DEFAULT_BASE_BRANCH
+    from .constants import (
+        BRANCH_FORCE_DELETE_FLAG, CLEANUP_OUTPUT_WIDTH, DEFAULT_BASE_BRANCH, TICKET_COMPLETED_STATUS,
+    )
     from .messages import CleanupMessages
-    from .merge_gate import emit_gate_line
+    from .ignored_loss import IgnoredFilesUnavailable, brief_names, removal_findings
+    from .merge_gate import _pid_is_dead, emit_gate_line
     from .merge_cas import resolve_main_checkout_root
     from .xcode_derived_data import remove_derived_data_for
     from .worktree_manager import (
-        _check_working_tree_clean, _extract_ticket_id_from_worktree, _validate_and_find_worktree,
-        WorkingTreeStatusUnavailable,
+        _check_working_tree_clean, _extract_ticket_id_from_worktree, _find_target_worktree,
+        _query_ticket_status, _validate_and_find_worktree,
+        TicketStatusUnavailable, WorkingTreeStatusUnavailable,
         get_project_root, get_worktree_list, is_protected_branch, is_valid_ticket_id, run_git_command,
     )
 except ImportError:
     # Fallback when running with scripts/ on sys.path (test 與直接執行情境)
-    from constants import BRANCH_FORCE_DELETE_FLAG, CLEANUP_OUTPUT_WIDTH, DEFAULT_BASE_BRANCH
+    from constants import (
+        BRANCH_FORCE_DELETE_FLAG, CLEANUP_OUTPUT_WIDTH, DEFAULT_BASE_BRANCH, TICKET_COMPLETED_STATUS,
+    )
     from messages import CleanupMessages
-    from merge_gate import emit_gate_line
+    from ignored_loss import IgnoredFilesUnavailable, brief_names, removal_findings
+    from merge_gate import _pid_is_dead, emit_gate_line
     from merge_cas import resolve_main_checkout_root
     from xcode_derived_data import remove_derived_data_for
     from worktree_manager import (
-        _check_working_tree_clean, _extract_ticket_id_from_worktree, _validate_and_find_worktree,
-        WorkingTreeStatusUnavailable,
+        _check_working_tree_clean, _extract_ticket_id_from_worktree, _find_target_worktree,
+        _query_ticket_status, _validate_and_find_worktree,
+        TicketStatusUnavailable, WorkingTreeStatusUnavailable,
         get_project_root, get_worktree_list, is_protected_branch, is_valid_ticket_id, run_git_command,
     )
+
+# 可批次清理的票終態（completed 之外）
+TICKET_CLOSED_STATUS = "closed"
+
+# branch -d 撞到 ref 鎖檔（packed-refs.lock 等）時的重試
+BRANCH_LOCK_MARKER = ".lock"
+BRANCH_DELETE_RETRIES = 3
+BRANCH_DELETE_RETRY_INTERVAL_SECONDS = 0.5
+# 重試等待的接縫：測試只替換本名稱，不替換全域 time.sleep
+_sleep = time.sleep
 
 
 def _is_branch_merged_to_base(branch: str, base: str = DEFAULT_BASE_BRANCH) -> bool:
@@ -113,7 +133,6 @@ def _cleanup_check_level2(branch: str, base: str = DEFAULT_BASE_BRANCH) -> tuple
     併入 base 後 commit 已由 base 保存，刪分支不會遺失。兩者皆否才警告。
 
     Args:
-        rule8-exempt: relocation:自 .claude/skills/worktree/scripts/worktree_manager.py 逐字搬移
         branch: 分支名稱（如 "feat/<ticket-id>"）
 
     Returns:
@@ -137,7 +156,6 @@ def _cleanup_check_level3(branch: str, base: str = DEFAULT_BASE_BRANCH) -> tuple
     透過 git branch --merged 判斷分支是否已被合併。
 
     Args:
-        rule8-exempt: relocation:自 .claude/skills/worktree/scripts/worktree_manager.py 逐字搬移
         branch: 分支名稱（如 "feat/<ticket-id>"）
         base: 基礎分支，預設 "main"
 
@@ -230,6 +248,8 @@ def _lock_holder_alive(reason: str) -> str:
     pid = _lock_pid(reason)
     if pid is None:
         return "原因未含 pid，無法判斷存活"
+    if sys.platform == "win32":  # os.kill(pid, 0) 在 Windows 會送出 Ctrl+C；此處也無從區分其他使用者
+        return f"pid {pid} 已不存在" if _pid_is_dead(pid) else f"pid {pid} 存活"
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -239,21 +259,42 @@ def _lock_holder_alive(reason: str) -> str:
     return f"pid {pid} 存活"
 
 
+class LockState(NamedTuple):
+    """worktree 鎖的判定結果。error 非空表示讀不到 worktree 清單；reason 為 None 表示未上鎖。"""
+
+    error: str = ""
+    reason: Optional[str] = None
+    pid: Optional[int] = None
+    held_by_ancestor: bool = False
+    own_lock: bool = False
+
+
+def _inspect_lock(worktree_path: str, branch: Optional[str]) -> LockState:
+    """讀鎖並判定是否為呼叫者自己的鎖（鎖 pid 為祖先行程且分支已交回）；不解鎖。"""
+    ok, porcelain = run_git_command(["worktree", "list", "--porcelain"])
+    if not ok:
+        return LockState(error=porcelain)
+    reason = _parse_worktree_lock(porcelain, worktree_path)
+    if reason is None:
+        return LockState()
+    pid = _lock_pid(reason)
+    ancestor = pid is not None and pid in _ancestor_pids()
+    own_lock = ancestor and branch is not None and _branch_delivered(branch)
+    return LockState("", reason, pid, ancestor, own_lock)
+
+
 def _cleanup_handle_lock(worktree_path: str, unlock: bool, branch: Optional[str] = None) -> tuple[bool, str]:
     """移除前處理 worktree 鎖。回傳 (可繼續, 說明)；可繼續時說明為解鎖紀錄（未上鎖時為空字串）。
 
     鎖可能屬仍在使用的代理人，未明示 --unlock 不解鎖。例外：鎖的 pid 是呼叫者的祖先行程
     （派發方 session 自己），且分支已交回（_branch_delivered），此時解鎖並寫明。
     """
-    ok, porcelain = run_git_command(["worktree", "list", "--porcelain"])
-    reason = _parse_worktree_lock(porcelain, worktree_path) if ok else None
-    if reason is None:
+    state = _inspect_lock(worktree_path, branch)
+    reason, pid, own_lock = state.reason, state.pid, state.own_lock
+    if reason is None:  # 含讀不到清單：交由 git worktree remove 自身的鎖檢查
         return True, ""
     holder = _lock_holder_alive(reason)
-    pid = _lock_pid(reason)
-    ancestor = pid is not None and pid in _ancestor_pids()
-    own_lock = ancestor and branch is not None and _branch_delivered(branch)
-    if ancestor and not own_lock:
+    if state.held_by_ancestor and not own_lock:
         holder += CleanupMessages.LOCK_ANCESTOR_NOT_DELIVERED
     if not unlock and not own_lock:
         return False, CleanupMessages.REMOVE_LOCKED.format(reason=reason or "（無原因）", holder=holder)
@@ -316,6 +357,29 @@ def _cleanup_recover(worktree_path: str, original_error: str) -> tuple[bool, str
     return True, ""
 
 
+def _delete_branch(branch: str) -> tuple[bool, str]:
+    """git branch -d；輸出指向鎖檔時間隔後重試，最多 BRANCH_DELETE_RETRIES 次。"""
+    ok, output = run_git_command(["branch", "-d", branch])
+    for _ in range(BRANCH_DELETE_RETRIES):
+        if ok or BRANCH_LOCK_MARKER not in output:
+            break
+        _sleep(BRANCH_DELETE_RETRY_INTERVAL_SECONDS)
+        ok, output = run_git_command(["branch", "-d", branch])
+    return ok, output
+
+
+def _branch_delete_failure_message(branch: str, error: str) -> str:
+    """刪分支失敗訊息；只有未併入 base 的分支才建議強制刪除。"""
+    # git 會建議強制刪除：新版以 hint: 開頭，git 2.39.5 的同一段沒有前綴；兩種都不轉印
+    detail = "\n".join(line for line in error.splitlines()
+                       if not line.startswith("hint:") and "git branch -D" not in line)
+    if BRANCH_LOCK_MARKER in error:
+        return CleanupMessages.BRANCH_LOCKED.format(branch=branch, error=detail)
+    if _is_branch_merged_to_base(branch):
+        return CleanupMessages.BRANCH_DELETE_FAILED_MERGED.format(branch=branch, error=detail)
+    return CleanupMessages.BRANCH_DELETE_FAILED.format(branch=branch, force_flag=BRANCH_FORCE_DELETE_FLAG)
+
+
 def _cleanup_execute(worktree_path: str, branch: str, unlock: bool = False) -> tuple[bool, str]:
     """
     執行 worktree 清理（移除 worktree 目錄和分支）
@@ -345,12 +409,9 @@ def _cleanup_execute(worktree_path: str, branch: str, unlock: bool = False) -> t
     derived = remove_derived_data_for(worktree_path)
     derived_suffix = "".join("\n" + line for line in derived)
 
-    success, output = run_git_command(["branch", "-d", branch])
+    success, output = _delete_branch(branch)
     if not success:
-        return False, CleanupMessages.BRANCH_DELETE_FAILED.format(
-            branch=branch,
-            force_flag=BRANCH_FORCE_DELETE_FLAG
-        ) + derived_suffix
+        return False, _branch_delete_failure_message(branch, output) + derived_suffix
 
     success_msg = CleanupMessages.CLEANUP_SUCCESS.format(path=worktree_path, branch=branch)
     return True, success_msg + derived_suffix
@@ -436,7 +497,10 @@ def _cleanup_execute_and_report(
 def _cleanup_verify_all_gates(
     path: str,
     branch: str,
-    force: bool
+    force: bool,
+    ticket_id: Optional[str] = None,
+    unlock: bool = False,
+    discard_ignored: bool = False,
 ) -> int:
     """
     執行三閘門驗證
@@ -467,10 +531,22 @@ def _cleanup_verify_all_gates(
     else:  # 半刪 worktree：變更皆為已追蹤檔刪除，走收尾路徑
         print(f"  Level 1 檢查：通過（{uncommitted_count} 個變更皆為已追蹤檔刪除，走半刪收尾路徑）")
 
+    in_use = None if unlock else _dispatch_not_removable_reason(path, branch, ticket_id)
+    if in_use:
+        print(CleanupMessages.IN_USE_REJECTED.format(reason=in_use))
+        lock = _inspect_lock(path, branch)
+        if lock.reason is not None:
+            print(CleanupMessages.IN_USE_LOCK_NOTE.format(
+                reason=lock.reason or "（無原因）", holder=_lock_holder_alive(lock.reason)))
+        return 1
+
     # M2 修復：拆分 Level 2/3 驗證邏輯
     passed, exit_code = _cleanup_check_level2_and_3(branch, force)
     if exit_code != 0:
         return exit_code
+
+    if not _cleanup_check_losses(path, discard_ignored):
+        return 1
 
     print()
     return 0
@@ -480,7 +556,8 @@ def _cleanup_single(
     worktree: dict,
     ticket_id: str,
     force: bool,
-    unlock: bool = False
+    unlock: bool = False,
+    discard_ignored: bool = False,
 ) -> int:
     """
     清理指定 worktree（精確模式核心邏輯）
@@ -505,7 +582,10 @@ def _cleanup_single(
     _cleanup_print_initial_header(ticket_id)
 
     # 執行三閘門驗證
-    if _cleanup_verify_all_gates(path, branch, force) != 0:
+    if _cleanup_verify_all_gates(
+        path, branch, force, ticket_id=_extract_ticket_id_from_worktree(worktree),
+        unlock=unlock, discard_ignored=discard_ignored,
+    ) != 0:
         return 1
 
     # 執行清理
@@ -532,52 +612,236 @@ def _cleanup_filter_feature_worktrees(worktrees: list[dict]) -> list[dict]:
     return feature_worktrees
 
 
-def _cleanup_classify_worktrees(feature_worktrees: list[dict]) -> tuple[list[str], list[tuple], list[tuple]]:
-    """
-    三閘門分類 feature worktree
+def _ticket_not_removable_reason(ticket_id: Optional[str]) -> Optional[str]:
+    """票號缺席、非終態或查不到時回理由。"""
+    if not ticket_id:
+        return CleanupMessages.NOT_REMOVABLE_NO_TICKET
+    try:
+        status = _query_ticket_status(ticket_id)
+    except (TicketStatusUnavailable, OSError) as exc:
+        return CleanupMessages.NOT_REMOVABLE_TICKET_QUERY.format(reason=exc)
+    if status.lower() in (TICKET_COMPLETED_STATUS, TICKET_CLOSED_STATUS):
+        return None
+    return CleanupMessages.NOT_REMOVABLE_TICKET_STATUS.format(status=status)
 
-    依序執行 Level 1-3 檢查，將 worktree 分類為三組：
-    - safe_to_clean: 已合併、乾淨
-    - warnings: 未 push 或未合併
+
+def _tree_not_removable_reason(worktree_path: str) -> Optional[str]:
+    """不接受半刪狀態：直接讀 status，不經 Level 1 的收尾放行。"""
+    try:
+        clean, count = _check_working_tree_clean(worktree_path)
+    except WorkingTreeStatusUnavailable as exc:
+        return CleanupMessages.NOT_REMOVABLE_STATUS_UNAVAILABLE.format(reason=exc)
+    return None if clean else CleanupMessages.NOT_REMOVABLE_DIRTY.format(count=count)
+
+
+def _lock_not_removable_reason(worktree_path: str, branch: str) -> Optional[str]:
+    state = _inspect_lock(worktree_path, branch)
+    if state.error:
+        return CleanupMessages.NOT_REMOVABLE_LOCKED.format(
+            reason=CleanupMessages.NOT_REMOVABLE_LOCK_UNAVAILABLE.format(error=state.error))
+    if state.reason is None or state.own_lock:
+        return None
+    return CleanupMessages.NOT_REMOVABLE_LOCKED.format(reason=state.reason or "（無原因）")
+
+
+def _load_dispatches() -> list[dict]:
+    """讀派發狀態檔；檔案不存在回空清單。
+
+    不用 dispatch_tracker._read_state：它讀檔失敗時也回空清單，分不出「沒有派發」與「讀不到」。
+
+    Raises:
+        ImportError / OSError / ValueError: 讀不到（呼叫端據此判為不可清）
+    """
+    from lib.dispatch_tracker import get_state_file_path
+
+    state_file = get_state_file_path(Path(get_project_root()))
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    entries = data.get("dispatches") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise ValueError(f"{state_file} 沒有 dispatches 清單")
+    return entries
+
+
+def _dispatch_points_to(entry: dict, worktree_path: str, branch: str) -> bool:
+    checkout = str(entry.get("work_checkout") or "")
+    if checkout and os.path.realpath(checkout) == os.path.realpath(worktree_path):
+        return True
+    return entry.get("branch_name") == branch
+
+
+def _dispatch_not_removable_reason(worktree_path: str, branch: str, ticket_id: Optional[str]) -> Optional[str]:
+    """擋下：同票或本分支代理人且回合未結束的條目（不論指向何處），或指向此 worktree 的他票條目。
+
+    非隔離派發的 work_checkout 記的是派發者所在 checkout、branch_name 不是分支名，
+    只比對指向會漏掉在此 worktree 工作中的同票代理人。隔離派發條目兩欄都對不上分支，
+    以 agent_id 比對 worktree-agent-<agent_id>。同票或本分支代理人且回合已結束者不擋。
+    """
+    try:
+        entries = _load_dispatches()
+    except (ImportError, OSError, ValueError) as exc:
+        return CleanupMessages.NOT_REMOVABLE_DISPATCH_UNAVAILABLE.format(reason=exc)
+    for entry in entries:
+        agent_id = entry.get("agent_id")
+        same_ticket = ticket_id and entry.get("ticket_id") == ticket_id
+        if same_ticket or (agent_id and branch == f"worktree-agent-{agent_id}"):
+            blocks = not entry.get("turn_ended_at")
+        else:
+            blocks = _dispatch_points_to(entry, worktree_path, branch)
+        if blocks:
+            return CleanupMessages.NOT_REMOVABLE_DISPATCHED
+    return None
+
+
+def _main_checkout_not_removable_reason(worktree_path: str) -> Optional[str]:
+    """主 checkout 的 git-dir 與 common-dir 相同（linked worktree 則否）。"""
+    ok, output = run_git_command(["rev-parse", "--git-dir", "--git-common-dir"], cwd=worktree_path)
+    lines = output.splitlines()
+    if not ok or len(lines) != 2:
+        return CleanupMessages.NOT_REMOVABLE_MAIN_UNKNOWN.format(error=output)
+    git_dir, common_dir = (os.path.realpath(os.path.join(worktree_path, line)) for line in lines)
+    return CleanupMessages.NOT_REMOVABLE_MAIN_CHECKOUT if git_dir == common_dir else None
+
+
+def _caller_is_inside(worktree_path: str) -> bool:
+    """呼叫者 cwd 位於 worktree 內；cwd 讀不到時視為在內（不清除）。"""
+    try:
+        cwd = os.path.realpath(os.getcwd())
+    except OSError as exc:
+        sys.stderr.write(f"[WARNING] cleanup 讀不到呼叫者 cwd：{exc}\n")
+        return True
+    root = os.path.realpath(worktree_path)
+    return cwd == root or cwd.startswith(root + os.sep)
+
+
+def _find_losses(worktree_path: str):
+    """移除會失去什麼；讀不到時拋 IgnoredFilesUnavailable。"""
+    return removal_findings(worktree_path, resolve_main_checkout_root(str(get_project_root())))
+
+
+def _disposable_notice(findings) -> str:
+    if not findings.disposable:
+        return ""
+    return CleanupMessages.DISPOSABLE_NOTICE.format(
+        count=len(findings.disposable), names="、".join(findings.disposable))
+
+
+def _loss_report(worktree: dict, next_step: bool = False) -> tuple[list[str], str]:
+    """自動路徑用：(不可清理由, 照刪檔的一行；沒有為空字串)。next_step：理由附上處置命令。"""
+    try:
+        findings = _find_losses(worktree.get("path", ""))
+    except IgnoredFilesUnavailable as exc:
+        return [CleanupMessages.NOT_REMOVABLE_IGNORED_UNAVAILABLE.format(reason=exc)], ""
+    reasons = [
+        CleanupMessages.NOT_REMOVABLE_LOSS.format(
+            count=len(item.files), label=item.label, names=brief_names(item.files))
+        for item in findings.blockers
+    ]
+    if reasons and next_step:
+        target = _cleanup_target_arg(_extract_ticket_id_from_worktree(worktree) or worktree.get("branch", ""))
+        reasons[-1] += CleanupMessages.LOSS_NEXT_STEP.format(target=target)
+    return reasons, _disposable_notice(findings)
+
+
+def _cleanup_check_losses(worktree_path: str, discard_ignored: bool) -> bool:
+    """精確模式：True 表示可移除。--discard-ignored 只略過 blockers，不略過讀不到。"""
+    try:
+        findings = _find_losses(worktree_path)
+    except IgnoredFilesUnavailable as exc:
+        print(CleanupMessages.LOSS_UNAVAILABLE.format(reason=exc))
+        return False
+    lost = [name for item in findings.blockers for name in item.files]
+    if lost and not discard_ignored:
+        groups = [
+            CleanupMessages.LOSS_GROUP.format(
+                count=len(item.files), label=item.label,
+                names="\n".join(f"  - {name}" for name in item.files))
+            for item in findings.blockers
+        ]
+        print(CleanupMessages.LOSS_REJECTED.format(files="\n".join(groups)))
+        return False
+    if lost:
+        print(CleanupMessages.LOSS_DISCARDED.format(count=len(lost), names="、".join(lost)))
+    notice = _disposable_notice(findings)
+    if notice:
+        print(notice)
+    return True
+
+
+def not_removable_reasons(worktree: dict, next_step: bool = False) -> list[str]:
+    """worktree 不可自動清理的理由；空清單表示可清。
+
+    next_step：會遺失檔案的理由附上處置命令。掃描不附，掃描對不可清者不給清理指令。
+
+    掃描、--merged、--if-removable 是否可清都只由本函式判定。
+    """
+    path = worktree.get("path", "")
+    branch = worktree.get("branch", "")
+    ticket_id = _extract_ticket_id_from_worktree(worktree)
+    reasons = [
+        _main_checkout_not_removable_reason(path),
+        _ticket_not_removable_reason(ticket_id),
+        _tree_not_removable_reason(path),
+        None if _branch_delivered(branch) else CleanupMessages.NOT_REMOVABLE_NOT_DELIVERED,
+        _lock_not_removable_reason(path, branch),
+        _dispatch_not_removable_reason(path, branch, ticket_id),
+        CleanupMessages.NOT_REMOVABLE_CALLER_INSIDE if _caller_is_inside(path) else None,
+    ]
+    found = [reason for reason in reasons if reason]
+    # 要走訪檔案，只在其他理由都沒有時才查
+    return found or _loss_report(worktree, next_step)[0]
+
+
+def _gate_category(worktree: dict) -> tuple[str, "int | str | None"]:
+    """不可清者在三層閘門中的分類：(unsafe, 變更數或原因)、(未 push／未合併, None)、("", None)。"""
+    passed_l1, uncommitted = _cleanup_check_level1(worktree.get("path", ""))
+    if not passed_l1:
+        return "unsafe", uncommitted
+    branch = worktree.get("branch", "")
+    if not _cleanup_check_level2(branch)[0]:
+        return "未 push", None
+    if not _cleanup_check_level3(branch)[0]:
+        return "未合併", None
+    return "", None
+
+
+def _cleanup_classify_worktrees(
+    feature_worktrees: list[dict],
+) -> tuple[list[str], list[tuple], list[tuple], list[tuple]]:
+    """
+    分類 feature worktree
+
+    是否列入 safe_to_clean 只由 not_removable_reasons 決定；不可清者再依三層閘門分組：
+    - warnings: 未 push 或未合併（附 --force 提示）
     - unsafe: 有未 commit 變更
+    - blocked: 通過三層閘門但不可清（附理由，不給清理指令）
 
     Args:
         feature_worktrees: feature worktree 列表
 
     Returns:
-        tuple[list, list, list]: (safe_to_clean, warnings, unsafe)
+        tuple[list, list, list, list]: (safe_to_clean, warnings, unsafe, blocked)
     """
-    safe_to_clean = []
-    warnings = []
-    unsafe = []
+    safe_to_clean, warnings, unsafe, blocked = [], [], [], []
 
     for wt in feature_worktrees:
-        path = wt.get("path", "")
         branch = wt.get("branch", "")
-        ticket_id = _extract_ticket_id_from_worktree(wt)
-
-        # Level 1 檢查
-        passed_l1, uncommitted = _cleanup_check_level1(path)
-        if not passed_l1:
-            unsafe.append((ticket_id or branch, uncommitted))
+        name = _extract_ticket_id_from_worktree(wt) or branch
+        reasons = not_removable_reasons(wt)
+        if not reasons:
+            safe_to_clean.append(name)
             continue
+        category, uncommitted = _gate_category(wt)
+        if category == "unsafe":
+            unsafe.append((name, uncommitted))
+        elif category:
+            warnings.append((name, branch, category))
+        else:
+            blocked.append((name, branch, CleanupMessages.REASON_SEPARATOR.join(reasons)))
 
-        # Level 2 檢查
-        passed_l2, _ = _cleanup_check_level2(branch)
-        if not passed_l2:
-            warnings.append((ticket_id or branch, branch, "未 push"))
-            continue
-
-        # Level 3 檢查
-        passed_l3, _ = _cleanup_check_level3(branch)
-        if not passed_l3:
-            warnings.append((ticket_id or branch, branch, "未合併"))
-            continue
-
-        # 都通過
-        safe_to_clean.append(ticket_id or branch)
-
-    return safe_to_clean, warnings, unsafe
+    return safe_to_clean, warnings, unsafe, blocked
 
 
 def _cleanup_target_arg(identifier: str) -> str:
@@ -590,7 +854,8 @@ def _cleanup_target_arg(identifier: str) -> str:
 def _cleanup_print_scan_report(
     safe_to_clean: list[str],
     warnings: list[tuple],
-    unsafe: list[tuple]
+    unsafe: list[tuple],
+    blocked: list[tuple],
 ) -> None:
     """
     格式化輸出 cleanup 掃描報告
@@ -599,6 +864,7 @@ def _cleanup_print_scan_report(
         safe_to_clean: 建議清理的 ticket ID 清單
         warnings: 警告清單（ticket_id, branch, reason）
         unsafe: 不安全清單（ticket_id, uncommitted_count）
+        blocked: 通過三層閘門但不可清者（ticket_id, branch, reasons），不印清理指令
     """
     print(CleanupMessages.SCAN_HEADER)
     print("━" * CLEANUP_OUTPUT_WIDTH)
@@ -613,11 +879,13 @@ def _cleanup_print_scan_report(
         print()
 
     # 警告
-    if warnings:
+    if warnings or blocked:
         print(CleanupMessages.SCAN_WARNING)
         for ticket_id, branch, reason in warnings:
             print(f"  - {ticket_id} ({branch})  [{reason}]")
             print(f"    {CleanupMessages.SCAN_FORCE_HINT.format(target=_cleanup_target_arg(ticket_id))}")
+        for ticket_id, branch, reason in blocked:
+            print(f"  - {ticket_id} ({branch})  [{reason}]")
         print()
 
     # 不安全
@@ -652,12 +920,72 @@ def _cleanup_scan_all() -> int:
         return 0
 
     # 分類 worktree
-    safe_to_clean, warnings, unsafe = _cleanup_classify_worktrees(feature_worktrees)
-
     # 輸出報告
-    _cleanup_print_scan_report(safe_to_clean, warnings, unsafe)
+    _cleanup_print_scan_report(*_cleanup_classify_worktrees(feature_worktrees))
 
     return 0
+
+
+def _print_merged_plan(removable: list[dict], skipped: list[tuple]) -> dict:
+    """執行前先印出將清除與略過的清單；回傳 {worktree 路徑: 已印出的自用檔說明}。"""
+    printed = {}
+    print(CleanupMessages.MERGED_REMOVE_HEADER)
+    for wt in removable:
+        print(f"  - {_extract_ticket_id_from_worktree(wt)} ({wt['branch']})  {wt['path']}")
+        reasons, notice = _loss_report(wt, next_step=True)
+        printed[wt["path"]] = notice
+        for line in [*reasons, notice]:
+            if line:
+                print(f"      {line}")
+    if not removable:
+        print(CleanupMessages.MERGED_NONE)
+    print(CleanupMessages.MERGED_SKIP_HEADER)
+    for wt, reasons in skipped:
+        name = _extract_ticket_id_from_worktree(wt) or wt.get("branch", "")
+        print(f"  - {name}  [{CleanupMessages.REASON_SEPARATOR.join(reasons)}]")
+    if not skipped:
+        print(CleanupMessages.MERGED_NONE)
+    return printed
+
+
+def _remove_judged(worktree: dict, printed_notice: str = "") -> int:
+    """移除已判定可清的 worktree；移除前再走訪一次，其間出現會遺失的檔或讀不到時略過並回 0。
+
+    printed_notice：計畫階段已印過的自用檔說明；內容相同時不重複印。
+    """
+    reasons, notice = _loss_report(worktree, next_step=True)
+    if reasons:
+        name = _extract_ticket_id_from_worktree(worktree) or worktree["branch"]
+        print(CleanupMessages.SKIPPED_BEFORE_REMOVE.format(
+            name=name, reasons=CleanupMessages.REASON_SEPARATOR.join(reasons)))
+        return 0
+    if notice and notice != printed_notice:
+        print(notice)
+    return _cleanup_execute_and_report(worktree["path"], worktree["branch"])
+
+
+def cmd_cleanup_merged() -> int:
+    """--merged：清除全部可清的 worktree。任一移除失敗回 1，其餘照常處理。"""
+    judged = [
+        (wt, not_removable_reasons(wt, next_step=True))
+        for wt in _cleanup_filter_feature_worktrees(get_worktree_list())
+    ]
+    removable = [wt for wt, reasons in judged if not reasons]
+    printed = _print_merged_plan(removable, [(wt, reasons) for wt, reasons in judged if reasons])
+    exit_codes = [_remove_judged(wt, printed.get(wt["path"], "")) for wt in removable]
+    return 1 if any(exit_codes) else 0
+
+
+def cmd_cleanup_if_removable(ticket_id: str) -> int:
+    """--if-removable：可清就清；不可清印理由回 0；沒有對應 worktree 不輸出回 0。"""
+    worktree = _find_target_worktree(get_worktree_list(), ticket_id)
+    if worktree is None:
+        return 0
+    reasons = not_removable_reasons(worktree, next_step=True)
+    if reasons:
+        print(CleanupMessages.SKIPPED.format(reasons=CleanupMessages.REASON_SEPARATOR.join(reasons)))
+        return 0
+    return _remove_judged(worktree)
 
 
 def _cleanup_find_by_branch(branch: str) -> Optional[dict]:
@@ -671,7 +999,7 @@ def _cleanup_find_by_branch(branch: str) -> Optional[dict]:
 
 def cmd_cleanup(
     ticket_id: Optional[str] = None, force: bool = False, branch: Optional[str] = None,
-    unlock: bool = False,
+    unlock: bool = False, discard_ignored: bool = False,
 ) -> int:
     """
     cleanup 子命令 — 三閘門安全清理 worktree
@@ -692,7 +1020,7 @@ def cmd_cleanup(
         worktree = _cleanup_find_by_branch(branch)
         if worktree is None:
             return 1
-        return _cleanup_single(worktree, branch, force, unlock)
+        return _cleanup_single(worktree, branch, force, unlock, discard_ignored)
 
     # 無參數：掃描模式
     if ticket_id is None:
@@ -706,4 +1034,4 @@ def cmd_cleanup(
         return 1
 
     # Step 3: 執行清理
-    return _cleanup_single(worktree, ticket_id, force, unlock)
+    return _cleanup_single(worktree, ticket_id, force, unlock, discard_ignored)

@@ -13,6 +13,7 @@ description: 從獨立 repo 拉取最新 .claude 配置 (https://github.com/tarr
 ## 不覆蓋內容
 
 - 根目錄 `CLAUDE.md`（保留專案特定配置）
+- 根層帶 `.skill-sync-override` 標記的 skill：full overlay、三方合併、過時檔清理與 overlay 預覽四條路徑都整個 skill 略過（與 `skill-sync pull <name>` 拒絕帶標記 skill 一致），結束碼不變。腳本於同步結尾列 `[OVERRIDE]` 清單（skill 名、標記路徑）與逃生指令 `skill-sync pull <name> --discard-local`；`sync-preserve.yaml` 行為不變
 
 ## 執行流程
 
@@ -22,14 +23,14 @@ description: 從獨立 repo 拉取最新 .claude 配置 (https://github.com/tarr
 
 2. **先不帶旗標執行一次**
    - 上游 VERSION 高於本地 VERSION 且上游 `sync-claude-pull.py` 與本地不同時（版本相等、較低、讀不到時沿用本地腳本，stderr 印一行說明含兩邊版號），腳本會先印「上游 sync-claude-pull.py 已更新」，改由上游版本執行本輪合併，後續輸出與結束碼皆來自上游腳本；本地腳本被本地特化或列在 sync-preserve 時不重新執行，stderr 印一行原因。此機制只對含本修正的版本之後的升級生效，舊版本地腳本仍以舊邏輯執行
-   - 執行 `python3 ./.claude/scripts/sync-claude-pull.py`（不帶 `--confirm-overlay`），保留完整 stdout
+   - 執行 `uv run ./.claude/scripts/sync-claude-pull.py`（不帶 `--confirm-overlay`），保留完整 stdout
    - 依輸出分流：
 
      | 輸出特徵 | 意義 | 下一步 |
      |---------|------|--------|
      | 結束碼 0，且有「成功拉取 .claude 更新」 | 三方合併，或全量 overlay 但沒有覆蓋或刪除；已跑完 | 跳到步驟 4，不詢問 |
      | 結束碼 10 | 全量 overlay 等待確認；`.claude/` 未改動、未寫基準點 | 進入步驟 3 |
-     | 其他非 0 結束碼（含 1） | 其他原因中止（未提交變更、clone 失敗、衝突殘留、互動終端機回答 N 等） | 依輸出處理，不進入步驟 3，不帶旗標重跑 |
+     | 其他非 0 結束碼（含 1） | 其他原因中止（未提交變更、clone 失敗、衝突殘留、框架缺檔、要寫入的路徑上有連結、互動終端機回答 N 等） | 依輸出處理，不進入步驟 3，不帶旗標重跑 |
 
    - 只依結束碼判斷，不比對 stdout 文字：結束碼 10 專屬「需要確認但無法詢問」，其他中止原因（含互動終端機回答 N）仍為 1（3.4.0 起；腳本自我升級重跑時，上游腳本的結束碼原樣傳回）
 
@@ -44,7 +45,8 @@ description: 從獨立 repo 拉取最新 .claude 配置 (https://github.com/tarr
      將轉存 .sync-conflicts/：<-> conflict 條目>
      將刪除：<- delete 條目>
      根目錄 CLAUDE.md 與 sync-preserve.yaml 列出的檔案、目錄不受影響。腳本會自動備份到 /tmp 臨時目錄。
-     清單中有自己建的檔時，選取消，把該檔（或整個目錄）列進 .claude/sync-preserve.yaml 後重跑 /sync-pull。確認套用？"
+     清單中有自己建的檔時，選取消，把該檔（或整個目錄）列進 .claude/sync-preserve.yaml 後重跑 /sync-pull。確認套用？
+     類別：授權｜依據：/sync-pull 步驟 2 的 dry-run 清單（整份覆蓋 .claude/）"
 
      options:
      - 確認套用（腳本自動備份到 /tmp）
@@ -52,19 +54,21 @@ description: 從獨立 repo 拉取最新 .claude 配置 (https://github.com/tarr
      - 取消
      ```
    - 根據用戶選擇執行：
-     - **確認套用**：執行 `python3 ./.claude/scripts/sync-claude-pull.py --confirm-overlay <target SHA>`（`<target SHA>` 取自步驟 2 stdout 的 `[dry-run] 上游 target SHA:` 行）
-     - **先建立穩定備份再套用**：先執行以下備份指令，再執行 `python3 ./.claude/scripts/sync-claude-pull.py --confirm-overlay <target SHA>`
+     - **確認套用**：執行 `uv run ./.claude/scripts/sync-claude-pull.py --confirm-overlay <target SHA>`（`<target SHA>` 取自步驟 2 stdout 的 `[dry-run] 上游 target SHA:` 行）
+     - **先建立穩定備份再套用**：先執行以下備份指令，再執行 `uv run ./.claude/scripts/sync-claude-pull.py --confirm-overlay <target SHA>`
        ```bash
        BACKUP_DIR=".claude-backup-$(date +%Y%m%d-%H%M%S)"
-       cp -r .claude "$BACKUP_DIR/"
+       mkdir -p "$BACKUP_DIR"
+       tar -cf - --exclude=.claude/worktrees .claude | tar -xf - -C "$BACKUP_DIR"
        echo "備份已建立：$BACKUP_DIR"
        ```
      - **取消**：不再執行腳本。步驟 2 那次執行沒有改動 `.claude/`
+   - 腳本取消或中止時不留備份：步驟 2 的中止只留 dry-run 清單檔。腳本自動備份與上述穩定備份都不含 `.claude/worktrees`（linked worktree 是另外的 checkout，同步不寫入）
    - 帶 SHA 重跑會重新 clone；實際上游 commit 與帶入的 SHA 相符才套用。不符時腳本中止（結束碼 10，`.claude/` 未改動），並印出依新 commit 重算的 dry-run 清單與新 target SHA：回到本步驟，以新清單與新 SHA 重新詢問用戶
 
 4. **顯示備份位置**
-   - 腳本會輸出備份目錄位置
-   - 告知用戶如需還原可使用備份
+   - 套用成功時腳本才輸出備份目錄位置；取消或中止時不留備份，不向用戶回報備份位置
+   - 告知用戶如需還原可使用備份（備份不含 `.claude/worktrees`）
 
 5. **自動偵測需要重新安裝的套件**
    - 使用 `git diff` 自動掃描 `.claude/skills/*/pyproject.toml` 的版本變更
@@ -124,7 +128,7 @@ git diff --stat -- .claude/
 | 衝突檔案 | 腳本行為 | 人工後續 |
 |---------|---------|---------|
 | `VERSION` / `CHANGELOG.md`（版本檔） | 自動採 upstream，`.sync-conflicts/` 留對照副本 | 無需動作（本地版本檔必 stale，屬系統性衝突）；如對照副本顯示本地有應保留的內容，屬異常需人工檢視 |
-| `SKILL.md` 的 `metadata.version` 欄位（僅版號差異，無其他內容衝突） | 自動取本地/上游中較大版號並寫回，不留衝突標記 | 無需動作（skill 版號由 skill-sync 通道管轄，git pull 的 canonical 只是快照，兩側各自合法 bump 屬正常情境） |
+| `SKILL.md` 的 `metadata.version` 欄位（僅版號差異，無其他內容衝突） | 自動取本地/上游中較大版號並寫回，不留衝突標記，並以寫回的版號對齊該 skill 的 CHANGELOG 首條、pyproject、`__version__`、plugin.json（SKILL.md 正文版號行或讀不出版號者無法機械對齊，列入衝突清單） | 無需動作；若衝突清單出現 `skills/<名>（...）` 項，依其指出的住址手動補齊（skill 版號由 skill-sync 通道管轄，git pull 的 canonical 只是快照，兩側各自合法 bump 屬正常情境） |
 | 其他檔案（含 `SKILL.md` 內版號以外的真實內容衝突） | 衝突區塊以標記寫回工作區本檔，upstream 非重疊變更已套用；`.sync-conflicts/` 留對照副本 | 依下表三選項逐檔決策，處理完成前工作區該檔含 `<<<<<<<` 標記 |
 | 轉 `.sync-conflicts/` 的本地檔（拉取輸出「轉 .sync-conflicts」清單；全量 overlay 把 git 追蹤、上游沒有的本地檔移到此處，不是衝突） | 本地檔從原位移走，轉存於 `.sync-conflicts/` | 逐檔決定：專案自建要保留 → 放回原位；確認不要 → 留待步驟 5 清理 |
 
@@ -132,7 +136,7 @@ git diff --stat -- .claude/
 
 | 選項 | 適用情境 | 操作 |
 |------|---------|------|
-| 採 local（保留現狀） | 本地修改是本專案特化（如專案專屬防護） | 以 `.sync-conflicts/` 對照副本為準，將工作區本檔還原為衝突前的本地內容（移除標記） |
+| 採 local（保留現狀） | 本地修改是本專案特化（如專案專屬防護） | 以 `.sync-conflicts/` 對照副本為準，將工作區本檔還原為衝突前的本地內容（移除標記）。`settings.json` 不要整檔採 local：這會放棄本輪上游新增的 hook 註冊，之後拉取不會補回也不提示（列在 `sync-preserve.yaml` 的除外），應改用手動合併 |
 | 採 upstream | 本地修改已過時或上游版本更完整 | 從 `.sync-conflicts/` 對照後，以上游內容覆蓋本地檔（移除標記） |
 | 手動合併 | 雙方修改都有價值 | 對照工作區本檔內的衝突標記與 `.sync-conflicts/` 副本，手動整合後移除標記並寫回本地檔 |
 
@@ -149,7 +153,7 @@ grep -rn "^<<<<<<< \|^>>>>>>> " .claude/ --include="*.md" --include="*.py" --inc
 **有衝突的那一輪，解完後執行 `--resolve-done` 推進 base**：
 
 ```bash
-python3 ./.claude/scripts/sync-claude-pull.py --resolve-done
+uv run ./.claude/scripts/sync-claude-pull.py --resolve-done
 ```
 
 | 結果 | 意義 | 下一步 |
@@ -181,6 +185,24 @@ python3 ./.claude/scripts/sync-claude-pull.py --resolve-done
 - 衝突解決若涉及本地檔修改，與 delta 同 commit（同一次 pull 的完整結果）
 - `.claude/sync-base.json`（同步基準點與固定版本）與 delta 同 commit：基準點要跟著它描述的內容走，新 clone 與其他 worktree 才讀得到並走三方合併。從舊版升上來的第一次 pull 會新增這個檔（stderr 印「已將 … 遷移到 sync-base.json」），一樣納入
 - 禁止與其他任務的變更混入同一 commit（變更邊界清晰，便於回溯）
+- **delta 含 `.claude/hooks`、`.claude/lib`、`.claude/skills` 的 .py 時，在 main 提交用 `sync-claude-pull.py --commit-delta`**（主 checkout 守衛拒絕 main 上的 core .py 一般提交）。子命令自動完成：精準 stage 本次 delta、暫時 worktree 以 `git apply --index` 落地並提交、主 checkout stash 後 `merge --no-ff` 帶入（MERGE_HEAD 存在時守衛豁免）、核對 HEAD／worktree／stash 三方 tree 一致才清理；任一步失敗即保留現場並以結束碼 1 回報。成功即完成提交，不需再手動 add／commit，略過以下手動清單步驟。delta 已先 `git add` 時可直接執行。index 有 `.claude/` 以外的暫存變更時子命令以結束碼 1 停手並列出路徑，先提交或取消暫存再重跑。未追蹤檔只提交拉取時記下的新檔與已 `git add` 的檔。備份、日誌、狀態檔這類不同步的檔（例如 `migration-backups/`）留在原位並列出；專案自己要進版控的檔（`sync-preserve.yaml`、`project-integration/` 等）與其他未追蹤檔列出後以結束碼 1 停手，先 `git add`、移出 `.claude/` 或寫進 `.gitignore` 再重跑。有檔已暫存刪除而磁碟上還在（停止追蹤）時同樣停手，先另行提交這些刪除；其中有 `.py` 時依訊息先取消暫存。例外只適用於已寫過框架忽略清單的專案（`.claude/.gitignore` 首行是 `# claude-framework `）：`.worktreeinclude` 屬本次 delta，一併提交並印出檔名；它被刪除時以結束碼 1 停手
+- 以下為不含 core .py 時的手動路徑：delta 數百到數千檔，不用 `git add .`／`-A`／目錄層級 add（`bash-git-add-broad-guard` 會擋），也不逐一列在命令列。以兩個獨立的 Bash 呼叫操作清單檔（守衛在命令執行前讀清單檔內容，同一命令內才產生的清單讀不到，會被擋）：
+
+  ```bash
+  # 呼叫 1：產出本次 delta 的路徑清單（含修改、刪除、新增；NUL 分隔，免引號問題）
+  # 清單用 repo 根目錄的相對路徑，不用 /tmp（Windows Git Bash 上守衛讀不到 MSYS 路徑）；放 .claude 之外，避免自己被列入
+  git ls-files -z -m -d -o --exclude-standard -- .claude ':(exclude).claude/.sync-conflicts' > sync-pull-paths.lst
+  ```
+
+  ```bash
+  # 呼叫 2：讀取清單前先確認範圍（步驟 1 已核對過 delta；此處清單應只含 .claude/ 下的檔案）
+  git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul
+  git diff --cached --name-only | head -20
+  ```
+
+  清單含 `.claude/` 內所有沒有被忽略的未追蹤檔，包括備份與筆記。執行呼叫 2 之前先以 `tr '\0' '\n' < sync-pull-paths.lst` 檢視；有不提交的檔時，把它移出 `.claude/` 或寫進 `.gitignore`，再重新產生清單。
+
+  守衛只放行全為具體檔案的清單：含目錄、萬用字元、`:` 開頭條目，或 stdin（`--pathspec-from-file=-`）形式一律阻擋。`git diff --cached --name-only` 確認 index 只含 `.claude/` 下的 delta 後，再以裸 `git commit` 提交，不帶 pathspec。兩個呼叫都在 repo 根目錄執行；commit 完成後以獨立一個 Bash 呼叫刪除清單檔（`rm sync-pull-paths.lst`），避免它留在根目錄成為未追蹤檔。
 
 ### 5. 清理 .sync-conflicts/
 
@@ -226,7 +248,9 @@ rm -rf .claude/.sync-conflicts/
 | 來源 | pull 時的處理 |
 |------|-------------|
 | 上游 `settings.json` 本身就有的註冊 | 三方合併套用上游的改名或刪除，自動消失；合併衝突時依〈2. 衝突解決決策表〉處理 |
-| hook 自動登記（依 `config/hook-registry.yaml`）寫進來的註冊 | 每次寫入都記在 `.claude/.sync-state.json`。之後 pull 時，若清冊已不列該腳本，或已改由 `hook-dispatch-registry.json`、`settings.json` 其他項目註冊，就收回並在 stdout 列出。沒有紀錄的項目不收回 |
+| hook 自動登記（依 `config/hook-registry.yaml`）寫進來的註冊 | 只有 `settings.json` 列在 `sync-preserve.yaml` 的專案會補登：三方合併不更新它，新 hook 改由清冊寫入。其他專案由合併取得註冊，不補登，刪掉的框架註冊也不會被加回來。寫入的項目記在 `.claude/.sync-state.json`；之後 pull 時，腳本檔已移除、腳本已撤註冊，或同一事件與 matcher 已由 `hook-dispatch-registry.json`、`settings.json` 其他項目註冊，就收回並在 stdout 列出。腳本檔已移除、同一事件與 matcher 由 `hook-dispatch-registry.json` 執行這兩種，紀錄內的 command 在哪個事件都收回；另外兩種只收回清冊所列事件與 matcher 的那一筆，其他位置的同名 command 視為手寫。清冊已不列、但檔案還在的項目只警告 |
+
+`settings.json` 列在 `sync-preserve.yaml` 時，拉取結束會列出「上游有註冊而本專案沒有的 hook」，含事件、matcher 與腳本。清冊每支腳本只有一個槽位，多事件的 hook 補登後仍會缺其他事件。需要時自行加進 `.claude/settings.json`；不需要的可以不理會，下次拉取仍會列出。
 
 沒有紀錄、但與 `hook-dispatch-registry.json` 重複的項目，pull 收尾會警告，並列出 `settings.json` 的事件、matcher 與 command。這類項目常見於早期版本自動登記時還沒有紀錄。確認不是刻意保留後，從該區段的 hooks 陣列刪除這一筆；該 hook 仍由 hook-dispatcher 執行。
 
@@ -247,7 +271,7 @@ rm -rf .claude/.sync-conflicts/
 **Action**：執行下列指令做一次主動全量稽核（不限 `base..HEAD` 窗），補上常規 delta 通報的盲區：
 
 ```bash
-python3 ./.claude/scripts/sync-claude-pull.py --audit
+uv run ./.claude/scripts/sync-claude-pull.py --audit
 ```
 
 稽核行為與後續處理：
@@ -260,6 +284,43 @@ python3 ./.claude/scripts/sync-claude-pull.py --audit
 | 無孤兒時 | 印出「無孤兒候選（本地 .claude/ 皆存在於上游 HEAD）」 |
 
 逐項判別原則：確認為上游已刪除的殘留則手動移除；確認為刻意的本地特化則忽略（並可考慮加入 `sync-preserve.yaml` 標示為應保留）。
+
+## 框架未納入版控的專案
+
+判定條件：`.claude/VERSION` 沒有被 git 追蹤，而且追蹤中的框架檔（已列入 `sync-preserve.yaml` 的不計）只位於 `skills/`、`agents/`、`commands/`。只漏追蹤 `VERSION`、`.claude/` 本身是連結、或非 git 專案，仍照納入版控的流程。
+
+**混用時停下**：`.claude/VERSION` 沒有被 git 追蹤，卻仍追蹤 `skills/`、`agents/`、`commands/` 以外、未列入 `sync-preserve.yaml` 的框架檔（例如只追蹤 `settings.json`），而且符合下列任一：`VERSION` 被 git 忽略；或磁碟上另有未追蹤的同類框架檔。此時拉取與 `--install` 都在寫入任何檔之前以 1 結束，列出那些檔（最多 50 筆，完整清單另存檔）與處置：停止追蹤，或列入 `sync-preserve.yaml`（之後不再更新該檔）；`VERSION` 未被忽略時另有一種：把框架檔補進版控（框架本來納入版控、只漏 `VERSION`，且新增的框架檔還沒提交時適用）。只漏追蹤 `VERSION`、其他框架檔都受追蹤的專案不會停下。
+
+另一種混用：`VERSION` 有追蹤，磁碟上卻有**被 git 忽略**的框架檔（範圍同上）。同樣在寫入前以 1 結束，處置兩種：停止追蹤 `VERSION` 與其他框架檔；或以 `git add -f` 把被忽略的檔補進版控。未追蹤但沒被忽略的檔（上次拉取後尚未提交）不會停下。追蹤中的框架檔以不分大小寫比對。連結與子模組底下的檔不查詢忽略狀態；其他 git 查詢失敗時同樣在寫入前以 1 結束並印出原因。
+
+這類專案的一般拉取以磁碟 `VERSION` 對應的上游 commit 為合併基準，不查 git 歷史；同步範圍內缺的檔會寫入（保留清單、專案追蹤、選擇性同步排除與 override 的 skill 除外），拉取成功後印出其他機器用的安裝命令。
+
+衝突（含 `--install`）一律以 1 結束，不印成功、不推進基準點：
+
+| 衝突種類 | 磁碟內容 | 之後 |
+|---------|---------|------|
+| 文字檔 | 寫入合併標記 | 標記解完前重跑仍以 1 結束 |
+| 二進位（含非 UTF-8）、只差大小寫的改名 | 保留本地內容；上游版本存 `.claude/.sync-conflicts/<路徑>.upstream` | `VERSION` 已是新版號，下一次拉取可完成並推進基準點；殘留提示會持續列出副本直到刪除，該檔列為本地修改 |
+| skill 版號無法自動對齊 | 內容已合併，版號不一致；第一次以 1 結束並指出檔案 | 下一次拉取視為本地修改，**不再提示**；需在第一次時處理版號 |
+
+上游把檔案改成目錄（或反向）時，未改過的舊上游檔先刪再寫；擋路的內容含自建檔或本地修改時，在寫入任何檔之前以 1 結束並列出。
+
+```bash
+uv run ./.claude/scripts/sync-claude-pull.py --install
+```
+
+| 項目 | 說明 |
+|------|------|
+| 用途 | 裝入 `sync-base.json` 鎖定的版本（新 clone、磁碟版本落後的機器）；不看 pin、不裝最新版、不寫基準點、不更新專案根目錄的模板檔 |
+| 自建檔 | 不在上游清單內的檔留在原位 |
+| 同路徑檔 | 自建檔與上游新檔同路徑且內容不同時，原內容存到 `.claude/.sync-conflicts/<原路徑>.local`（已有不同內容的副本時為 `.local.1`、`.local.2`），再換成上游內容 |
+| 本地修改 | 先列出，再以三方合併保留；衝突處理見上表 |
+| 專案追蹤的檔 | 不寫也不刪 |
+| 結束碼 | 0 完成；1 中止或失敗（沒有鎖定版本、鎖定的 commit 不存在、磁碟版本在上游沒有 tag、框架已納入版控、版控混用、檔案目錄互換被本地內容擋住、連結、寫檔失敗、任何衝突、缺檔）；2 與其他模式旗標併用 |
+
+寫檔失敗時 `VERSION` 最後寫入，仍是舊版號；排除原因後重跑同一命令。
+
+`--audit` 在沒有 `.claude/VERSION` 的 checkout（例如只有專案檔的 worktree）以 1 結束，不做稽核。
 
 ## 新專案初始化
 
@@ -274,6 +335,10 @@ python3 ./.claude/scripts/sync-claude-pull.py --audit
 cp -r /tmp/備份目錄/.claude .
 ```
 
+備份不含斷掉的連結（拉取時逐條印出）；還原時直接覆蓋，不要先刪除 `.claude`。
+
+`.claude` 內有仍有效的連結時，不要整包覆蓋，只複製需要還原的檔。實測 macOS 的 `cp -r` 會在連結處報錯並以非 0 結束，連結與指向的檔不變，其他檔照常還原；其他作業系統未實測，可能把備份時的內容寫進連結指向的檔。
+
 ## 注意事項
 
 - 全量 overlay（無基準點或基準點不可達）且預覽有覆蓋或刪除時需要確認，確認來源依序為：
@@ -282,6 +347,8 @@ cp -r /tmp/備份目錄/.claude .
   - 未帶旗標、在互動終端機：印出 dry-run 清單後以 `input()` 詢問 `Apply full overlay? [y/N]`，回答非 y 即中止
 
   中止時一律印出中止原因、非 0 結束碼（等待確認為 10，其他為 1）、不印「成功拉取」、不更新 `.claude/`、不寫基準點、不執行 hook 自動登記
+- 要更新或刪除的路徑上有本地連結（符號連結，含資料夾連結）且未列入 `sync-preserve.yaml` 時，在改任何檔之前中止（結束碼 1），列出每條連結、指向的位置與兩種處置：保留連結（列入 `sync-preserve.yaml`，之後不更新這個路徑），或把連結換成目前內容的副本再重跑。不要只刪掉連結就重跑：框架檔會被當成刻意刪除，單一檔不會帶回來，資料夾可能只帶回部分。`.claude` 本身是連結、或連結不在這次要寫入的範圍時不受影響
+  - 本檢查只涵蓋「上游要更新或刪除的路徑」。下列情形尚未涵蓋，仍可能改到專案外的檔：`.sync-conflicts`、`sync-base.json`、`.sync-state.json` 或 `.gitignore` 是連結；專案根的 `.worktreeinclude` 是連結；settings 檔是連結
 - 自動備份當前 .claude 配置到臨時目錄
 - 有可達的基準點時以三方合併更新 `.claude/`：只有上游改的檔案套用上游、只有本地改的檔案保留本地；雙方都改的檔案，非重疊變更自動合併，重疊部分以衝突標記寫回本檔並在 `.sync-conflicts/` 留對照副本（處理方式見〈pull 後檢查清單〉〈2. 衝突解決決策表〉）
 - 沒有基準點或基準點不可達時才走全量 overlay，以上游內容整份覆蓋，有覆蓋或刪除時須經步驟 3 確認

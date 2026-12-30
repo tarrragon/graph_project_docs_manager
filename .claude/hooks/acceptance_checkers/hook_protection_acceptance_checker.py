@@ -73,6 +73,8 @@ if str(_hooks_dir) not in sys.path:
     sys.path.insert(0, str(_hooks_dir))
 
 from acceptance_checkers.ticket_parser import extract_where_files_write_only
+from lib.markdown_sections import extract_h2_section
+from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE
 
 # 防護類 hook acceptance 的適用票型：驗證端（本模組）與建立端
 # （ticket create 的 apply_hook_acceptance_template）共用此常數。
@@ -115,16 +117,13 @@ _CATEGORY_KEYWORDS = {
 #     |---------|---------|-----------|
 #     | ...     | 是/否    | ...       |
 _PATH_INVENTORY_LABEL = "產生路徑盤點結果"
+# 盤點表表頭字面。ticket CLI 的驗收佔位與格式提示含同一字面，由測試鎖定相等。
+_INVENTORY_TABLE_HEADER = "| 產生路徑 | 是否覆蓋 | 未覆蓋原因 |"
 _INVENTORY_HEADER_MARKER = "產生路徑"
 _COVERAGE_HEADER_MARKER = "覆蓋"
 _TABLE_SEPARATOR_ROW_RE = re.compile(r"^\|?[\s:|-]+\|?$")
 _COVERED_VALUES = frozenset({"是"})
 _UNCOVERED_VALUES = frozenset({"否"})
-
-# Solution 章節擷取邊界：下一個 `## ` 起始的標題或檔案結尾。與
-# execution_log_checker._is_section_empty 用途不同（該函式只判斷「是否為
-# 空」，不回傳內容），故此處另建輕量擷取函式，不共用其私有 regex。
-_SOLUTION_SECTION_RE = re.compile(r"^## Solution\s*\n(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
 
 
 class PathInventoryResult(NamedTuple):
@@ -156,10 +155,7 @@ def _extract_solution_section(content: str) -> str:
     Returns:
         str - Solution 章節內文字（已 strip），找不到則回傳空字串。
     """
-    if not content:
-        return ""
-    match = _SOLUTION_SECTION_RE.search(content)
-    return match.group(1).strip() if match else ""
+    return _extract_section(content, "Solution").strip()
 
 
 def _split_table_row(line: str) -> List[str]:
@@ -498,13 +494,7 @@ _TRANSITION_LOG_PREFIX = "[evidence-transition]"
 
 def _extract_section(content: str, name: str) -> str:
     """擷取 `## <name>` 章節文字（至下一個 `## ` 或結尾）；缺席回傳空字串。"""
-    if not content:
-        return ""
-    pattern = re.compile(
-        r"^## " + re.escape(name) + r"\s*\n(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL
-    )
-    match = pattern.search(content)
-    return match.group(1) if match else ""
+    return extract_h2_section(content, name) or ""
 
 
 def _strict_missing_evidence(evidence_text: str) -> List[str]:
@@ -557,7 +547,7 @@ _LOG_LINE_RE = re.compile(
 _FENCE_RE = re.compile(r"^\s*```")
 _CN_FAIL_WORD_RE = re.compile(r"放行|阻擋")
 _MARKER_RE = re.compile(r"(證據不適用|延後取證)[（(]([^）)]+)[）)]\s*[:：]\s*(\S.*)")
-_TICKET_ID_RE = re.compile(r"\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*")
+_TICKET_ID_RE = SEARCH_WITH_SUFFIX_RE
 _DEFERRED_LOG_PREFIX = "[evidence-deferred]"
 _MARKER_CATEGORY_KEYWORDS = {
     _LABEL_TRIGGER: ("實地觸發",),
@@ -698,6 +688,29 @@ def _extract_how_strategy(frontmatter: dict) -> str:
     return str(how_field.get("strategy") or "")
 
 
+def requires_hook_evidence(frontmatter: dict, logger) -> bool:
+    """這張票要不要四項 hook 證據：結案 gate 與建票端（create、set-where）共用。
+
+    只讀 frontmatter 的 type 與 where.files。
+    """
+    ticket_type = (frontmatter.get("type") or "").strip().upper()
+    if ticket_type not in APPLICABLE_TYPES:
+        logger.debug(f"ticket type={ticket_type} 非 IMP，跳過防護類 hook acceptance 檢查")
+        return False
+
+    # 觸發判定以寫入集為據：以 ::read 標記的 hooks 路徑屬唯讀引用（如查證
+    # stdout 比對邏輯），不代表本 ticket 會寫入 hook 檔案，不應觸發防護類
+    # 要求；未標記與 ::write 標記維持既有觸發行為（預設視為寫入）。
+    where_files = extract_where_files_write_only(frontmatter, logger)
+    if not _any_path_touches_hook_scope(where_files, logger):
+        logger.info(
+            "write-set where.files 未觸及 hook 本體（無 hooks 路徑，或全落在 hooks/tests/），"
+            "排除判定：跳過防護類 hook acceptance 檢查"
+        )
+        return False
+    return True
+
+
 def check_hook_protection_acceptance(
     frontmatter: dict, logger, content: str = ""
 ) -> Tuple[bool, Optional[str]]:
@@ -718,22 +731,10 @@ def check_hook_protection_acceptance(
               另透過 logger.info 輸出攔截點分工節提示與（若第四項表格解析
               成功）盤點計數，見 `_INTERCEPTION_POINT_HINT`）
     """
-    ticket_type = (frontmatter.get("type") or "").strip().upper()
-    if ticket_type not in _APPLICABLE_TYPES:
-        logger.debug(f"ticket type={ticket_type} 非 IMP，跳過防護類 hook acceptance 檢查")
+    if not requires_hook_evidence(frontmatter, logger):
         return False, None
 
-    # 觸發判定以寫入集為據：以 ::read 標記的 hooks 路徑屬唯讀引用（如查證
-    # stdout 比對邏輯），不代表本 ticket 會寫入 hook 檔案，不應觸發防護類
-    # 要求；未標記與 ::write 標記維持既有觸發行為（預設視為寫入）。
     where_files = extract_where_files_write_only(frontmatter, logger)
-    if not _any_path_touches_hook_scope(where_files, logger):
-        logger.info(
-            "write-set where.files 未觸及 hook 本體（無 hooks 路徑，或全落在 hooks/tests/），"
-            "排除判定：跳過防護類 hook acceptance 檢查"
-        )
-        return False, None
-
     ticket_id = frontmatter.get("id", "未知")
     placeholders = _placeholder_acceptance_items(frontmatter)
     if placeholders:
@@ -805,7 +806,9 @@ _EVIDENCE_FORMS = {
     _LABEL_TRIGGER: "Test Results 或 Solution 引用 .claude/hook-logs/ 下的日誌行"
     "（路徑加該行內容），證明本 session 實地觸發並落檔；"
     "日誌行須證明修改點有執行：只有修改後分支才會產生的行，"
-    "或同一輸入跑修改前後版本、輸出不同的對照（入口與提前回傳的判定行不算）",
+    "或同一輸入跑修改前後版本、輸出不同的對照（入口與提前回傳的判定行不算）"
+    "；本票宣告行為不變時，改為同一組輸入（至少含一個會觸發判定的輸入）跑修改前後版本、"
+    "輸出相同的對照，並附修改後版本的檔案路徑與 git hash-object 值",
     _LABEL_LIVENESS: "Test Results 或 Solution 貼 `ticket track hook-liveness` 輸出"
     "（含「解析名稱: ...」標頭），或 hook-logs/ 路徑下的日誌行引文",
     _LABEL_FAILURE: "Solution 寫 fail-open 或 fail-closed 二擇一，並附"
@@ -875,7 +878,7 @@ def _format_block_message(
             f"\n"
             f"格式為 markdown 表格（一條產生路徑一列，「是否覆蓋」欄僅接受「是」或"
             f"「否」）：\n"
-            f"  | 產生路徑 | 是否覆蓋 | 未覆蓋原因 |\n"
+            f"  {_INVENTORY_TABLE_HEADER}\n"
             f"  |---------|---------|-----------|\n"
             f"  | 經工具正常寫入 | 是 | — |\n"
             f"  | 先寫註冊後建檔（順序調換） | 否 | 檢查時目標尚不存在，走 "

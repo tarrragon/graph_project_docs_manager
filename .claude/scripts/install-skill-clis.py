@@ -78,8 +78,29 @@ def shim_body(cli: str) -> str:
 {SHIM_MARKER} — '{cli}'，由 .claude/scripts/install-skill-clis.py 產生。
 root=$(git rev-parse --show-toplevel 2>/dev/null)
 skill_dir="$root/.claude/skills/{cli}"
+runner=--directory
+# 框架未納入版控時 linked worktree 內沒有 .claude/，改用主 checkout 的 skill；
+# 共用 git 目錄不以 /.git 結尾者（submodule、bare repo）不改用。
+# 借用時用 --project：--directory 會切換 cwd，依 cwd 找專案根的 CLI 會改寫到主 checkout。
+if [ -n "$root" ] && [ ! -d "$skill_dir" ]; then
+  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  main=${{common%/.git}}
+  if [ -n "$common" ] && [ "$main" != "$common" ]; then
+    skill_dir="$main/.claude/skills/{cli}"
+    runner=--project
+  else
+    main=$root
+  fi
+fi
 if [ -n "$root" ] && [ -d "$skill_dir" ]; then
-  SKILL_CLI_CALLER_CWD=$(pwd) exec uv run --quiet --directory "$skill_dir" {cli} "$@"
+  SKILL_CLI_CALLER_CWD=$(pwd) exec uv run --quiet "$runner" "$skill_dir" {cli} "$@"
+fi
+if [ -n "$root" ] && [ -f "$main/.claude/sync-base.json" ] && [ ! -f "$main/.claude/VERSION" ]; then
+  sha=$(sed -n 's/.*"last_synced_base_sha"[[:space:]]*:[[:space:]]*"\\([0-9a-f]\\{{40\\}}\\)".*/\\1/p' "$main/.claude/sync-base.json" | head -n 1)
+  # printf 而非 echo：部分 sh 的 echo 會解讀路徑中的反斜線
+  printf '%s\\n' "{cli}: 這台機器還沒有安裝框架（${{main}}/.claude/VERSION 不存在）。在 ${{main}} 執行下列命令後重跑：" >&2
+  printf '%s\\n' "  uv run https://raw.githubusercontent.com/tarrragon/claude/${{sha:-<last_synced_base_sha>}}/scripts/install-framework.py" >&2
+  exit 1
 fi
 echo "{cli}: 找不到當前專案的 .claude/skills/{cli}（cwd 不在已配置專案內，或非 git 倉庫）" >&2
 exit 1
@@ -149,7 +170,9 @@ def skip_warning(cli: str, target: Path, state: str) -> str:
 
 def _write_shim(target: Path, body: str) -> None:
     # O_NOFOLLOW：判定後若目標被換成 symlink，open 失敗而不是寫穿
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o755)
+    # 沒有此常數的平台（Windows）不帶旗標，失去「判定後被換成 symlink」的保護
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(target, flags, 0o755)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(body)
     target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

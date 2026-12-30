@@ -31,11 +31,13 @@
 | `summary` | 快速摘要 | 〈READ 操作〉 |
 | `query` | 查詢單一 Ticket | 〈READ 操作〉 |
 | `resolve` | 以舊票號（migrate 改號前）查出現行票號，依各票 `previous_ids`；找不到時 exit 1 | --help |
+| `rename` | 改號：只能換序號（舊格式的版本前綴與波次、新格式的標籤，以及層級都不變；不能在新舊格式之間改號），連帶改子孫並改寫關聯欄位，舊號寫入 `previous_ids`；in_progress、已有 `feat/<票號>` 分支、同號有多個票檔、將被改寫的票檔有未提交內容者拒絕；`--dry-run` 只列預計改動 | --help |
 | `tree` | 顯示任務鏈樹狀結構 | 〈READ 操作〉 |
 | `list` | 列出 Tickets（支援狀態篩選） | 〈track list 子命令〉 |
 | `search` | 搜尋 Tickets（依 UC/Spec/Prop 引用或檔案路徑） | --help |
 | `chain` | 顯示完整任務鏈 | 〈READ 操作〉 |
 | `deps` | 顯示衍生關係（`spawned_tickets` + `source_ticket`） | 〈track deps / depth 子命令〉 |
+| `brief` | 只印接手需要的票面內容；全文用 `full` | 〈READ 操作〉 |
 | `full` | 顯示 Ticket 完整內容 | 〈READ 操作〉 |
 | `show` | `full` 的 alias（對齊 git/docker/kubectl 慣例） | 〈READ 操作〉 |
 | `log` | 顯示執行日誌 | 〈READ 操作〉 |
@@ -45,6 +47,7 @@
 | `set-title` | 設定清單顯示用短標籤（與 `what` 刻意分離） | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
 | `set-priority` | 設定 `priority` 欄位（`P0`-`P3`） | 〈CLI 可修改欄位 vs 手動編輯欄位〉 |
 | `set-scope-blocker` | 事後設定或清除 `scope_blocker` 欄位（`--reason <text>`/`--clear` 互斥；供凍結前已存在的必要票回溯標記） | 〈UPDATE 操作〉 |
+| `set-lineage` | 事後設定或清除 `source_ticket`／`discovered_during`／`dispatch_reason`（`--source-ticket`／`--discovered-during`／`--dispatch-reason` 與各自 `--clear-*`；前兩欄值須指向存在的票） | 〈UPDATE 操作〉 |
 | `add-acceptance` | 追加驗收條件 | --help |
 | `remove-acceptance` | 移除驗收條件（按編號） | --help |
 | `add-spawned` | 追加 `spawned_tickets` 項目 | 〈UPDATE 操作〉 |
@@ -65,14 +68,14 @@
 | `add-spawn-request` | 追加結構化 spawn request 至 Spawn Requests 章節 | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
 | `resolve-spawn-request` | 標記 spawn request 狀態並回填 `spawned_tickets` | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
 | `add-exempt-marker` | 對既有行補上 PC-093-exempt marker | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
-| `fix-multi-view-status` | 覆寫 ANA Solution 的 `multi_view_status` 行值；skipped／n_a 同步寫入平鋪 `reason:` 行，章節缺欄位行時於章節末新增兩行 | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
+| `fix-multi-view-status` | 覆寫 ANA Solution 的 `multi_view_status` 行值；skipped／n_a 同步寫入平鋪 `reason:` 行，章節缺欄位行時於章節末新增兩行；多行並存時改寫最後一行，其餘各印「未改寫：<原文>」（`--match` 可指定其他行，仍對到多行即拒絕） | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
 | `register-artifact` | 登記實驗器材至 Solution 章節 | 〈track register-artifact / resolve-artifact / list-artifacts 子命令〉 |
 | `resolve-artifact` | 標記實驗器材狀態為 removed/kept | 〈track register-artifact / resolve-artifact / list-artifacts 子命令〉 |
 | `list-artifacts` | 列出 ticket 已登記的實驗器材 | 〈track register-artifact / resolve-artifact / list-artifacts 子命令〉 |
 | `set-exit-status` | 設定 Exit Status 章節（CLI 生成 fenced YAML） | 〈track set-exit-status 子命令〉 |
 | `set-completion-info` | 設定 Completion Info 章節（CLI 生成格式） | --help |
 | `audit` | 執行驗收檢查 | 〈track audit 子命令〉 |
-| `audit-version` | 掃描並驗證 Ticket 版本歸屬一致性 | --help |
+| `audit-version` | 掃描並驗證 Ticket 版本歸屬一致性；另列出前驅皆已結案仍為 `blocked` 的票（有命中時結束碼 1，`--fix` 不處理）；`--fix` 遇到同號多檔而無法由票號判定保留哪一份時不刪檔，結束碼 1 | --help |
 | `board` | 顯示樹狀看板視圖 | 〈track board 子命令〉 |
 | `snapshot` | 產出專案全局狀態快照 | --help |
 | `agent-status` | 印出 TaskOutput 安全查詢指引 | --help |
@@ -89,6 +92,8 @@
 | `hook-liveness` | 從 hook 檔路徑解析後查 `_liveness` 觸發記錄 | 〈track hook-liveness 子命令〉 |
 | `dispatch-validate` | 檢查 Context Bundle 自動填料合理性 | 〈track dispatch-validate 子命令〉 |
 | `dispatch-readiness` | 派發前認知負擔閾值與綜合就緒度檢查 | 〈track dispatch-readiness 子命令〉 |
+| `mark-prepared` | 驗證核對紀錄（含必填的行為關鍵字行）並標記實作票備妥，或清除標記 | `track-command-dispatch.md`〈track mark-prepared 子命令〉 |
+| `prepared-status` | 列出 pending 實作票的備妥狀態（唯讀） | `track-command-dispatch.md`〈track prepared-status 子命令〉 |
 | `depth` | 查詢嵌套深度與 `can_descend` 判定 | 〈track deps / depth 子命令〉 |
 | `sessions` | 列出同專案 pm-registry session 清單 | 〈track sessions 子命令〉 |
 | `activity` | 機械推導每張 in_progress 票的最後活動時間 | 〈track activity 子命令〉 |
@@ -139,6 +144,21 @@
 ### `--no-stage` 的覆蓋範圍
 
 > 已移至 `track-command-update.md`〈`--no-stage` 的覆蓋範圍〉。
+
+### complete 副作用：清理已交付的 worktree
+
+`complete`（含 `finish`）與 `batch-complete` 在票面提交後，對分支為 `feat/<票號>` 的 worktree 執行 `worktree cleanup <票號> --if-removable`。可否清除由 worktree skill 判定；不可清時印「略過：<理由>」。結案結果與結束碼不受清理影響，失敗只在 stderr 印一行 `[complete] worktree 清理失敗（不影響結案）：<原因>`。
+
+| 情境 | 行為 |
+|------|------|
+| 沒有對應的 worktree | 無輸出 |
+| 票面提交失敗（結束碼 75）或 `--no-stage`（僅 `complete` 有此旗標） | 不清除，印「此票仍有 worktree：<路徑>，未自動清理」 |
+| `close` | 只印上述路徑訊息，不清除 |
+| 票已 completed 而重跑 `complete` | 只處理該票的派發紀錄（移出或保留時印 `[dispatch-cleanup]`），不清 worktree |
+
+派發紀錄在清理判定之後處理，`complete`、`batch-complete`、`close` 相同：代理人回合已結束的條目當下移出；回合未結束的保留，守衛與清理仍看得到這個代理人，回合結束時自動移出。因此略過的 worktree 之後不會自動重試，等代理人回合結束後以 `worktree cleanup --merged` 處理。
+
+`.gitignore` 排除的檔案分三種處理：`.env`、憑證、`settings.local.json`、`.claude/plans` 這類無法還原、且主 checkout 沒有相同內容的，會擋下清理並列出檔名，移走後以 `worktree cleanup <票號>` 清除，或加 `--discard-ignored` 一併刪除；`scratch/` 照刪並列出；其他被忽略檔直接刪除、不列出。要留的檔案在結案前移到 worktree 以外；整個 worktree 都要留時，結案前執行 `git worktree lock <路徑>`。
 
 ### claim 推薦用法（subagent 派發時的身份申報）
 

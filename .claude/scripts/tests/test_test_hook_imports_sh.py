@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 
 _SCRIPT = Path(__file__).resolve().parent.parent / "test-hook-imports.sh"
-_TOOLS = ["bash", "env", "dirname", "basename", "grep", "find", "sort", "head", "cat", "mktemp", "rm"]
+_TOOLS = ["bash", "env", "dirname", "basename", "grep", "find", "sort", "head", "cat", "mktemp", "rm", "xargs"]
 
 
 def _make_project(tmp_path: Path, hooks: dict[str, str]) -> Path:
@@ -122,6 +122,9 @@ def test_main_block_is_not_executed(tmp_path):
     assert not marker.exists()
 
 
+# 先阻塞、之後才匯入不存在的模組：逾時時匯入那行還沒被檢查到
+_SLOW_BROKEN_HOOK = "import time\ntime.sleep(30)\nimport module_that_does_not_exist_862\n"
+
 _PEP723_HOOK = (
     "#!/usr/bin/env -S uv run --quiet --script\n"
     "# /// script\n"
@@ -218,8 +221,172 @@ def test_pytest_support_files_are_skipped(tmp_path):
     assert "conftest.py" not in result.stdout
 
 
-def test_import_timeout_does_not_hang(tmp_path):
-    """module-level 阻塞時由 python 端逾時結束，腳本不卡住。"""
-    root = _make_project(tmp_path, {"slow-hook.py": "import time\ntime.sleep(30)\n"})
+def _add_skill_hook(root: Path, rel: str, body: str) -> None:
+    path = root / ".claude" / "skills" / "demo" / "hooks" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
+def test_skill_hook_tests_dir_is_not_collected(tmp_path):
+    """hooks/tests 下含缺失 import 的測試檔不列入、不判 FAIL（issue #169）。"""
+    root = _make_project(tmp_path, {"good-hook.py": "import json\n"})
+    _add_skill_hook(root, "tests/test_demo_hook.py", "import pytest_missing_169\n")
+    _add_skill_hook(root, "test_other_hook.py", "import pytest_missing_169\n")
     result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "test_demo_hook" not in result.stdout
+    assert "test_other_hook" not in result.stdout
+    assert "Total: 1 " in result.stdout
+
+
+def test_real_skill_hook_import_failure_still_fails(tmp_path):
+    """正向對照：skill 真正 hook 匯入失敗仍判 FAIL，測試檔仍被排除。"""
+    root = _make_project(tmp_path, {"good-hook.py": "import json\n"})
+    _add_skill_hook(root, "demo-hook.py", "import module_that_does_not_exist_169\n")
+    _add_skill_hook(root, "tests/test_demo_hook.py", "import pytest_missing_169\n")
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "[FAIL] .claude/skills/demo/hooks/demo-hook.py" in result.stdout
+    assert "test_demo_hook" not in result.stdout
+
+
+def test_import_timeout_does_not_hang(tmp_path):
+    """module-level 阻塞時由 python 端逾時結束，腳本不卡住；逾時列為無法判定，不算通過。"""
+    root = _make_project(tmp_path, {"slow-hook.py": _SLOW_BROKEN_HOOK})
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 0, result.stdout + result.stderr
     assert "Total: 1" in result.stdout
+    assert "Pass: 0" in result.stdout
+    assert "Undetermined: 1" in result.stdout
+    assert "[SKIP] .claude/hooks/slow-hook.py (無法判定：載入逾時（5 秒）)" in result.stdout
+    assert "Hook import check incomplete:" in result.stdout
+    assert "All hooks passed" not in result.stdout
+
+
+def _shorten_timeout(root: Path, seconds: int) -> None:
+    """把副本腳本的逾時秒數換成短值，縮短測試耗時。"""
+    script = root / ".claude" / "scripts" / "test-hook-imports.sh"
+    text = script.read_text(encoding="utf-8")
+    assert text.count("IMPORT_TIMEOUT_SECONDS=5\n") == 1
+    script.write_text(
+        text.replace("IMPORT_TIMEOUT_SECONDS=5\n", f"IMPORT_TIMEOUT_SECONDS={seconds}\n"),
+        encoding="utf-8",
+    )
+
+
+def test_timeout_does_not_mask_other_results(tmp_path):
+    """同批逾時、匯入失敗、正常各一支：三類分開計數，匯入失敗仍使結束碼為 1。"""
+    root = _make_project(tmp_path, {
+        "a-slow-hook.py": _SLOW_BROKEN_HOOK,
+        "b-broken-hook.py": "import module_that_does_not_exist_862\n",
+        "c-good-hook.py": "import json\n",
+    })
+    _shorten_timeout(root, 1)
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Pass: 1 | Fail: 1 | Undetermined: 1" in result.stdout
+    assert "[SKIP] .claude/hooks/a-slow-hook.py (無法判定：載入逾時（1 秒）)" in result.stdout
+    assert "[FAIL] .claude/hooks/b-broken-hook.py" in result.stdout
+    assert "[PASS] .claude/hooks/c-good-hook.py" in result.stdout
+
+
+# ---- 並行載入（3.11.0-W1-816） ----
+
+_SLOW_HOOK_SECONDS = 1
+_CONCURRENCY_HOOK_COUNT = 12
+_MAX_IMPORT_JOBS = 4
+
+
+def test_results_keep_list_order_when_first_hook_is_slowest(tmp_path):
+    """較慢的 hook 排在前面時，結果仍依清單順序，失敗仍反映在結束碼。"""
+    root = _make_project(tmp_path, {
+        "a-slow-hook.py": f"import time\ntime.sleep({_SLOW_HOOK_SECONDS})\n",
+        "b-broken-hook.py": "import module_that_does_not_exist_816\n",
+        "c-good-hook.py": "import json\n",
+    })
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 1, result.stdout + result.stderr
+    lines = [line for line in result.stdout.splitlines() if line.startswith("[")]
+    assert lines == [
+        "[PASS] .claude/hooks/a-slow-hook.py",
+        "[FAIL] .claude/hooks/b-broken-hook.py",
+        "[PASS] .claude/hooks/c-good-hook.py",
+    ]
+
+
+def test_missing_result_files_are_reported_as_unexecuted(tmp_path):
+    """xargs 沒有執行任何載入（沒有結果檔）時，全部列為失敗，不可當成通過。"""
+    root = _make_project(tmp_path, {
+        "a-good-hook.py": "import json\n",
+        "b-good-hook.py": "import json\n",
+    })
+    bin_dir = _make_bin(tmp_path, with_python=True)
+    fake_xargs = bin_dir / "xargs"
+    fake_xargs.unlink()
+    fake_xargs.write_text("#!/bin/sh\ncat >/dev/null\nexit 0\n", encoding="utf-8")
+    fake_xargs.chmod(0o755)
+    result = _run(root, bin_dir)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "[PASS]" not in result.stdout
+    for name in ("a-good-hook.py", "b-good-hook.py"):
+        assert f"[FAIL] .claude/hooks/{name} (未執行，rc=127)" in result.stdout
+
+
+def _max_overlap(intervals: list[tuple[float, float]]) -> int:
+    events = sorted([(start, 1) for start, _ in intervals] + [(end, -1) for _, end in intervals])
+    running = peak = 0
+    for _, delta in events:
+        running += delta
+        peak = max(peak, running)
+    return peak
+
+
+def test_hooks_are_loaded_concurrently_within_job_limit(tmp_path):
+    """同時執行數大於 1 且不超過並行上限。"""
+    record_dir = tmp_path / "records"
+    record_dir.mkdir()
+    body = (
+        "import os, time\n"
+        "start = time.time()\n"
+        f"time.sleep({_SLOW_HOOK_SECONDS})\n"
+        f"with open(os.path.join({str(record_dir)!r}, str(os.getpid())), 'w') as fh:\n"
+        "    fh.write(f'{start} {time.time()}')\n"
+    )
+    hooks = {f"slow-{i:02d}-hook.py": body for i in range(_CONCURRENCY_HOOK_COUNT)}
+    root = _make_project(tmp_path, hooks)
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 0, result.stdout + result.stderr
+    intervals = [tuple(map(float, p.read_text().split())) for p in record_dir.iterdir()]
+    assert len(intervals) == _CONCURRENCY_HOOK_COUNT
+    assert 1 < _max_overlap(intervals) <= _MAX_IMPORT_JOBS
+
+
+def test_hook_names_with_space_and_quotes_are_passed_intact(tmp_path):
+    """檔名含空白與引號時，經 xargs 傳遞後路徑不被切開或改寫。"""
+    root = _make_project(tmp_path, {
+        "a b'c-hook.py": "import json\n",
+        "d \"e-hook.py": "import module_that_does_not_exist_816\n",
+    })
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "[PASS] .claude/hooks/a b'c-hook.py" in result.stdout
+    assert "[FAIL] .claude/hooks/d \"e-hook.py" in result.stdout
+
+
+def test_absent_xargs_is_not_reported_as_pass(tmp_path):
+    """PATH 找不到 xargs 時，全部列為未執行。"""
+    root = _make_project(tmp_path, {"good-hook.py": "import json\n"})
+    bin_dir = _make_bin(tmp_path, with_python=True)
+    (bin_dir / "xargs").unlink()
+    result = _run(root, bin_dir)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "[FAIL] .claude/hooks/good-hook.py (未執行，rc=127)" in result.stdout
+    assert "[PASS]" not in result.stdout
+
+
+def test_no_hooks_exits_zero(tmp_path):
+    """清單為空時不呼叫載入，結束碼 0。"""
+    root = _make_project(tmp_path, {})
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Total: 0 " in result.stdout

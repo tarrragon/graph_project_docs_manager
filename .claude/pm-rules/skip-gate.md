@@ -159,6 +159,7 @@ incident-responder 分析和分類
 | 明顯的筆誤 | 變數名稱拼錯 | 單字元/單詞修改、記錄到日誌 |
 | 格式化問題 | 縮排、空格 | 使用 lint 工具自動修復、記錄到日誌 |
 | 文件更新 | 非程式碼修改 | 不影響功能、記錄到日誌 |
+| 設定或靜態盤點檢查紅燈 | 測試只掃描設定檔、註冊表或清單（不執行被測行為），錯誤訊息逐字指出違反的常數或欄位、要求的值與所在檔案，例如 hook 註冊 timeout 低於下限、新讀的 payload 欄位未列入盤點表 | 修正只改本分支新增或修改的那個值或補一列，且改成檢查要求的值；不改檢查本身的門檻或判準；重跑同一閘門轉綠；在票面記錄紅燈訊息原文與修正。任一不成立即派 incident-responder |
 
 ### SA 前置審查提醒的假陽性邊界
 
@@ -188,8 +189,9 @@ incident-responder 分析和分類
 | 工作日誌 | `docs/work-logs/*`（不含 tickets/） | 版本工作日誌、執行記錄 |
 | Ticket 檔案 | `docs/work-logs/*/tickets/*` | Ticket 檔案（唯一位置） |
 | 待辦清單 | `docs/todolist.yaml` | 結構化版本索引 |
+| session 暫存區 | 專案外、系統暫存根下含 `scratchpad/` 目錄段的路徑 | 暫存檔可寫（含 `.dart`）；屬任何 git repo 者不適用本列；Bash 寫入用絕對路徑 |
 
-**禁止編輯**：
+**禁止編輯**（限專案內；`test/`、`lib/`、`*.dart` 的限制不受暫存區放行影響）：
 
 | 禁止範圍 | 說明 |
 |---------|------|
@@ -288,7 +290,9 @@ Subagent 的可編輯路徑見 decision-tree.md「代理人可編輯路徑對照
 
 ---
 
-**Last Updated**: 2026-03-21
+**Last Updated**: 2026-12-24
+**Version**: 2.9.0 - 規則 5 允許清單新增「session 暫存區」列（專案外 scratchpad 可寫）；專案內的 `test/`、`lib/`、`*.dart` 限制不變
+**Version**: 2.8.0 - 〈豁免情況〉新增「設定或靜態盤點檢查紅燈」列：訊息逐字指出違反值與位置、只改本分支的該值、不改檢查判準、重跑轉綠、票面記錄，五項皆成立才不派 incident-responder
 **Version**: 2.7.0 - 適用對象標註集中至頂部受眾宣告，移除 4 處分散重複標註
 **Purpose**: Skip-gate Prevention with Multi-Level Protection
 **Changes**:

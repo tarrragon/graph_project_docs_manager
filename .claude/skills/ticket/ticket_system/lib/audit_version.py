@@ -12,12 +12,15 @@ Ticket 版本審計模組
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import Any, List, Dict, Optional, Set, Tuple
 from collections import defaultdict
+import sys
 
+from .blocker_resolution import is_fully_unblocked, resolve_blocker
 from .id_parser import extract_core_ticket_id, extract_id_components
 from .parser import parse_frontmatter
-from .paths import get_ticket_state_root
+from .constants import BACKLOG_VERSION, STATUS_BLOCKED
+from .paths import get_ticket_state_root, iter_ticket_dirs
 
 
 @dataclass(frozen=True)
@@ -59,9 +62,8 @@ class VersionMismatch:
     Attributes:
         ticket_info: 原始的 TicketVersionInfo 物件
         mismatch_type: 不一致的類型
-                      - "id_vs_directory": Ticket ID 版本與目錄版本不同
                       - "frontmatter_vs_directory": Frontmatter 版本與目錄版本不同
-                      - "id_vs_frontmatter": Ticket ID 版本與 frontmatter 版本不同
+                        （票號前綴是出生版本，不參與比對）
         expected_version: 目錄版本（作為 source of truth）
         actual_version: 不一致的版本值
     """
@@ -152,6 +154,8 @@ def _extract_version_from_directory_path(path: Path) -> str:
     try:
         parts = path.parts
         for i, part in enumerate(parts):
+            if part == BACKLOG_VERSION and i + 1 < len(parts) and parts[i + 1] == "tickets":
+                return BACKLOG_VERSION
             if part.startswith(VERSION_PREFIX) and i + 1 < len(parts):
                 # 檢查下一個目錄是否為 "tickets"
                 if parts[i + 1] == "tickets":
@@ -241,9 +245,8 @@ def scan_all_tickets() -> List[TicketVersionInfo]:
 
     results = []
 
-    # 掃描所有 ticket 檔案（新式階層 + 舊式平行）
-    all_ticket_files = set(work_logs_dir.glob(TICKET_GLOB_PATTERN))
-    all_ticket_files.update(work_logs_dir.glob(TICKET_GLOB_PATTERN_FLAT))
+    # 掃描所有 ticket 檔案（新式階層 + 舊式平行 + backlog）
+    all_ticket_files = {f for d in iter_ticket_dirs(root) for f in d.glob("*.md")}
     for ticket_file in sorted(all_ticket_files):
         # 從檔名（不含副檔名）提取原始 ID（可能帶後綴）
         ticket_id_raw = ticket_file.stem
@@ -285,23 +288,15 @@ def scan_all_tickets() -> List[TicketVersionInfo]:
 
 def detect_mismatches(tickets: List[TicketVersionInfo]) -> List[VersionMismatch]:
     """
-    比對 Ticket 的三個版本來源，偵測不一致
+    比對 Ticket 的 frontmatter version 與所在目錄版本，偵測不一致
 
-    對每個 Ticket，比對以下三個版本值：
-    1. id_version: 來自 Ticket ID
-    2. frontmatter_version: 來自 YAML frontmatter（可能為空字串）
-    3. directory_version: 來自目錄路徑（source of truth）
-
-    不一致判斷：
-    - id_version 與 directory_version 不同 → "id_vs_directory"
+    票號前綴是出生版本，票被 migrate 到其他版本後前綴與目錄不同屬正常狀態
+    （backlog 票同理），因此不比對 id_version。只檢查：
     - frontmatter_version 非空且與 directory_version 不同 → "frontmatter_vs_directory"
-    - frontmatter_version 非空且與 id_version 不同 → "id_vs_frontmatter"
+      （directory_version 為 source of truth；backlog 目錄的 directory_version 為 "backlog"）
 
-    演算法：
-    1. 遍歷所有 Ticket 資訊
-    2. 比對版本值
-    3. 記錄任何不一致（期望值為 directory_version）
-    4. 返回所有發現的不一致
+    Args:
+        tickets: TicketVersionInfo 列表
 
     Args:
         tickets: TicketVersionInfo 列表
@@ -326,36 +321,13 @@ def detect_mismatches(tickets: List[TicketVersionInfo]) -> List[VersionMismatch]
     mismatches = []
 
     for ticket in tickets:
-        # 比對 id_version 與 directory_version
-        if ticket.id_version != ticket.directory_version:
-            mismatch = VersionMismatch(
+        if ticket.frontmatter_version and ticket.frontmatter_version != ticket.directory_version:
+            mismatches.append(VersionMismatch(
                 ticket_info=ticket,
-                mismatch_type="id_vs_directory",
+                mismatch_type="frontmatter_vs_directory",
                 expected_version=ticket.directory_version,
-                actual_version=ticket.id_version,
-            )
-            mismatches.append(mismatch)
-
-        # 比對 frontmatter_version 與 directory_version（如果 frontmatter 中有版本）
-        if ticket.frontmatter_version:
-            if ticket.frontmatter_version != ticket.directory_version:
-                mismatch = VersionMismatch(
-                    ticket_info=ticket,
-                    mismatch_type="frontmatter_vs_directory",
-                    expected_version=ticket.directory_version,
-                    actual_version=ticket.frontmatter_version,
-                )
-                mismatches.append(mismatch)
-
-            # 比對 id_version 與 frontmatter_version
-            if ticket.id_version != ticket.frontmatter_version:
-                mismatch = VersionMismatch(
-                    ticket_info=ticket,
-                    mismatch_type="id_vs_frontmatter",
-                    expected_version=ticket.directory_version,
-                    actual_version=ticket.frontmatter_version,
-                )
-                mismatches.append(mismatch)
+                actual_version=ticket.frontmatter_version,
+            ))
 
     return mismatches
 
@@ -519,6 +491,81 @@ def detect_orphan_references(tickets: List[TicketVersionInfo]) -> List[OrphanRef
             ))
 
     return orphans
+
+
+# ============================================================================
+# 殘留 blocked 偵測函式
+# ============================================================================
+
+@dataclass
+class StaleBlocked:
+    """前驅皆已終態、status 仍為 blocked 的票。"""
+
+    ticket_id: str
+    blocked_by: List[str]
+    file_path: str
+
+
+def _read_frontmatter(file_path: Path) -> Dict[str, Any]:
+    """讀取 frontmatter；讀不到時寫 stderr 並回空 dict。"""
+    try:
+        frontmatter, _ = parse_frontmatter(file_path.read_text(encoding="utf-8"))
+    except Exception as err:
+        sys.stderr.write(f"[audit_version] WARNING: 讀取 {file_path} 失敗（{err}），略過\n")
+        return {}
+    return frontmatter
+
+
+def _load_blockers_by_filename(blocker_ids: Set[str]) -> Dict[str, Dict[str, Any]]:
+    """依檔名在所有版本目錄找前驅票。
+
+    resolve_blocker 依票號前綴的版本載入，前驅搬到其他版本目錄後會查不到，
+    故先以檔名建 ticket_map。
+    """
+    found: Dict[str, Dict[str, Any]] = {}
+    for tickets_dir in iter_ticket_dirs(get_ticket_state_root()):
+        for path in tickets_dir.glob("*.md"):
+            if path.stem in blocker_ids:
+                frontmatter = _read_frontmatter(path)
+                if frontmatter:
+                    found[path.stem] = frontmatter
+    return found
+
+
+def check_blocked_ticket(ticket: Dict[str, Any]) -> Optional[Tuple[bool, List[str]]]:
+    """判定 blocked 票能否解鎖。
+
+    Returns:
+        None：status 非 blocked 或 blockedBy 為空（不在判定範圍）。
+        (前驅是否皆終態, 查不到的前驅票號)：其餘情況。
+    """
+    blocked_by = ticket.get("blockedBy")
+    if ticket.get("status") != STATUS_BLOCKED or not blocked_by:
+        return None
+    # 手改票檔可能寫成單一字串；不轉清單會被逐字元解讀
+    blocker_ids = [str(b) for b in blocked_by] if isinstance(blocked_by, list) else [str(blocked_by)]
+    ticket_map = _load_blockers_by_filename(set(blocker_ids))
+    resolved = is_fully_unblocked(
+        {"blockedBy": blocker_ids}, ticket_map, include_closed_as_resolved=True
+    )
+    missing = [] if resolved else [
+        b for b in blocker_ids if resolve_blocker(b, ticket_map) is None
+    ]
+    return resolved, missing
+
+
+def detect_stale_blocked(tickets: List[TicketVersionInfo]) -> List[StaleBlocked]:
+    """回傳 status 為 blocked、blockedBy 非空且前驅皆終態的票。
+
+    前驅在全部版本目錄查找，不受 tickets 的版本篩選限制。
+    """
+    stale: List[StaleBlocked] = []
+    for info in tickets:
+        frontmatter = _read_frontmatter(Path(info.file_path))
+        check = check_blocked_ticket(frontmatter)
+        if check and check[0]:
+            stale.append(StaleBlocked(info.ticket_id, frontmatter["blockedBy"], info.file_path))
+    return stale
 
 
 if __name__ == "__main__":

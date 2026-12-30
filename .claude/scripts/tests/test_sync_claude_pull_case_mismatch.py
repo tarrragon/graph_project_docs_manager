@@ -614,14 +614,16 @@ def test_run_audit_forward_orphan_case_variant_does_not_suggest_manual_removal(
     local_skill_dir = local_claude / "skills" / "foo"
     local_skill_dir.mkdir(parents=True)
     (local_skill_dir / "skill.md").write_bytes(content)  # 本地仍為歷史小寫
+    (local_claude / "VERSION").write_text("1\n", encoding="utf-8")
 
     def _fake_clone(temp_dir: Path) -> None:
         temp_dir.mkdir(parents=True, exist_ok=True)
+        (temp_dir / "VERSION").write_text("1\n", encoding="utf-8")
         (temp_dir / "skills" / "foo").mkdir(parents=True)
         (temp_dir / "skills" / "foo" / "SKILL.md").write_bytes(content)
 
-    monkeypatch.setattr(sync_mod, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(sync_mod, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     sync_mod.run_audit()
 

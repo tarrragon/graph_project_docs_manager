@@ -18,20 +18,36 @@ Claude Code 的 Agent tool 設定 `isolation: "worktree"` 派發 subagent 時，
 
 **Why**：worktree 隔離讓 subagent 的檔案改動與主 repo 解耦，避免並行派發時互相覆蓋；lock + PID 是 cc 對 git GC 的防護，確保長時間 agent 執行不被 `git worktree prune` 中斷。
 
-<!-- rule8-exempt: relocation:自 .claude/skills/worktree/SKILL.md 逐字位置搬移 -->
-## Base ref 與隔離邊界（W3-007 / W3-008）
+## Base ref 與隔離邊界
 
 | 議題 | 事實 | 對策 |
 |------|------|------|
-| worktree base 取自哪裡 | cc runtime 以 `origin/main`（remote-tracking ref）為 base，**非** local main HEAD。local main 領先 origin/main 時 worktree 建在 stale 基底（W3-007 實證） | 派發前先 `git push origin main`；`worktree-commit-before-dispatch-hook.py` 在 origin/main 落後時 stderr 警告 <!-- rule8-exempt: relocation:自 .claude/skills/worktree/SKILL.md 逐字位置搬移 --> |
-| daemon-rooted 寫入工具洩漏 | dart MCP（dart fix / dart format）daemon 的 analysis root 在 session 啟動時綁定主 repo，worktree 派發只改 shell cwd，無法切換 daemon root，寫入會洩漏到主 repo（W3-008 根因 2） | worktree 實作 agent **禁用 dart MCP 寫入工具，改用 Bash `dart fix` / `dart format`（尊重 agent cwd）或 Edit** <!-- rule8-exempt: relocation:自 .claude/skills/worktree/SKILL.md 逐字位置搬移 --> |
-| ticket CLI auto-commit 洩漏（W3-008 當時） | `paths.py:get_project_root()` 原優先讀 `CLAUDE_PROJECT_DIR`（恆指向主 repo），使 ticket md 寫入與 auto-commit 落在主 repo（W3-008 根因 1） | 當時已修：`get_project_root()` 加 worktree 感知，git root != CLAUDE_PROJECT_DIR 時優先用 git root。**此對策已被下方〈ticket 狀態統一寫入主倉庫〉取代，見該節說明** <!-- rule8-exempt: relocation:自 .claude/skills/worktree/SKILL.md 逐字位置搬移 --> |
+| worktree base 取自哪裡 | cc runtime 以 `origin/main`（remote-tracking ref）為 base，**非** local main HEAD。local main 領先 origin/main 時 worktree 建在 stale 基底（已實測） | 派發前先 `git push origin main`；`worktree-commit-before-dispatch-hook.py` 在 origin/main 落後時 stderr 警告 |
+| daemon-rooted 寫入工具洩漏 | dart MCP（dart fix / dart format）daemon 的 analysis root 在 session 啟動時綁定主 repo，worktree 派發只改 shell cwd，無法切換 daemon root，寫入會洩漏到主 repo（同一次洩漏事件的根因之二） | worktree 實作 agent **禁用 dart MCP 寫入工具，改用 Bash `dart fix` / `dart format`（尊重 agent cwd）或 Edit** |
+| ticket CLI auto-commit 洩漏（洩漏事件當時） | `paths.py:get_project_root()` 原優先讀 `CLAUDE_PROJECT_DIR`（恆指向主 repo），使 ticket md 寫入與 auto-commit 落在主 repo（同一次洩漏事件的根因之一） | 當時已修：`get_project_root()` 加 worktree 感知，git root != CLAUDE_PROJECT_DIR 時優先用 git root。**此對策已被下方〈ticket 狀態統一寫入主倉庫〉取代，見該節說明** |
 
 **Why**：worktree 隔離只改變 agent 的 shell cwd，對「session 啟動時靜態綁定主 repo 根目錄」的寫入工具（dart MCP daemon）不生效，這類工具的寫入會繞過隔離邊界洩漏到主 repo。
 
+## gitignored 檔在合併與移除時的去留
+
+gitignored 檔（含專案根的 `scratch/`）不算 worktree 的變更，不擋 git 的乾淨檢查。
+
+| 時機 | gitignored 檔的結果 |
+|------|--------------------|
+| `/worktree merge` | 不擋合併（乾淨檢查讀 `git status --porcelain`，不列 gitignored 檔）；不在任何提交內，不會帶到 main，仍留在該 worktree |
+| `/worktree cleanup`、`ticket track complete` 的自動清理 | 有 `.env`、憑證、`settings.local.json`、`.claude/plans`、`analyses`、`handoff` 下的檔且主 checkout 沒有相同內容：不清，列出檔名。`scratch/`：照刪，列出檔名與數量（其下 `build`、`public`、`node_modules` 等可重新產生的目錄以目錄名列為一項）。其他被忽略檔：直接刪除，不列出 |
+| 精確模式加 `--discard-ignored` | 無法還原的檔也一併刪除，列出檔名 |
+| 平台在代理人結束時自動移除 | 沒有提交且 `git status` 乾淨的隔離 worktree 會整個移除，gitignored 檔一起刪除 |
+
+**框架檔不進版控的專案**：`.claude/` 下的框架檔在 worktree 內也是 gitignored 檔。`worktree create` 會把它們複製進來，Claude Code 建立的 worktree 由專案根的 `.worktreeinclude` 帶入。在 worktree 內改框架檔，修改不會進任何提交；`worktree cleanup`、結案清理與 SessionStart 的殭屍清理遇到改過的框架檔會停下並列出，確定不要時加 `--discard-ignored`。平台在代理人結束時自動移除的 worktree 不經這項檢查。要保留的修改，先在主 checkout 的 main 把該 skill 改為專案追蹤（`sync-claude-pull.py --track-skill <名稱>`），再開 worktree。
+
+**Why**：清理與自動移除刪的是整個目錄，判斷「有沒有變更」時又看不到 gitignored 檔，所以清理前另外檢查無法還原的檔。
+
+**Action**：自用的排查檔可以放 `scratch/<票號>/`；要交付或供票面引用的產物存到 worktree 以外，數值與結論寫進票面。派發端的約束句見 `.claude/references/agent-dispatch-template.md`〈暫存檔與產物的存放位置約束句〉。
+
 ## ticket 狀態統一寫入主倉庫（2026-09-02 起，刻意設計，非洩漏）
 
-上表「ticket CLI auto-commit 洩漏」列記錄的是 W3-008 當時的問題與當時對策：讓 `get_project_root()` 具 worktree 感知，使 ticket CLI 的寫入跟隨 agent 所在 worktree。**該對策已被後續的架構決策取代**——`paths.py:get_ticket_state_root()`（2026-09-02 新增）現為 ticket 狀態操作（`ticket track claim` / `append-log` / `check-acceptance` 等讀寫 ticket md 與其 auto-commit）的唯一根目錄解析入口，其行為與 `get_project_root()` 相反：偵測到呼叫端位於 linked worktree 時，**反向回推主倉庫根目錄**，使 ticket 狀態一律寫入主倉庫，不進 worktree 分支。<!-- rule8-exempt: relocation:自 .claude/skills/worktree/SKILL.md 逐字位置搬移 -->
+上表「ticket CLI auto-commit 洩漏」列記錄的是該洩漏事件當時的問題與當時對策：讓 `get_project_root()` 具 worktree 感知，使 ticket CLI 的寫入跟隨 agent 所在 worktree。**該對策已被後續的架構決策取代**——`paths.py:get_ticket_state_root()`（2026-09-02 新增）現為 ticket 狀態操作（`ticket track claim` / `append-log` / `check-acceptance` 等讀寫 ticket md 與其 auto-commit）的唯一根目錄解析入口，其行為與 `get_project_root()` 相反：偵測到呼叫端位於 linked worktree 時，**反向回推主倉庫根目錄**，使 ticket 狀態一律寫入主倉庫，不進 worktree 分支。
 
 **Why**：若 ticket 狀態沿用 worktree 感知，多個隔離 agent 各自把票面寫入自己的 worktree 分支，PM 在主倉庫看不到最新狀態（觀察性失效），且 body 內容不會隨 worktree 分支合併帶回主倉庫——受控實驗實測並行派發的 worktree agent 全數出現票面分裂。統一寫入主倉庫消除此分裂，ticket 狀態單一事實來源恆為主倉庫。
 
@@ -53,18 +69,17 @@ cc runtime 在 agent 結束或 process 異常死亡時**不會自動 remove** ag
 
 | agent 結束方式 | lock 狀態 | 清理路徑 |
 |---------------|----------|---------|
-| 正常結束（v2.1.157+） | 自動 unlock | 可直接 `git worktree remove` / `git worktree prune`，免 unlock 前置 |
+| 正常結束（v2.1.157+） | 自動 unlock | `worktree cleanup --branch worktree-agent-<id>` 或 `git worktree remove`，免 unlock 前置 |
 | process 異常死亡 | 可能殘留「殭屍 lock」（git 看 lock 不看 PID） | 仍需 `git worktree unlock` 前置（見下方〈手動清理指令〉路徑 2） |
 | 正常結束但未解鎖，鎖的 pid 是存活的父 session（tarrragon/claude#121） | 鎖仍在，持鎖者是派發方 session 自己 | `/worktree cleanup` 判定鎖 pid 是呼叫者的祖先行程，且分支已交回（有自己的提交並已併入 main），解鎖後繼續並在輸出寫明，不需 `--unlock`。分支尚未交回時停手：代理人與派發方同一行程，只看 pid 分不出代理人是否仍在執行。pid 屬其他存活行程時仍停手 |
 
-**Why**：v2.1.157 起 cc 在 agent 正常結束時主動 unlock worktree（release note：「Worktrees managed by Claude are now left unlocked when the agent finishes」），使 `git worktree remove`/`prune` 能直接清理；但異常死亡（process 被 kill / crash）來不及 unlock，仍會殘留 lock，故 unlock 前置步驟對該情境保留。
+**Why**：v2.1.157 起 cc 在 agent 正常結束時主動 unlock worktree（release note：「Worktrees managed by Claude are now left unlocked when the agent finishes」），使 `git worktree remove` 能直接清理；但異常死亡（process 被 kill / crash）來不及 unlock，仍會殘留 lock，故 unlock 前置步驟對該情境保留。
 
 **Consequence**：未清理的殭屍 worktree 會無上限累積，每次 cc session 派發 isolation:worktree subagent 都新增一個，數天內可達數十個，污染 git 視圖並佔用 GB 級空間。
 
 **Action**：依賴下方〈專案對策〉自動 GC，或在察覺累積時執行〈手動清理指令〉。
 
-<!-- rule8-exempt: relocation:自 .claude/skills/worktree/SKILL.md 逐字位置搬移 -->
-## 專案對策（W17-119.1 SessionStart hook GC）
+## 專案對策（SessionStart hook GC）
 
 本專案在 `.claude/skills/worktree/hooks/worktree-zombie-cleanup-hook.py` 實作 SessionStart 觸發的自動 GC，邏輯如下：
 
@@ -93,20 +108,22 @@ git worktree list --porcelain | grep "^locked" | grep -oE "pid [0-9]+" | awk '{p
   ps -p $p > /dev/null 2>&1 || echo "$p dead"
 done
 
-# 路徑 1（v2.1.157+ 首選）：清理已 unlock 的殘留（正常結束的 agent worktree）
-# agent 正常結束已自動 unlock，prune 可直接回收，無需 unlock 前置
-git worktree prune
+# 路徑 1：正常結束的 agent worktree（已自動 unlock），逐一清理
+worktree cleanup --branch worktree-agent-<id>
 
-# 路徑 2（異常死亡殘留 lock 時）：強制清所有 agent worktree（謹慎使用：不檢查 dirty）
-git worktree list --porcelain | grep "^worktree .*\.claude/worktrees/agent-" | awk '{print $2}' | while read wt; do
-  git worktree unlock "$wt" 2>/dev/null
-  git worktree remove --force "$wt"
-done
+# 路徑 2：異常死亡殘留 lock，而且鎖上的 pid 已不存在
+worktree cleanup --branch worktree-agent-<id> --unlock
+
+# 路徑 3：feat/<票號> 分支的 worktree，一次清除全部可清者
+worktree cleanup --merged
+
+# 路徑 4：worktree 目錄已被刪掉，只剩登記
+git worktree prune
 ```
 
-**Action**：第一段指令僅列舉，可安全執行確認殭屍數量；**路徑 1（`git worktree prune`）為 v2.1.157+ 首選**，清理正常結束（已 unlock）的殘留，安全且免 unlock 前置；路徑 2 為強制清理（含 unlock），用於異常死亡殘留 lock 的情境，執行前請先用 `git worktree list` 人工確認沒有正在進行中的 agent。
+**Action**：第一段指令僅列舉，可安全執行確認殭屍數量；**路徑 1 為首選**，有未提交變更或分支未交付時會停手。路徑 2 執行前先以第一段指令確認 pid 已不存在，並用 `git worktree list` 人工確認沒有正在進行中的 agent。路徑 3 的條件含「有票號且票為終態」，`worktree-agent-<id>` 分支沒有票號，一律略過而且結束碼仍為 0，所以不能用來清 agent worktree。路徑 4 只回收目錄已不存在的登記，目錄還在就不會清。不以迴圈逐一 `git worktree remove "$wt"`：守衛看不出變數是哪個 worktree，會擋下。
 
-> **絆腳索**：若 `git worktree prune` 實測仍因 lock 無法清理某 worktree，表示該 worktree 屬異常死亡殘留 lock，改走路徑 2（unlock + remove --force）。
+> **絆腳索**：路徑 1 若因 lock 停手，表示該 worktree 屬異常死亡殘留 lock，或仍有代理人在用；確認 pid 已不存在才改走路徑 2。
 
 ## 與人工 /worktree create 的區別
 
@@ -119,7 +136,7 @@ done
 | 分支命名 | `worktree-agent-XXXXXXXX` | `feat/<ticket-id>` |
 | Lock | 自動加 lock（含 PID） | 不加 lock |
 | 預期生命週期 | 單次 agent 執行（分鐘級） | 整個 ticket 開發（小時至天級） |
-| 清理機制 | cc 不清，依 W17-119.1 hook GC | 使用者手動 `git worktree remove` <!-- rule8-exempt: relocation:自 .claude/skills/worktree/SKILL.md 逐字位置搬移 --> |
+| 清理機制 | cc 不清，依 SessionStart hook GC | 使用者手動 `git worktree remove` |
 | 殭屍風險 | 高（無自動清） | 低（使用者主動管理） |
 
 **Action**：判斷某個 worktree 屬哪一類，看路徑前綴即可（`.claude/worktrees/agent-` vs `../ccsession-`）；自動 GC hook 僅處理前者，後者請使用本 SKILL 的人工流程管理。

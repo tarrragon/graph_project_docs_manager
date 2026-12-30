@@ -63,3 +63,31 @@ def test_removal_message_differs_by_origin(tmp_path, capsys):
     assert "直接 clone" in cloned
     assert "直接 clone" not in plain
     assert "2.x 帶入" not in cloned + plain
+
+
+def _legacy_pair(tmp_path, local_bytes, canonical_bytes):
+    claude, temp = tmp_path / ".claude", tmp_path / "clone"
+    for root, content in ((claude, local_bytes), (temp, canonical_bytes)):
+        path = root / ".github" / REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    return claude, temp
+
+
+def test_legacy_github_differing_only_by_crlf_removed(tmp_path):
+    claude, temp = _legacy_pair(tmp_path, b"a: 1\r\nb: 2\r\n", b"a: 1\nb: 2\n")
+    assert pull.cleanup_legacy_github_dir(claude, temp) == []
+    assert not (claude / ".github").exists()
+
+
+def test_legacy_github_crlf_with_real_change_kept(tmp_path):
+    claude, temp = _legacy_pair(tmp_path, b"a: 1\r\nb: 3\r\n", b"a: 1\nb: 2\n")
+    assert pull.cleanup_legacy_github_dir(claude, temp) == [REL]
+    assert (claude / ".github" / REL).exists()
+
+
+def test_legacy_github_large_same_size_different_content_kept(tmp_path):
+    size = pull._LARGE_FILE_THRESHOLD + 1
+    claude, temp = _legacy_pair(tmp_path, b"a" * size, b"b" * size)
+    assert pull.cleanup_legacy_github_dir(claude, temp) == [REL]
+    assert (claude / ".github" / REL).exists()

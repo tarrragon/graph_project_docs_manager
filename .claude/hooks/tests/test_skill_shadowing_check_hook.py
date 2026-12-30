@@ -22,9 +22,12 @@ Ticket：0.2.1-W3-406
 import importlib.util
 import json
 import os
+import shlex
 import stat
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 
 HOOK_PATH = Path(__file__).parent.parent / "skill-shadowing-check-hook.py"
@@ -256,3 +259,133 @@ def test_main_returns_zero_with_non_empty_personal(tmp_path, capsys, monkeypatch
     assert exit_code == 0
     output = json.loads(capsys.readouterr().out)
     assert "personal-only-skill" in _context_text(output)
+
+
+# ---------------------------------------------------------------------------
+# 分歧的處置建議（tarrragon/claude#229）與只差換行的比對
+# ---------------------------------------------------------------------------
+def _diverged_context(hook, project_root: Path, personal_root: Path) -> str:
+    result = _scan(hook, project_root, personal_root)
+    return _context_text(hook.build_hook_output(result, MagicMock()))
+
+
+def _make_pair(project_root: Path, personal_root: Path, project: bytes, personal: bytes):
+    """兩側各建同名 skill，入口檔相同，另一檔 notes.md 給定位元組。"""
+    for root, data in ((project_root, project), (personal_root, personal)):
+        (_make_skill(root, "shared-skill") / "notes.md").write_bytes(data)
+
+
+def test_advice_moves_personal_copy_aside_under_home(tmp_path, monkeypatch):
+    hook = load_hook_module()
+    project_root, personal_root = _roots(tmp_path)
+    _make_pair(project_root, personal_root, b"a\n", b"b\n")
+    monkeypatch.setenv("HOME", str(personal_root.parent.parent))
+
+    context = _diverged_context(hook, project_root, personal_root)
+
+    assert "覆寫 personal" not in context
+    assert "不要把 project 版複製過去" in context
+    assert "要保留的內容先移出" in context
+    assert (
+        "     mkdir -p ~/.claude/skills-disabled && "
+        "mv ~/.claude/skills/shared-skill ~/.claude/skills-disabled/\n"
+    ) in context
+    assert "get_exclude_list()" in context
+
+
+def test_advice_lists_each_skill_with_quoted_actual_path(tmp_path, monkeypatch):
+    hook = load_hook_module()
+    project_root, _ = _roots(tmp_path)
+    personal_root = tmp_path / "other place" / "skills"
+    for name in ("a b", "c"):
+        _make_skill(project_root, name, "project\n")
+        _make_skill(personal_root, name, "personal\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    context = _diverged_context(hook, project_root, personal_root)
+
+    disabled = shlex.quote(str(tmp_path / "other place" / "skills-disabled"))
+    for name in ("a b", "c"):
+        source = shlex.quote(str(personal_root / name))
+        assert f"mkdir -p {disabled} && mv {source} {disabled}/" in context
+
+
+@pytest.mark.parametrize(
+    "project,personal",
+    [(b"x\ny\n", b"x\r\ny\r\n"), (b"x\r\ny\r\n", b"x\ny\n")],
+)
+def test_newline_only_difference_is_not_divergence(tmp_path, project, personal):
+    hook = load_hook_module()
+    project_root, personal_root = _roots(tmp_path)
+    _make_pair(project_root, personal_root, project, personal)
+
+    result = _scan(hook, project_root, personal_root)
+
+    assert result.divergences == []
+    assert result.checked_count == 1
+
+
+@pytest.mark.parametrize("side", ["project", "personal"])
+def test_skill_sync_base_is_not_divergence(tmp_path, side):
+    hook = load_hook_module()
+    project_root, personal_root = _roots(tmp_path)
+    _make_pair(project_root, personal_root, b"same\n", b"same\n")
+    root = project_root if side == "project" else personal_root
+    (root / "shared-skill" / ".skill-sync-base").write_text("hash\n")
+
+    assert _scan(hook, project_root, personal_root).divergences == []
+
+
+@pytest.mark.parametrize(
+    "project,personal",
+    [
+        (b"x\ny\n", b"x\r\nz\r\n"),  # 內容不同
+        (b"x\ny\nz\n", b"x\r\ny\nz\r\n"),  # 換行混用
+        (b"x\0\ny\n", b"x\0\r\ny\r\n"),  # 含 NUL
+        (b"x\ny\n", b"x\r\r\ny\r\n"),  # 多出的 CR
+    ],
+)
+def test_real_difference_still_listed(tmp_path, project, personal):
+    hook = load_hook_module()
+    project_root, personal_root = _roots(tmp_path)
+    _make_pair(project_root, personal_root, project, personal)
+
+    diffs = _scan(hook, project_root, personal_root).divergences[0].diffs
+
+    assert [(d.symbol, d.rel_path) for d in diffs] == [("~", "notes.md")]
+
+
+def test_one_sided_files_still_listed(tmp_path):
+    hook = load_hook_module()
+    project_root, personal_root = _roots(tmp_path)
+    (_make_skill(project_root, "shared-skill") / "only-project.md").write_text("p")
+    (_make_skill(personal_root, "shared-skill") / "only-personal.md").write_text("q")
+
+    diffs = _scan(hook, project_root, personal_root).divergences[0].diffs
+
+    assert [(d.symbol, d.rel_path) for d in diffs] == [
+        ("+", "only-project.md"),
+        ("-", "only-personal.md"),
+    ]
+
+
+def test_unreadable_file_is_reported_and_does_not_block(tmp_path, capsys, monkeypatch):
+    hook = load_hook_module()
+    project_root, personal_root = _roots(tmp_path)
+    _make_pair(project_root, personal_root, b"a\n", b"a\n")
+    locked = personal_root / "shared-skill" / "notes.md"
+    monkeypatch.setenv("HOME", str(personal_root.parent.parent))
+    logger = MagicMock()
+
+    os.chmod(locked, 0o000)
+    try:
+        with patch.object(hook, "PROJECT_ROOT", project_root.parent.parent), patch.object(
+            hook, "setup_hook_logging", return_value=logger
+        ):
+            exit_code = hook.main()
+    finally:
+        os.chmod(locked, stat.S_IRWXU)
+
+    assert exit_code == 0
+    assert "讀取檔案失敗" in capsys.readouterr().err
+    assert any("讀取檔案失敗" in c.args[0] for c in logger.warning.call_args_list)

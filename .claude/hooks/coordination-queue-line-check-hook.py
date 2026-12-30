@@ -47,7 +47,7 @@ from lib import (  # noqa: E402
 sys.path.insert(
     0, str(Path(__file__).parent.parent / "skills" / "multi-session-orchestration" / "scripts")
 )
-from coordination_ticket import parse_user_todos  # noqa: E402
+from coordination_ticket import parse_user_todos, resolve_ticket_file  # noqa: E402
 # 佇列行解析的 Python 唯一實作（與 line-board lanes.ts 共用 queue-line-cases.json 案例）
 from queue_line import (  # noqa: E402
     LANE_LINE,
@@ -59,15 +59,16 @@ from queue_line import (  # noqa: E402
     ticket_prefix_of,
 )
 from lib.ticket_command_parse import find_ticket_track_invocations  # noqa: E402
+from lib.ticket_id_pattern import (  # noqa: E402
+    PREFIX_WAVE_TAIL_RE,
+    SEARCH_LOOKBEHIND_RE,
+)
 
 HOOK_NAME = "coordination-queue-line-check"
 TERMINAL_STATUSES = ("completed", "closed")
-# 檢查 2 用：步驟內任一位置的票號（完整票號、W<波次>-<序號>、三位數短號），可接範圍終點 ～.<末段>
-STEP_ID_ANYWHERE = re.compile(
-    r"(?<![\w.-])(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*|W\d+-\d+(?:\.\d+)*|\d{3}(?:\.\d+)*)"
-    r"(?:[～~]\.(\d+))?(?![\w-])"
-)
-PREFIX_VERSION = re.compile(r"^(.+)-W\d+-$")
+# 檢查 2 用：步驟內任一位置的票號（完整票號、W<波次>-<序號>、三位以上短號），可接範圍終點 ～.<末段>
+STEP_ID_ANYWHERE = re.compile(SEARCH_LOOKBEHIND_RE.pattern + r"(?:[～~]\.(\d+))?(?![\w-])")
+PREFIX_VERSION = PREFIX_WAVE_TAIL_RE
 # 範圍寫法展開上限：超過視為寫錯，只取起點與終點，不展開
 RANGE_EXPAND_MAX = 50
 
@@ -83,42 +84,30 @@ TODO_DONE_FORMAT = "**用戶待辦完成**（%s）：<結果>"
 TODO_DONE_KEYLESS = "**用戶待辦完成**：%s"
 
 LANE_FORMAT = "**L%d 現行佇列**（<session 名稱>）：<票序，或（無）>"
-# 票檔路徑推導用（非佇列行解析）：完整票號拆出版本
-TICKET_ID = re.compile(r"^v?(\d+\.\d+\.\d+)-(W\d+)-\d+(?:\.\d+)*$")
 
-
-def ticket_file_candidates(ticket_id: str) -> List[str]:
-    m = TICKET_ID.match(ticket_id)
-    if m is None:
-        return []
-    version = m.group(1)
-    flat = "docs/work-logs/v%s/tickets/%s.md" % (version, ticket_id)
-    major, minor = version.split(".")[:2]
-    return ["docs/work-logs/v%s/v%s.%s/v%s/tickets/%s.md" % (major, major, minor, version, ticket_id), flat]
+def is_ticket_id(text: str) -> bool:
+    """整段文字是否為完整票號（新舊格式皆可）。"""
+    return ticket_prefix_of(text) is not None
 
 
 def read_ticket_status(root: Path, ticket_id: str) -> Optional[str]:
-    for rel in ticket_file_candidates(ticket_id):
-        try:
-            text = (root / rel).read_text(encoding="utf-8")
-        except OSError:
-            # 候選路徑逐一試讀，找不到即試下一個；全部失敗回傳 None，視為非終態，不誤報（規則 4／IMP-013）
-            continue
-        m = re.search(r"^status:\s*(\S+)", text, re.M)
-        return m.group(1).strip("'\"") if m else None
-    return None
+    text = read_ticket_text(root, ticket_id)
+    m = None if text is None else re.search(r"^status:\s*(\S+)", text, re.M)
+    return m.group(1).strip("'\"") if m else None
 
 
 def _resolve_step_id(token: str, prefix: Optional[str]) -> Optional[str]:
-    """步驟內的票號 token 轉完整票號；短號或 W 開頭寫法缺前綴時回 None。"""
-    if TICKET_ID.match(token):
+    """步驟內的票號 token 轉完整票號；短號或 W 開頭寫法缺前綴、或補上前綴後不是票號
+    （新格式協調票下的三位數）時回 None。"""
+    if is_ticket_id(token):
         return token
     if prefix is None:
         return None
     if token.startswith("W"):
         ver = PREFIX_VERSION.match(prefix)
         return None if ver is None else "%s-%s" % (ver.group(1), token)
-    return prefix + token
+    full = prefix + token
+    return full if is_ticket_id(full) else None
 
 
 def _expand_range(start: str, end_last: Optional[str]) -> List[str]:
@@ -256,7 +245,7 @@ def _track_targets(args: List[str]) -> List[str]:
     for arg in args:
         if arg.startswith("-"):
             break
-        if TICKET_ID.match(arg):
+        if is_ticket_id(arg):
             targets.append(arg)
     return targets
 
@@ -279,18 +268,20 @@ def written_ticket_ids(input_data: dict, logger=None) -> List[str]:
         return list(dict.fromkeys(ids))
     if tool in WRITE_TOOLS:
         stem = Path(str(ti.get("file_path", ""))).stem
-        return [stem] if ticket_prefix_of(stem) else []
+        return [stem] if is_ticket_id(stem) else []
     return []
 
 
 def read_ticket_text(root: Path, ticket_id: str) -> Optional[str]:
-    for rel in ticket_file_candidates(ticket_id):
-        try:
-            return (root / rel).read_text(encoding="utf-8")
-        except OSError:
-            # 候選路徑逐一試讀；全部失敗回傳 None，視為非協調票（IMP-013）
-            continue
-    return None
+    """票檔全文；找不到或讀不到時回 None，視為非協調票、非終態，不誤報。"""
+    path = resolve_ticket_file(ticket_id, root)
+    if path is None or not path.exists():
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as exc:
+        sys.stderr.write("[%s] 讀取票檔失敗 %s: %s\n" % (HOOK_NAME, path, exc))
+        return None
 
 
 def has_coordination_flag(text: str) -> bool:

@@ -116,10 +116,15 @@ def test_create_keeps_backward_compat_alias():
 # ---------------------------------------------------------------------------
 
 
+def _fixed_ids(component):
+    """取代取號函式：固定標籤的票號，由片段組裝。"""
+    return iter(["-".join(["T9T", f"{seq:04d}"]) for seq in (1, 2)])
+
+
 def test_bulk_create_warns_missing_fields(monkeypatch):
     """batch-create 缺必填欄位時應將缺失列入 result.warned。"""
-    # 隔離磁碟：固定序號，dry_run 不寫檔
-    monkeypatch.setattr(bulk_create_cmd, "get_next_seq", lambda v, w: 1)
+    # 隔離磁碟：固定票號，dry_run 不寫檔
+    monkeypatch.setattr(bulk_create_cmd, "iter_root_ticket_ids", _fixed_ids)
 
     result = bulk_create_cmd._create_batch_tickets(
         template_defaults={"type": "IMP"},
@@ -138,7 +143,7 @@ def test_bulk_create_warns_missing_fields(monkeypatch):
 
 def test_bulk_create_does_not_block_on_missing(monkeypatch):
     """batch-create 缺欄位時 ticket 仍建立（Never break userspace）。"""
-    monkeypatch.setattr(bulk_create_cmd, "get_next_seq", lambda v, w: 1)
+    monkeypatch.setattr(bulk_create_cmd, "iter_root_ticket_ids", _fixed_ids)
 
     result = bulk_create_cmd._create_batch_tickets(
         template_defaults={"type": "IMP"},
@@ -182,7 +187,7 @@ def _make_parse_result(files=None):
 
 def test_generate_marks_missing_fields(monkeypatch):
     """generate 缺必填欄位時應寫入 GeneratedTicket.missing_fields。"""
-    monkeypatch.setattr(gen_lib, "get_next_seq", lambda v, w: 1)
+    monkeypatch.setattr(gen_lib, "iter_root_ticket_ids", _fixed_ids)
 
     gen_result = gen_lib.generate(
         _make_parse_result(files=[]),
@@ -202,7 +207,7 @@ def test_generate_marks_missing_fields(monkeypatch):
 
 def test_generate_does_not_block_on_missing(monkeypatch):
     """generate 缺欄位時 tickets 仍生成（Never break userspace）。"""
-    monkeypatch.setattr(gen_lib, "get_next_seq", lambda v, w: 1)
+    monkeypatch.setattr(gen_lib, "iter_root_ticket_ids", _fixed_ids)
 
     gen_result = gen_lib.generate(
         _make_parse_result(files=[]),
@@ -296,7 +301,7 @@ def test_create_block_path_consistent_for_empty_string():
 
 def test_bulk_create_warning_now_covers_why_and_how_strategy(monkeypatch):
     """batch-create 預設模板（why=''/how_strategy=''）warning 現涵蓋此兩欄。"""
-    monkeypatch.setattr(bulk_create_cmd, "get_next_seq", lambda v, w: 1)
+    monkeypatch.setattr(bulk_create_cmd, "iter_root_ticket_ids", _fixed_ids)
 
     result = bulk_create_cmd._create_batch_tickets(
         template_defaults={"type": "IMP"},  # 預設 why=''/how_strategy=''

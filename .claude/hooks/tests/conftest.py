@@ -77,6 +77,26 @@ def isolate_project_root():
 
 
 @pytest.fixture(autouse=True)
+def fixture_repos_are_not_disposable(monkeypatch):
+    """測試的 repo 都建在系統暫存區，守衛會當成可拋棄而放行；改指到不存在的目錄。
+
+    要測拋棄式 repo 放行的案例自行 setenv 成只含該 repo、不含主 repo 的上層目錄：
+    主 repo 也在其中時一律不可拋棄。
+    """
+    monkeypatch.setenv("HOOK_TEST_TEMP_ROOT", "/nonexistent-temp-root")
+
+
+@pytest.fixture(autouse=True)
+def isolate_slot_lock_dir(tmp_path, monkeypatch):
+    """每測試把名額目錄導到 tmp，測試與其子程序不讀寫真實 ~/.cache/claude-slot。
+
+    Why：reference-transaction 守衛會讀名額 holder 判斷閘門持有；全域目錄的真實 holder
+    不應影響 hooks 測試（3.9.0-W1-087 第一版因此誤攔 fixture repo 推進）。
+    """
+    monkeypatch.setenv("CLAUDE_SLOT_LOCK_DIR", str(tmp_path / "claude-slot-isolated"))
+
+
+@pytest.fixture(autouse=True)
 def clear_caller_effort(monkeypatch):
     """清除呼叫者的 CLAUDE_EFFORT，使測試紅綠不取決於呼叫者環境。
 
@@ -86,6 +106,12 @@ def clear_caller_effort(monkeypatch):
     本 fixture 只移除繼承自呼叫者的值，不影響顯式設定。
     """
     monkeypatch.delenv("CLAUDE_EFFORT", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def clear_caller_maintain_cwd(monkeypatch):
+    """清除呼叫者的平台開關，裸 cd 守衛的判定不取決於呼叫者環境；測開關的案例自行 setenv。"""
+    monkeypatch.delenv("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", raising=False)
 
 
 @pytest.fixture
@@ -109,7 +135,8 @@ def isolate_hook_logs(tmp_path, monkeypatch):
     hook_utils.hook_logging 模組內綁定的 get_project_root。本 fixture 僅
     monkeypatch 該模組層綁定，使日誌目錄落在每個測試專屬的 tmp_path，而不影響
     其他模組（hook 主程式、ticket validator 等）各自 import 的 get_project_root
-    或 CLAUDE_PROJECT_DIR 環境變數。
+    或 CLAUDE_PROJECT_DIR 環境變數。共用狀態根（get_shared_state_root）同樣改寫，
+    因為隔離旗標被移除且 cwd 在 linked worktree 時日誌根取自它。
 
     與 session 級 isolate_project_root 的分工：本 fixture 只處理同程序內
     lib.hook_logging 的解析；subprocess hook 與自行拼 hook-logs 路徑的模組由
@@ -143,6 +170,20 @@ def isolate_hook_logs(tmp_path, monkeypatch):
         return log_root if is_production else resolved
 
     monkeypatch.setattr(_hl, "get_project_root", _isolated_get_project_root)
+
+    from lib.hook_base import get_main_checkout_root
+
+    _original_shared_root = _hl.get_shared_state_root
+    _real_roots = {_production_root}
+    _main_root = get_main_checkout_root(_production_root)
+    if _main_root is not None:
+        _real_roots.add(_main_root.resolve())
+
+    def _isolated_shared_root(default_root=None):
+        resolved = _original_shared_root(default_root)
+        return log_root if Path(resolved).resolve() in _real_roots else resolved
+
+    monkeypatch.setattr(_hl, "get_shared_state_root", _isolated_shared_root)
     yield log_root
 
 

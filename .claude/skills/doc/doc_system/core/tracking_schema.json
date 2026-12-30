@@ -301,7 +301,7 @@
           ]
         }
       ],
-      "id_pattern": "^[\\w.]+-W\\d+-\\d+(\\.\\d+)*$",
+      "id_pattern": "^(?:[\\w.]+-W\\d+-\\d+|(?![A-Z]?W[0-9])[A-HJKMNP-TV-Z](?:[0-9][0-9A-HJKMNP-TV-Z]|[A-HJKMNP-TV-Z][0-9])-\\d{4,})(\\.\\d+)*$",
       "layer": "established"
     },
     "UC": {
@@ -322,5 +322,5 @@
   "non_domain_paths_file": "docs/non-domain-paths.yaml",
   "non_domain_paths_key": "non_domain_path_patterns",
   "notice": "本檔為 tracking_schema.py 的衍生產物，唯一 SSOT 為該 .py 檔。禁止直接編輯本 JSON，修改型別表請改 tracking_schema.py 後重新執行`doc schema export` 產生。",
-  "schema_generated_at_framework_version": "3.5.0"
+  "schema_generated_at_framework_version": "4.0.0"
 }

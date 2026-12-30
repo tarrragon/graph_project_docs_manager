@@ -24,7 +24,7 @@ if __name__ == "__main__":
 
 import argparse
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from ticket_system.constants import PRIORITY_LEVELS
 from ticket_system.lib.ticket_loader import list_tickets
@@ -37,7 +37,7 @@ from ticket_system.lib.command_tracking_messages import (
 from ticket_system.lib.priority_utils import highest_priority
 from ticket_system.lib.topic_assignments import list_assignments
 from ticket_system.lib.ui_constants import SEPARATOR_SECONDARY
-from ticket_system.lib.ticket_validator import extract_wave_from_ticket_id
+from ticket_system.lib.ticket_validator import wave_from_frontmatter
 from typing import Tuple
 
 # board --group-by 選項值（GROUP_BY_WAVE 為預設，維持既有 Wave 分組行為不變）
@@ -53,9 +53,9 @@ def filter_incomplete_tickets(tickets: List[Dict[str, Any]]) -> List[Dict[str, A
     ]
 
 
-def extract_wave_number(ticket_id: str) -> str:
-    """從 Ticket ID 提取 Wave 號（顯示格式，如 W9）"""
-    wave = extract_wave_from_ticket_id(ticket_id)
+def extract_wave_number(ticket_id: str, ticket: Optional[Dict[str, Any]] = None) -> str:
+    """票的 Wave 號（顯示格式，如 W9）：取已載入票的 wave 欄位，缺席時取舊格式票號的波次。"""
+    wave = wave_from_frontmatter(ticket, ticket_id or "")
     return f"W{wave}" if wave is not None else "Unknown"
 
 
@@ -63,7 +63,7 @@ def group_by_wave(tickets: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any
     """按 Wave 分組，升序排列"""
     groups = {}
     for ticket in tickets:
-        wave = extract_wave_number(ticket.get("id", ""))
+        wave = extract_wave_number(ticket.get("id", ""), ticket)
         if wave not in groups:
             groups[wave] = []
         groups[wave].append(ticket)
@@ -370,7 +370,7 @@ def execute_board(args: argparse.Namespace, version: str) -> int:
         # 套用 Wave 過濾
         if hasattr(args, "wave") and args.wave:
             wave = args.wave
-            tickets = [t for t in tickets if f"-{wave}-" in t.get("id", "")]
+            tickets = [t for t in tickets if extract_wave_number(t.get("id", ""), t) == wave]
 
         # 判斷是否顯示所有任務
         show_all = getattr(args, "all", False)

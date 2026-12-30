@@ -8,10 +8,16 @@ worktree-remove-deliverable-check-hook 測試套件（1.2.0-W1-030 Guard A）
 
 import importlib.util
 import logging
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import ignored_loss  # noqa: E402
 
 _HOOK_FILE = (
     Path(__file__).resolve().parent.parent
@@ -231,6 +237,13 @@ class TestMainEmptyTargetLogging:
         assert not any("無法靜態解析" in m for _, m in records)
 
 
+def _no_ignored_loss(monkeypatch):
+    """假路徑的放行案例：Guard D 的判定另有真實 git 測試，此處固定為沒有可失去的檔。"""
+    monkeypatch.setattr(
+        ignored_loss, "removal_findings", lambda *a, **k: ignored_loss.RemovalFindings([], [])
+    )
+
+
 class TestMain:
     def test_non_remove_command_passes(self):
         with patch.object(
@@ -253,7 +266,8 @@ class TestMain:
         assert "Guard A" in captured.err
         assert "app/lib/foo.dart" in captured.err
 
-    def test_pass_when_no_unmerged_deliverable_and_clean(self, capsys):
+    def test_pass_when_no_unmerged_deliverable_and_clean(self, capsys, monkeypatch):
+        _no_ignored_loss(monkeypatch)
         data = {"tool_input": {"command": "git worktree remove .claude/worktrees/agent-abc"}}
         with patch.object(hook, "read_json_from_stdin", return_value=data), patch.object(
             hook, "_branch_of_worktree", return_value="feat/x"
@@ -262,14 +276,16 @@ class TestMain:
         ):
             assert hook.main() == 0
 
-    def test_pass_when_branch_not_found_and_clean(self):
+    def test_pass_when_branch_not_found_and_clean(self, monkeypatch):
+        _no_ignored_loss(monkeypatch)
         data = {"tool_input": {"command": "git worktree remove some-path"}}
         with patch.object(hook, "read_json_from_stdin", return_value=data), patch.object(
             hook, "_branch_of_worktree", return_value=None
         ), patch.object(hook, "_dirty_status", return_value=[]):
             assert hook.main() == 0
 
-    def test_pass_when_git_query_fails(self):
+    def test_pass_when_git_query_fails(self, monkeypatch):
+        _no_ignored_loss(monkeypatch)
         data = {"tool_input": {"command": "git worktree remove some-path"}}
         with patch.object(hook, "read_json_from_stdin", return_value=data), patch.object(
             hook, "_branch_of_worktree", return_value="feat/x"
@@ -365,8 +381,8 @@ class TestMain:
         assert rc == 2
         captured = capsys.readouterr()
         assert "restore/clean" not in captured.err
-        assert "git -C .claude/worktrees/agent-abc restore ." in captured.err
-        assert "git -C .claude/worktrees/agent-abc clean -fd ." in captured.err
+        assert "git -C .claude/worktrees/agent-abc restore --staged --worktree -- tickets\n" in captured.err
+        assert "clean -fd" not in captured.err  # 沒有未追蹤檔時不印
 
     def test_dirty_block_message_status_moved_to_verification_not_fix_option(self, capsys):
         """0.2.1-W3-285：唯讀的 status 命令不得列在「修復方式擇一」之下（選它
@@ -400,7 +416,8 @@ class TestMain:
         captured = capsys.readouterr()
         assert "階段 3：清理後 / Guard C" in captured.err
 
-    def test_pass_when_clean_working_tree(self):
+    def test_pass_when_clean_working_tree(self, monkeypatch):
+        _no_ignored_loss(monkeypatch)
         data = {"tool_input": {"command": "git worktree remove .claude/worktrees/agent-abc"}}
         with patch.object(hook, "read_json_from_stdin", return_value=data), patch.object(
             hook, "_branch_of_worktree", return_value="feat/x"
@@ -665,9 +682,35 @@ class TestGitDashCRemove:
         ):
             assert _run_main(cmd) == 0
 
-    def test_unresolvable_dash_c_fails_open(self, logger):
-        cmd = 'git -C "$REPO" worktree remove rel-path'
-        assert hook._extract_remove_paths(cmd, logger) == []
+    @pytest.mark.parametrize("command", [
+        'git -C "$REPO" worktree remove rel-path',
+        'git -C {repo} worktree remove "$(cat wt.txt)"',
+        "cd $X && git worktree remove rel-path",
+        "for w in a b; do git worktree remove $w; done",
+    ])
+    def test_undecided_target_blocks(self, repo, capsys, command):
+        assert _run_main(command.format(repo=repo)) == 2
+        assert "看不出要移除哪個 worktree" in capsys.readouterr().err
+
+    def test_unparseable_dash_c_form_checked_by_regex(self, repo, capsys):
+        """無法切分的命令以 `-C` 寫移除時，退路正則仍取得路徑。"""
+        wt = _add_worktree(repo, "unclosed", "feat/unclosed")
+        (wt / "scratch.txt").write_text("unsaved\n")
+        assert _run_main('git -C {} worktree remove --force {} \n echo "'.format(repo, wt)) == 2
+        assert "Guard C" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("form", ["W={wt}; git -C {repo} worktree remove --force $W",
+                                      'W={wt}\nR={repo}\ngit -C "$R" worktree remove "$W"',
+                                      "cd {repo} && git worktree remove ../{name}"])
+    @pytest.mark.parametrize("dirty, expected", [(False, 0), (True, 2)])
+    def test_literal_variable_same_as_path(self, repo, capsys, form, dirty, expected):
+        """以同命令字面賦值寫的路徑，結果與直接寫路徑相同。"""
+        wt = _add_worktree(repo, "var", "feat/var")
+        if dirty:
+            (wt / "scratch.txt").write_text("unsaved\n")
+        for command in (form, "git -C {repo} worktree remove --force {wt}"):
+            assert _run_main(command.format(wt=wt, repo=repo, name=wt.name)) == expected
+        assert ("scratch.txt" in capsys.readouterr().err) == dirty
 
     def test_unparseable_pipe_to_shell_falls_back_to_regex_and_blocks(self, repo, capsys):
         """無法解析（管線接 shell）時退回正則擷取，路徑仍送 Guard A/C。"""
@@ -739,3 +782,200 @@ class TestGuardABaseRepo:
             ("/x/y-wt", "/x/y"),
             ("wt-b", None),
         ]
+
+    def test_cross_repo_unmerged_blocked_when_directory_undecided(self, two_repos, capsys):
+        """`-C` 判不出而路徑為絕對路徑時，Guard A 由 worktree 自己查所屬 repo。"""
+        wt = _add_worktree(two_repos[1], "unknown-c", "feat/unknown-c")
+        (wt / "deliv.txt").write_text("work\n")
+        _git(wt, "add", "deliv.txt")
+        _git(wt, "commit", "-q", "-m", "deliverable")
+        assert _run_main('git -C "$REPO" worktree remove --force {}'.format(wt)) == 2
+        assert "Guard A" in capsys.readouterr().err
+
+
+class TestLiteralCdToOtherRepo:
+    """前面的字面 cd 換到另一個 repo：不以 hook 的 cwd 起算（cwd 下有同名的乾淨 worktree）。"""
+
+    @staticmethod
+    def _same_name_worktrees(two_repos):
+        for r, branch in zip(two_repos, ("feat/a", "feat/b")):
+            _git(r, "worktree", "add", "-q", "-b", branch, str(r / "wt" / "x"), "main")
+        return two_repos[1] / "wt" / "x"
+
+    @pytest.mark.parametrize("command", [
+        "cd {b}\ngit worktree remove --force wt/x",
+        "cd {b}; git worktree remove --force wt/x",
+        "cd {b} && git worktree remove wt/clean && git worktree remove --force wt/x",
+        'cd {b} && git worktree remove --force wt/x && echo "$(date)"',
+        "cd {b} && git worktree remove --force wt/x 2>/dev/null || true",
+        "(cd {b} && git worktree remove --force wt/x)",
+    ])
+    def test_relative_path_with_uncommitted_changes_blocked(self, two_repos, capsys, command):
+        target = self._same_name_worktrees(two_repos)
+        _git(two_repos[1], "worktree", "add", "-q", "-b", "feat/clean", str(two_repos[1] / "wt" / "clean"), "main")
+        (target / "scratch.txt").write_text("unsaved\n")
+        assert _run_main(command.format(b=two_repos[1])) == 2
+        assert "Guard C" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("command", [
+        "cd {b}\ngit worktree remove --force {wt}",
+        'cd {b} && git worktree remove --force {wt} && echo "$(date)"',
+        "cd {b} && git worktree remove {clean} && git worktree remove --force {wt}",
+    ])
+    def test_absolute_path_with_unmerged_commit_blocked(self, two_repos, capsys, command):
+        wt, clean = (_add_worktree(two_repos[1], n, "feat/" + n) for n in ("unmerged", "clean"))
+        (wt / "deliv.txt").write_text("work\n")
+        _git(wt, "add", "deliv.txt")
+        _git(wt, "commit", "-q", "-m", "deliverable")
+        assert _run_main(command.format(b=two_repos[1], wt=wt, clean=clean)) == 2
+        assert "Guard A" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("command", [
+        "cd {a}; git worktree remove wt/x",
+        "cd {a} && git worktree remove wt/x && git branch -d feat/a",
+        "(cd {a} && git worktree remove wt/x)",
+    ])
+    def test_cd_to_current_directory_still_allowed(self, two_repos, command):
+        self._same_name_worktrees(two_repos)
+        assert _run_main(command.format(a=two_repos[0])) == 0
+
+
+@pytest.mark.parametrize("command, blocked", [
+    ('git commit -m "docs: worktree remove 之後的檢查" ; echo "', False),
+    ('echo "用 git 操作 worktree remove 之後要確認" "it', False),
+    ('git log --oneline worktree remove x | bash', False),
+    ('git -C {repo} -c a=b --no-pager worktree remove --force {wt} ; echo "', True),
+])
+def test_unparseable_text_mentioning_remove_not_taken_for_removal(repo, command, blocked):
+    """無法切分時，git 與 worktree remove 之間只允許全域選項；訊息文字不算移除。"""
+    wt = _add_worktree(repo, "text", "feat/text")
+    (wt / "scratch.txt").write_text("unsaved\n")
+    assert _run_main(command.format(repo=repo, wt=wt)) == (2 if blocked else 0)
+
+
+class TestDirtyMessageHasWayOut:
+    """訊息印出的捨棄命令不被清空工作區守衛擋下，執行後可以移除。"""
+
+    @staticmethod
+    def _printed_commands(err):
+        return [ln.strip() for ln in err.splitlines() if " restore " in ln or " clean -fd " in ln]
+
+    def test_printed_discard_commands_work(self, repo, capsys):
+        spec = importlib.util.spec_from_file_location(
+            "wipe_guard", _HOOK_FILE.parents[3] / "hooks" / "workspace-wipe-guard-hook.py")
+        wipe_guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wipe_guard)
+        wt = _add_worktree(repo, "discard", "feat/discard")
+        (wt / "base.txt").write_text("changed\n")
+        (wt / "staged dir").mkdir()
+        (wt / "staged dir" / "s.txt").write_text("s\n")
+        _git(wt, "add", "staged dir/s.txt")
+        (wt / "new").mkdir()
+        (wt / "new" / "n.txt").write_text("n\n")
+        remove = "git -C {} worktree remove {}".format(repo, wt)
+        assert _run_main(remove) == 2
+        commands = self._printed_commands(capsys.readouterr().err)
+        assert len(commands) == 2
+        for command in commands:
+            assert wipe_guard._detect_operation(command) is None
+            subprocess.run(shlex.split(command), check=True, capture_output=True)
+        assert _run_main(remove) == 0
+
+    def test_three_thousand_deletions_stay_short(self, capsys, logger):
+        dirty = [" D dir{0}/f{0}.py".format(i) for i in range(2983)]
+        message = hook._format_dirty_block_message("/r/merge-gate-abc-1", None, dirty, logger)
+        assert len(message.splitlines()) <= 40 and len(message) < 3000
+        assert "2983 項" in message and "其餘 2978 個省略" in message
+        assert "status --porcelain" in message
+        assert "全部是刪除" in message and "合併閘門的快照" in message
+
+    def test_modification_not_called_deletion(self, logger):
+        message = hook._format_dirty_block_message("/r/wt", "feat/x", [" D a", " M b.py"], logger)
+        assert "全部是刪除" not in message and "  - b.py" in message
+
+
+# ---------------------------------------------------------------------------
+# Guard D：被忽略且無法還原的檔（真實 git）
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ignored_wt(repo):
+    """已合併且乾淨、.gitignore 排除 .env / scratch/ / private/ 的 worktree。"""
+    (repo / ".gitignore").write_text(".env\nscratch/\nprivate/\n")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore")
+    return _add_worktree(repo, "ignored", "feat/ignored")
+
+
+def _remove_rc(repo, wt):
+    return _run_main("git -C {} worktree remove {}".format(repo, wt))
+
+
+class TestGuardDIgnoredLoss:
+    def test_env_file_blocks_with_discard_hint(self, repo, ignored_wt, capsys):
+        (ignored_wt / ".env").write_text("SECRET=1\n")
+        assert _remove_rc(repo, ignored_wt) == 2
+        err = capsys.readouterr().err
+        assert "Guard D" in err
+        assert ".env" in err
+        assert "worktree cleanup --branch feat/ignored --discard-ignored" in err
+
+    def test_no_ignored_files_passes(self, repo, ignored_wt):
+        assert _remove_rc(repo, ignored_wt) == 0
+
+    def test_scratch_only_passes(self, repo, ignored_wt):
+        (ignored_wt / "scratch").mkdir()
+        (ignored_wt / "scratch" / "a.md").write_text("note\n")
+        assert _remove_rc(repo, ignored_wt) == 0
+
+    def test_import_failure_blocks_with_reason(self, repo, ignored_wt, capsys):
+        with patch.dict(sys.modules, {"ignored_loss": None}):
+            assert _remove_rc(repo, ignored_wt) == 2
+        err = capsys.readouterr().err
+        assert "讀不到 worktree 內被忽略的檔" in err
+        assert "ModuleNotFoundError" in err
+
+    def test_listing_timeout_blocks_with_reason(self, repo, ignored_wt, capsys):
+        seen = {}
+
+        def fail(*args, **kwargs):
+            seen.update(kwargs)
+            raise ignored_loss.IgnoredFilesUnavailable("逾時")
+
+        with patch.object(ignored_loss, "removal_findings", fail):
+            assert _remove_rc(repo, ignored_wt) == 2
+        assert seen == {"timeout": 15}
+        assert "逾時" in capsys.readouterr().err
+
+    def test_unreadable_ignored_directory_blocks(self, repo, ignored_wt, capsys):
+        private = ignored_wt / "private"
+        private.mkdir()
+        (private / "key.txt").write_text("k\n")
+        private.chmod(0)
+        try:
+            assert _remove_rc(repo, ignored_wt) == 2
+        finally:
+            private.chmod(0o755)
+        assert "讀不到 worktree 內被忽略的檔" in capsys.readouterr().err
+
+    def test_unknown_main_checkout_blocks(self, repo, ignored_wt, capsys):
+        with patch.object(hook, "get_main_checkout_root", return_value=None):
+            assert _remove_rc(repo, ignored_wt) == 2
+        assert "找不到主 checkout" in capsys.readouterr().err
+
+    def test_registered_check_blocks_without_changing_hook(self, repo, ignored_wt, capsys):
+        def fake_check(ctx):
+            return ignored_loss.LossFinding("個框架檔有本地修改", ["x.py"])
+
+        with patch.object(ignored_loss, "LOSS_CHECKS", [*ignored_loss.LOSS_CHECKS, fake_check]):
+            assert _remove_rc(repo, ignored_wt) == 2
+        assert "x.py" in capsys.readouterr().err
+
+    def test_detached_worktree_suggests_deleting_files(self, repo, ignored_wt, capsys):
+        _git(ignored_wt, "checkout", "-q", "--detach")
+        (ignored_wt / ".env").write_text("SECRET=1\n")
+        assert _remove_rc(repo, ignored_wt) == 2
+        err = capsys.readouterr().err
+        assert "Guard D" in err
+        assert "此 worktree 沒有分支，刪掉上列檔案後重試" in err

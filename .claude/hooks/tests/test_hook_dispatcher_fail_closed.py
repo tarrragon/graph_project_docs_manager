@@ -6,6 +6,9 @@
 import importlib.util
 import io
 import json
+import os
+import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -83,7 +86,7 @@ class TestBudgetExhaustedDoesNotSkipGuards:
 
     def test_hook_whose_timeout_exceeds_remaining_budget_goes_to_tail_not_shortened(self, tmp_path, monkeypatch):
         seen = []
-        monkeypatch.setattr(disp, "_run_one", lambda path, payload, timeout, inprocess, logger:
+        monkeypatch.setattr(disp, "_run_one", lambda path, payload, timeout, inprocess, logger, **_:
                             seen.append((timeout, inprocess)) or disp.HookResult(path.stem, 0))
         heavy = _write_hook(tmp_path, "heavy", "pass\n")
         heavy["timeout"] = 595
@@ -94,6 +97,144 @@ class TestBudgetExhaustedDoesNotSkipGuards:
         entries = [_write_hook(tmp_path, n, "pass\n") for n in ("a", "b", "c")]
         results = disp.dispatch(entries, "{}", tmp_path, 100, clock=_Clock(EXHAUSTED))
         assert [r.name for r in results] == ["a", "b", "c"]
+
+
+LOAD_FAIL = "import no_such_module\n"
+MISSING_PARTS = ("gone.py", "本次操作沒有經過它檢查", "/sync-pull")
+
+
+def _tail(entries, tmp_path, payload="{}"):
+    """預算耗盡：全部 hook 走尾段子程序"""
+    return disp.dispatch(entries, payload, tmp_path, 100, clock=_Clock(EXHAUSTED))
+
+
+def _run_missing_path(how, tmp_path, monkeypatch, name):
+    """依路徑執行一支名為 name 的 hook，回傳 (結束碼, stderr)"""
+    entry = {"path": name}
+    if how == "serial":
+        merged = disp.merge_results(disp.dispatch([entry], "{}", tmp_path, 100))
+    elif how == "tail":
+        first = _write_hook(tmp_path, "first", "pass\n")
+        first["timeout"] = 200  # 超過預算：它與其後全部進尾段
+        merged = disp.merge_results(disp.dispatch([first, entry], "{}", tmp_path, 100))
+    else:
+        monkeypatch.setattr(disp, "FALLBACK_FAIL_CLOSED_GUARDS", {"G:Bash": [name]})
+        merged = disp.run_fallback_guards("G:Bash", "{}", root=tmp_path)
+    return merged[0], merged[2]
+
+
+def _tail_under_big5(tmp_path, payload=None):
+    """在 LC_ALL=zh_TW.Big5、PYTHONUTF8=0 的分派器行程以尾段執行 g.py，回傳 (結束碼, stdout, stderr)"""
+    driver = (
+        "import importlib.util, json, locale, sys\n"
+        "from pathlib import Path\n"
+        "if 'big5' not in locale.getencoding().lower(): sys.exit(77)\n"
+        "spec = importlib.util.spec_from_file_location('d', sys.argv[1])\n"
+        "d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)\n"
+        "payload = json.dumps(json.loads(sys.argv[3]), ensure_ascii=False)\n"
+        "code, out, err = d.merge_results(d.dispatch([{'path': 'g.py'}], payload, Path(sys.argv[2]), 0))\n"
+        "sys.stdout.buffer.write(out.encode('utf-8')); sys.stderr.buffer.write(err.encode('utf-8'))\n"
+        "sys.exit(code)\n"
+    )
+    env = dict(os.environ, LC_ALL="zh_TW.Big5", PYTHONUTF8="0")
+    env.pop("PYTHONIOENCODING", None)
+    p = subprocess.run(
+        [sys.executable, "-c", driver, str(HOOKS_DIR / "hook-dispatcher.py"), str(tmp_path), json.dumps(payload or {})],
+        capture_output=True, env=env, timeout=60)
+    if p.returncode == 77:
+        pytest.skip("平台沒有 zh_TW.Big5 locale")
+    return (p.returncode, p.stdout.decode("utf-8", errors="replace"), p.stderr.decode("utf-8", errors="replace"))
+
+
+class TestSubprocessPathKeepsGuardSemantics:
+    def test_tail_load_failure_blocks_only_fail_closed(self, tmp_path):
+        closed = _write_hook(tmp_path, "bc", LOAD_FAIL + CLOSED_MARK)
+        opened = _write_hook(tmp_path, "bo", LOAD_FAIL)
+        rc, ro = _tail([closed, opened], tmp_path)
+        assert rc.code == 2 and ro.code == 1
+
+    @pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="平台沒有 SIGKILL")
+    def test_tail_sigkill_blocks_fail_closed(self, tmp_path):
+        body = "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n" + CLOSED_MARK
+        assert _tail([_write_hook(tmp_path, "g", body)], tmp_path)[0].code == 2
+
+    def test_tail_undecodable_output_keeps_exit_2(self, tmp_path):
+        body = 'import sys\nsys.stderr.buffer.write("擋下".encode("cp950"))\nsys.exit(2)\n'
+        assert _tail([_write_hook(tmp_path, "g", body)], tmp_path)[0].code == 2
+
+    def test_tail_utf8_output_under_big5_locale(self, tmp_path):
+        _write_hook(tmp_path, "g", 'import sys\nsys.stderr.buffer.write("擋下".encode("utf-8"))\nsys.exit(2)\n')
+        code, _, err = _tail_under_big5(tmp_path)
+        assert code == 2 and "擋下" in err, err
+
+    def test_tail_printed_deny_json_under_big5_locale(self, tmp_path):
+        # 「許」的 Big5 第二位元組是 0x5C：父子端編碼不一致時 JSON 解析失敗
+        _write_hook(tmp_path, "g", (
+            "import json\n"
+            "print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', "
+            "'permissionDecision': 'deny', 'permissionDecisionReason': '\\u8a31'}}, ensure_ascii=False))\n"))
+        code, out, err = _tail_under_big5(tmp_path)
+        assert code == 0, err
+        assert json.loads(out)["hookSpecificOutput"].get("permissionDecision") == "deny", out
+
+    def test_tail_non_ascii_payload_under_big5_locale(self, tmp_path):
+        _write_hook(tmp_path, "g", (
+            "import json, sys\n"
+            "if json.load(sys.stdin)['x'] == '\\u4e2d\\u6587':\n"
+            "    sys.exit(2)\n"))
+        code, _, err = _tail_under_big5(tmp_path, {"x": "中文"})
+        assert code == 2, err
+
+    def test_tail_child_env_has_no_encoding_overrides(self, tmp_path, monkeypatch):
+        # 環境變數會傳給孫程序：分派器不得新增編碼覆寫
+        for key in ("PYTHONIOENCODING", "PYTHONUTF8"):
+            monkeypatch.delenv(key, raising=False)
+        body = ("import os, sys\n"
+                "sys.stderr.write(','.join(k for k in ('PYTHONIOENCODING', 'PYTHONUTF8') if k in os.environ))\n")
+        result = _tail([_write_hook(tmp_path, "g", body)], tmp_path)[0]
+        assert result.code == 0 and result.stderr == ""
+
+    def test_tail_output_newlines_are_normalized(self, tmp_path):
+        body = "import sys\nsys.stdout.buffer.write(b'a\\r\\nb\\rc')\nsys.stderr.buffer.write(b'd\\r\\ne')\n"
+        result = _tail([_write_hook(tmp_path, "g", body)], tmp_path)[0]
+        assert (result.stdout, result.stderr) == ("a\nb\nc", "d\ne")
+
+    @pytest.mark.parametrize("mark,expected", [(CLOSED_MARK, 2), ("", 1)])
+    def test_launch_failure_affects_only_that_hook(self, tmp_path, monkeypatch, mark, expected):
+        entries = [_write_hook(tmp_path, "nolaunch", "pass\n" + mark), _write_hook(tmp_path, "other", "pass\n")]
+        real_run = disp.subprocess.run
+
+        def fake_run(args, **kwargs):
+            if args[1].endswith("nolaunch.py"):
+                raise OSError("無法啟動")
+            return real_run(args, **kwargs)
+
+        monkeypatch.setattr(disp.subprocess, "run", fake_run)
+        failed, other = _tail(entries, tmp_path)
+        assert failed.code == expected and "OSError" in failed.error
+        assert other.code == 0
+
+    @pytest.mark.parametrize("how", ["serial", "tail", "fallback"])
+    def test_missing_file_names_guard_and_recovery(self, tmp_path, monkeypatch, how):
+        code, err = _run_missing_path(how, tmp_path, monkeypatch, "gone.py")
+        assert code == 1
+        assert [part for part in MISSING_PARTS if part not in err] == []
+
+    @pytest.mark.parametrize("how", ["serial", "tail", "fallback"])
+    def test_existing_file_has_no_missing_message(self, tmp_path, monkeypatch, how):
+        _write_hook(tmp_path, "gone", "pass\n")
+        code, err = _run_missing_path(how, tmp_path, monkeypatch, "gone.py")
+        assert code == 0 and "本次操作沒有經過它檢查" not in err
+
+    @pytest.mark.parametrize("score,expected", [(False, 1), (True, 2)])
+    def test_lib_unavailable_does_not_score(self, tmp_path, monkeypatch, score, expected):
+        guard = _write_hook(tmp_path, "g", LOAD_FAIL + CLOSED_MARK)
+        # dispatch 以 inprocess 決定是否計分（main 在 lib 無法匯入時傳 False）
+        serial = disp.dispatch([guard], "{}", tmp_path, 100, inprocess=score)
+        tail = disp.dispatch([guard], "{}", tmp_path, 100, inprocess=score, clock=_Clock(EXHAUSTED))
+        monkeypatch.setattr(disp, "FALLBACK_FAIL_CLOSED_GUARDS", {"G:Bash": [guard["path"]]})
+        fallback = disp.run_fallback_guards("G:Bash", "{}", root=tmp_path, score=score)
+        assert [serial[0].code, tail[0].code, fallback[0]] == [expected] * 3
 
 
 class TestTimeoutRespectsFailClosed:
@@ -180,8 +321,10 @@ class TestSettingsTimeoutCoversWorstCase:
     def test_settings_timeout_covers_serial_budget_plus_tail_and_stays_below_unit_guard(self):
         reg = json.loads((HOOKS_DIR / "hook-dispatch-registry.json").read_text(encoding="utf-8"))["groups"]
         hooks = json.loads((PROJECT_ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
-        for event, group in (("PreToolUse", "PreToolUse:Bash"), ("PostToolUse", "PostToolUse:Bash")):
+        for event, matcher, group in (("PreToolUse", "Bash", "PreToolUse:Bash"),
+                                      ("PostToolUse", "Bash", "PostToolUse:Bash"),
+                                      ("UserPromptSubmit", None, "UserPromptSubmit")):
             tmax = max([float(e.get("timeout", disp.DEFAULT_HOOK_TIMEOUT)) for e in reg[group]["hooks"]]
                        + [float(disp.DEFAULT_HOOK_TIMEOUT)])
-            bash = [g for g in hooks[event] if g.get("matcher") == "Bash"][0]
-            assert reg[group]["budget"] + tmax + 20 <= bash["hooks"][0]["timeout"] < 1000
+            entry = [g for g in hooks[event] if g.get("matcher") == matcher][0]
+            assert reg[group]["budget"] + tmax + 20 <= entry["hooks"][0]["timeout"] < 1000

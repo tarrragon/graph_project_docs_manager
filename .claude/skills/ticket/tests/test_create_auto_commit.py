@@ -13,7 +13,8 @@ ticket md 後立即走 `_auto_commit_ticket_md`（`operation="create"`），path
 本檔驗證（acceptance 對應）：
 1. 主 repo 下 create 落盤後產生新 commit，訊息含 operation=create
 2. 主 repo 下 commit 為 path-limited（僅新 ticket md 一個檔案）
-3. 非 git repo（graceful degrade）：仍 exit 0 + stderr 警告，檔案已落 working tree
+3. 非 git repo：子票 graceful degrade（exit 0 + stderr 警告，檔案已落 working tree）；
+   根票取不到標籤，exit 1
 4. worktree 下 create 產生的 commit 落在 worktree 分支；`git worktree
    remove --force` 後新票內容仍可從分支歷史取回（根因解核心驗證，
    對應 acceptance 第一條「分支合併可帶入」）
@@ -137,7 +138,7 @@ def _install_common_mocks(monkeypatch, tickets_dir: Path) -> None:
         "ticket_system.commands.create.get_ticket_path",
         lambda v, tid: tickets_dir / f"{tid}.md",
     )
-    monkeypatch.setattr("ticket_system.lib.ticket_id_allocator.get_next_seq", lambda v, w: 1)
+    monkeypatch.setattr("ticket_system.lib.ticket_id_allocator.get_next_tagged_seq", lambda tag: 1)
     monkeypatch.setattr(
         "ticket_system.lib.ticket_id_allocator.get_next_child_seq", lambda pid: 1
     )
@@ -247,18 +248,47 @@ class TestMainRepoAutoCommit:
         )
 
 
+@pytest.fixture
+def real_tag(request, monkeypatch):
+    """還原 conftest 換掉的取標籤函式。"""
+    skill_root = Path(__file__).resolve().parents[1]
+    root_conftest = request.config.pluginmanager.get_plugin(str(skill_root / "conftest.py"))
+    monkeypatch.setattr(
+        "ticket_system.lib.ticket_id_allocator.load_ticket_tag",
+        root_conftest.REAL_LOAD_TICKET_TAG,
+    )
+
+
 class TestMainRepoGracefulDegrade:
-    def test_not_git_repo_graceful_degrade(self, tmp_path: Path, monkeypatch, capsys):
+    def test_not_git_repo_root_ticket_is_rejected(
+        self, tmp_path: Path, monkeypatch, capsys, real_tag
+    ):
         from ticket_system.commands.create import execute
 
         tickets_dir = tmp_path / "tickets"
         tickets_dir.mkdir()
         _install_common_mocks(monkeypatch, tickets_dir)
 
-        rc = execute(_make_args())
+        assert execute(_make_args()) == 1
+        assert "TICKET_TAG_UNAVAILABLE" in capsys.readouterr().out
+        assert list(tickets_dir.glob("*.md")) == []
+
+    def test_not_git_repo_graceful_degrade(
+        self, tmp_path: Path, monkeypatch, capsys, real_tag
+    ):
+        from ticket_system.commands.create import execute
+
+        tickets_dir = tmp_path / "tickets"
+        tickets_dir.mkdir()
+        _install_common_mocks(monkeypatch, tickets_dir)
+
+        parent_id = "0.0.0-W1-999"
+        _write_source_ticket_for_bundle(tickets_dir, parent_id, status="in_progress")
+
+        rc = execute(_make_args(parent=parent_id, wave=None))
         assert rc == 0, "非 git repo 時 create 應 graceful degrade 仍 exit 0"
 
-        ticket_id = _single_created_ticket_id(tickets_dir)
+        ticket_id = f"{parent_id}.1"
         assert (tickets_dir / f"{ticket_id}.md").exists(), (
             "auto-commit 失敗時 ticket md 應保留 working tree"
         )

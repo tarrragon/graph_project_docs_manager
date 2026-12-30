@@ -2,6 +2,8 @@
 
 本文件為 `.claude/pm-rules/askuserquestion-rules.md` 的 reference，包含各場景的完整操作細節。
 
+> 選項與 question 範例只在 `.claude/pm-rules/askuserquestion-rules.md`〈前置關卡〉判定交用戶時使用；各場景由誰判定，以該檔〈場景列表〉為準。
+
 ---
 
 ## 場景 1-2：驗收方式確認 + Complete 後下一步
@@ -33,7 +35,7 @@ acceptance-gate-hook 讀取 Ticket 的 `type` 和 `priority` 欄位，依下表�
 
 | 選項 | 說明 |
 |------|------|
-| 開始 {Ticket-ID} - {標題} | 阻塞已解除或同 Wave pending 的 Ticket |
+| 開始 {Ticket-ID} - {標題} | 只列一張，由 PM 依 `.claude/pm-rules/work-selection-priority.md` 選定 |
 | Handoff 到父任務 | 任務鏈完成，返回父任務 |
 | 結束當前 Wave | 所有任務已完成 |
 
@@ -85,6 +87,8 @@ acceptance-gate-hook 讀取 Ticket 的 `type` 和 `priority` 欄位，依下表�
 
 **觸發**：用戶提問包含方案選擇、優先級確認、任務拆分相關關鍵字
 
+**優先級確認**：票的先後由 PM 依 `.claude/pm-rules/work-selection-priority.md` 決定並說明依據，不列選項讓用戶挑。用戶主動指定先後時照用戶的指示。
+
 **任務拆分選項**：
 
 | 選項 | 說明 |
@@ -111,7 +115,7 @@ acceptance-gate-hook 讀取 Ticket 的 `type` 和 `priority` 欄位，依下表�
 
 ## 場景 8-10：執行方向 / Handoff 方向 / 開始收尾
 
-場景 #8 由 prompt-submit-hook 偵測執行順序相關關鍵字（「先做」「順序」「先後」「並行還是序列」等）自動提醒。場景 #9 和 #10 目前無 Hook 自動提醒，依賴 PM 遵循本規則文件。
+場景 #8 由 prompt-submit-hook 偵測執行順序相關關鍵字（「先做」「順序」「先後」「並行還是序列」等）自動提醒。場景 #9 和 #10 目前無 Hook 自動提醒，依賴 PM 遵循本規則文件。場景 #8 與 #9 涉及票的先後時，由 PM 依 `.claude/pm-rules/work-selection-priority.md` 決定，不提問；只有執行方式（並行或序列）無法由既有判準得出時才問。
 
 ---
 
@@ -171,7 +175,7 @@ PM 應根據 session 實際執行內容動態組裝摘要，讓用戶在做決�
 **#11a：Context 刷新 Handoff**（情境 A — ticket 仍 in_progress）
 
 ```
-question: "{完成摘要}\n\n此 ticket 仍在進行中。接下來要？"
+question: "{完成摘要}\n\n此 ticket 仍在進行中。接下來要？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}"
 ```
 
 | 選項 | 說明 |
@@ -191,14 +195,15 @@ ticket handoff <id> --context-refresh
 **#11b：任務切換 Handoff**（情境 B — ticket 已 completed，有關聯任務）
 
 ```
-question: "{完成摘要}\n\nTicket 已完成。切換到下一個任務嗎？"
+question: "{完成摘要}\n\nTicket 已完成。下一張是 {next_ticket_id}（{選定依據}）。這個 session 怎麼接續？\n類別：{授權、品味、用戶事實擇一}｜依據：{票號或段名}"
 ```
+
+`{next_ticket_id}` 由 PM 依 `.claude/pm-rules/work-selection-priority.md` 選定後填入，本場景不問先做哪一張。
 
 | 選項 | 說明 |
 |------|------|
 | Handoff 到 {next_ticket_id} - {title}（Recommended） | 在新 session 切換到下一個 ticket |
 | 在此 session 繼續 {next_ticket_id} | 直接 claim，留在當前 context |
-| 查看所有待處理任務後決定 | 列出後讓用戶選擇 |
 | /clear 結束 session | 清空對話，不建立 handoff 檔案 |
 
 **#11b 對應 CLI 命令**（用戶確認後執行）：
@@ -372,11 +377,14 @@ post-git-commit-hook 解析 commit message 前綴，依下表決定是否觸發 
 
 **選項**：
 
+選項依本票內容判斷，不預設推薦：機械式改寫票（只改出處、版本、欄位）歸屬正確也會觸發本場景，預設推薦「建立改進 Ticket」等於假設每次都有教訓。
+
 | 選項 | 說明 |
 |------|------|
-| 建立改進 Ticket（Recommended） | 為新增的 error-pattern 建立修復/防護 Ticket |
+| 建立改進 Ticket | 新增或修改的 error-pattern 帶有待落地的教訓，為其建立修復/防護 Ticket |
 | 已有對應 Ticket | error-pattern 相關修復已在現有 Ticket 中 |
 | 延後處理 | 記錄到 todolist.yaml，後續版本排程 |
+| 機械式改寫，無教訓，不建票 | 本票只改 error-pattern 的出處、版本、欄位等，沒有新的教訓要落地 |
 
 **選擇「建立改進 Ticket」後的流程**：
 
@@ -399,5 +407,8 @@ post-git-commit-hook 解析 commit message 前綴，依下表決定是否觸發 
 
 ---
 
-**Last Updated**: 2026-03-13
+**Last Updated**: 2026-12-27
+**Version**: 1.5.0 - 場景 11a、11b 的 question 範例補「類別：…｜依據：…」標示
+**Version**: 1.4.0 - 場景 2、5、8、9、11b 不再讓用戶挑下一張票，由 PM 依 `work-selection-priority.md` 選定；11b 移除「查看所有待處理任務後決定」
+**Version**: 1.3.0 - 場景 17 新增「機械式改寫，無教訓，不建票」選項，「建立改進 Ticket」不再預設推薦
 **Version**: 1.2.0 - 同步規則：#8 Hook 覆蓋、D2 自動豁免、Phase 1-3 自治 commit 相容性

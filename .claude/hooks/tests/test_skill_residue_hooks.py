@@ -3,7 +3,7 @@
 
 涵蓋兩個 hook：SessionStart 的可見性層與 PreToolUse 的阻擋層。兩者共用
 `skill_residue_detector` 的判準，測試各自釘住的是「接線與決策」而非偵測邏輯
-本身——偵測邏輯的測試在 `.claude/scripts/test_skill_residue_detector.py`。
+本身——偵測邏輯的測試在 `.claude/scripts/tests/test_skill_residue_detector.py`。
 
 阻擋層特別驗放行路徑：一個永遠阻擋的 gate 會逼使用者一律加 --force，效果
 等同沒有 gate。
@@ -12,6 +12,9 @@
 import importlib.util
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -21,6 +24,8 @@ hook_dir = Path(__file__).parent.parent
 sys.path.insert(0, str(hook_dir))
 sys.path.insert(0, str(hook_dir.parent))
 sys.path.insert(0, str(hook_dir.parent / "scripts"))
+
+from lib.denial_hint import DENIAL_HINT  # noqa: E402
 
 
 def _load(name: str, filename: str):
@@ -32,6 +37,8 @@ def _load(name: str, filename: str):
 
 check_hook = _load("skill_residue_check_hook", "skill-residue-check-hook.py")
 gate_hook = _load("skill_sync_push_residue_gate_hook", "skill-sync-push-residue-gate-hook.py")
+import skill_residue_detector  # noqa: E402
+
 
 
 @pytest.fixture
@@ -105,6 +112,220 @@ class TestGateTargetParsing:
         assert gate_hook.extract_target(command) == expected
 
 
+class TestGateCommandParsing:
+    """推送與 --force 的判定：唯一豁免是單一 ticket 命令；旗標只認同一推送陳述。"""
+
+    def _run(self, command: str, monkeypatch) -> int:
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
+            "tool_input": {"command": command}
+        })))
+        return gate_hook.main()
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'ticket create --why "skill-sync push probe x"',
+            "ticket create --what 'skill-sync push probe' --why \"skill-sync push probe\"",
+            "ticket create --why 'skill-sync push probe; $(x) `y` \\ | > # *'",
+            'ticket create --why "skill-sync push probe\n第二行; | > # *"',
+            '  ticket\tcreate --why "skill-sync push probe"\n',
+        ],
+    )
+    def test_single_ticket_command_is_exempt(self, command, fake_project, monkeypatch):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert gate_hook.extract_target(command) is None
+        assert self._run(command, monkeypatch) == 0
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "out=$(skill-sync push probe 2>&1); rc=$?",
+            "(cd /x && skill-sync push probe)",
+            'bash -c "skill-sync push probe"',
+            'skill-sync push "probe"',
+            "skill-sync push 'probe'",
+            'skill-sync push "probe" 2>/tmp/e',
+            'skill-sync push "probe',
+        ],
+    )
+    def test_real_push_is_detected_and_checked(self, command, fake_project, monkeypatch, capsys):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert gate_hook.extract_target(command) == "probe"
+        assert self._run(command, monkeypatch) == 2
+        assert "lib/ghost.dart" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'skill-sync push probe; echo "--force"',
+            "skill-sync push probe && git push --force",
+            'ticket x --why "--force"; skill-sync push probe',
+        ],
+    )
+    def test_force_in_other_statement_does_not_bypass(self, command, fake_project, monkeypatch):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert self._run(command, monkeypatch) == 2
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'skill-sync push "probe" --force',
+            "skill-sync push --force 'probe'",
+            "out=$(skill-sync push probe --force 2>&1); rc=$?",
+            'bash -c "skill-sync push probe --force"',
+        ],
+    )
+    def test_force_in_same_statement_bypasses(self, command, fake_project, monkeypatch):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert self._run(command, monkeypatch) == 0
+
+    def test_quoted_private_name_with_force_is_blocked(self, fake_project, monkeypatch):
+        root = fake_project("內容乾淨\n")
+        _write_sync_skills_yaml(root, private=["probe"])
+        assert self._run("skill-sync push 'probe' --force", monkeypatch) == 2
+
+    def test_parse_failure_still_guards_private(self, fake_project, monkeypatch):
+        """切分拋例外時退回 regex 判定，private 守衛不因解析失敗而放行。"""
+        root = fake_project("內容乾淨\n")
+        _write_sync_skills_yaml(root, private=["probe"])
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("parser crashed")
+
+        monkeypatch.setattr(gate_hook, "parse_command_statements", boom)
+        assert self._run('skill-sync push "probe"', monkeypatch) == 2
+
+    # 引號或 heredoc 內文會被另一個程式執行的寫法：陳述判定取不到，regex 來源須照擋
+    EXECUTED_STRINGS = [
+        '/bin/bash -c "skill-sync push probe"',
+        '/bin/sh -c "skill-sync push probe"',
+        'dash -c "skill-sync push probe"',
+        'ksh -c "skill-sync push probe"',
+        "bash <<'EOF'\nskill-sync push probe\nEOF",
+        "bash <<EOF\nskill-sync push probe\nEOF",
+        'bash <<< "skill-sync push probe"',
+        'echo "skill-sync push probe" | bash',
+        "printf 'skill-sync push probe\\n' | sh",
+        'ssh host "skill-sync push probe"',
+        'flock /tmp/l -c "skill-sync push probe"',
+        'watch -n 5 "skill-sync push probe"',
+        "python3 -c \"import os; os.system('skill-sync push probe')\"",
+    ]
+
+    @pytest.mark.parametrize("command", EXECUTED_STRINGS)
+    def test_executed_string_is_checked_for_residue(self, command, fake_project, monkeypatch, capsys):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert gate_hook.extract_target(command) == "probe"
+        assert self._run(command, monkeypatch) == 2
+        assert "lib/ghost.dart" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("command", EXECUTED_STRINGS)
+    def test_executed_string_is_checked_for_private(self, command, fake_project, monkeypatch, capsys):
+        root = fake_project("內容乾淨\n")
+        _write_sync_skills_yaml(root, private=["probe"])
+        assert self._run(command, monkeypatch) == 2
+        assert "專案特化" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # 單一 ticket 命令以外的文字一律照常檢查
+            'echo "skill-sync push probe"',
+            "cat <<'EOF'\nskill-sync push probe\nEOF",
+            "ticket track append-log x \"$(cat <<'EOF'\nskill-sync push probe\nEOF\n)\"",
+            "git commit -m 'skill-sync push probe'",
+            "grep -rn 'skill-sync push probe' . | head -5",
+            "cd /x && ticket create --why 'skill-sync push probe'",
+            'if true; then echo "skill-sync push probe"; fi',
+            'uv run --project p ticket create --why "skill-sync push probe"',
+            # 管線含 stderr、git 會執行引數的長選項與其縮寫
+            'echo "skill-sync push probe" |& bash',
+            'echo "skill-sync push probe" |&sh',
+            "git push --receive-pack='skill-sync push probe' origin",
+            'git fetch --upload-pack "skill-sync push probe" origin',
+            'git pull --upload-pack "skill-sync push probe" origin',
+            "git push --exe='skill-sync push probe' origin",
+            "git fetch --upload-pa='skill-sync push probe' origin",
+            # ticket 命令之後接會執行字串的內容
+            'ticket list "$(/bin/bash -c \'skill-sync push probe\')"',
+            'echo "$(/bin/bash -c \'skill-sync push probe\')"',
+            'ticket show "skill-sync push probe" | bash',
+            'ticket list && /bin/bash -c "skill-sync push probe"',
+            'ticket list\n/bin/bash -c "skill-sync push probe"',
+            "git -c alias.x='!skill-sync push probe' x",
+            'git submodule foreach "skill-sync push probe"',
+            'git rebase --exec "skill-sync push probe" HEAD~1',
+            "cat <<EOF\n$(skill-sync push probe)\nEOF",
+            "cat <<EOF\n`skill-sync push probe`\nEOF",
+            'echo "skill-sync push probe" | sudo -s',
+            'env -S "skill-sync push probe"',
+            '/bin/bash -c "skill-sync push probe"; skill-sync push clean',
+            'echo "skill-sync push probe" | xargs -I{} sh -c "{}"',
+            "rg --pre 'skill-sync push probe' x",
+        ],
+    )
+    def test_commands_that_may_execute_text_are_checked(self, command, fake_project, monkeypatch, capsys):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert self._run(command, monkeypatch) == 2
+        assert "lib/ghost.dart" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "command,private",
+        [
+            ('/bin/bash -c "skill-sync push probe"; skill-sync push clean', "probe"),
+            ('/bin/bash -c "skill-sync push probe"; skill-sync push clean', "clean"),
+            ("skill-sync push one; skill-sync push two", "one"),
+            ("skill-sync push one; skill-sync push two", "two"),
+            ('skill-sync push "one"; skill-sync push "two"', "two"),
+            ('skill-sync push one --force; skill-sync push "two" --force', "two"),
+        ],
+    )
+    def test_every_push_target_is_checked(self, command, private, fake_project, monkeypatch, capsys):
+        root = fake_project("內容乾淨\n")
+        _write_sync_skills_yaml(root, private=[private])
+        assert self._run(command, monkeypatch) == 2
+        assert f"阻擋 push '{private}'" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "skill-sync push probe --force; skill-sync push probe",
+            "skill-sync push clean --force; skill-sync push probe",
+        ],
+    )
+    def test_force_applies_only_to_its_own_statement(self, command, fake_project, monkeypatch):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert self._run(command, monkeypatch) == 2
+
+    # 豁免條件逐項的反例：任一項不成立即照常檢查
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            "; true", "| cat", "& true", "(x)", ")", "> /tmp/f", "< /tmp/f", "`x`", "$HOME",
+            "\\x", "\ntrue", "\rtrue", "{a", "a}", "!", "*", "?", "~", "#x",
+            '"$x"', '"`x`"', '"a\\b"', '"unclosed', "'unclosed",
+        ],
+    )
+    def test_ticket_command_with_shell_syntax_is_not_exempt(self, suffix, fake_project):
+        fake_project("內容乾淨\n")
+        command = f'ticket create --why "skill-sync push probe" {suffix}'
+        assert "probe" in gate_hook.parse_push_targets(command)
+
+    @pytest.mark.parametrize(
+        "prefix",
+        ["X=1 ticket", "/usr/bin/ticket", "uv run ticket", "ticket-x", "tickets", "env ticket"],
+    )
+    def test_only_bare_ticket_is_exempt(self, prefix, fake_project):
+        fake_project("內容乾淨\n")
+        command = f'{prefix} create --why "skill-sync push probe"'
+        assert "probe" in gate_hook.parse_push_targets(command)
+
+    def test_text_mentioned_and_real_names_are_both_checked(self, fake_project):
+        fake_project("內容乾淨\n")
+        command = 'ticket x --why "skill-sync push foo"; skill-sync push "abc"'
+        assert gate_hook.parse_push_targets(command) == {"abc": False, "foo": False}
+
+
 class TestGateDecision:
     def _run(self, command: str, monkeypatch) -> int:
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
@@ -149,7 +370,7 @@ class TestGateDecision:
         def boom(*_args, **_kwargs):
             raise RuntimeError("scanner crashed")
 
-        monkeypatch.setattr(gate_hook, "scan_skill", boom)
+        monkeypatch.setattr(skill_residue_detector, "scan_skill", boom)
         assert self._run("skill-sync push probe", monkeypatch) == 2
         assert "殘留檢查本身失敗" in capsys.readouterr().err
 
@@ -162,7 +383,7 @@ class TestGateDecision:
         def boom(*_args, **_kwargs):
             raise RuntimeError("scanner crashed")
 
-        monkeypatch.setattr(gate_hook, "scan_skill", boom)
+        monkeypatch.setattr(skill_residue_detector, "scan_skill", boom)
         assert self._run("git status", monkeypatch) == 0
         assert self._run("skill-sync list", monkeypatch) == 0
 
@@ -170,6 +391,47 @@ class TestGateDecision:
         """解析不了輸入就放行：gate 自身故障不該擋住使用者的工作。"""
         monkeypatch.setattr(sys, "stdin", io.StringIO("not json"))
         assert gate_hook.main() == 0
+
+    @staticmethod
+    def _run_process(root: Path, command: str) -> subprocess.CompletedProcess:
+        """把 hook 與其依賴複製到暫存專案後以子行程執行（提醒由進入點附加）。"""
+        claude = root / ".claude"
+        skip = shutil.ignore_patterns("tests", "__pycache__")
+        for name in ("lib", "scripts"):
+            shutil.copytree(hook_dir.parent / name, claude / name, ignore=skip)
+        (claude / "hooks").mkdir()
+        script = claude / "hooks" / "skill-sync-push-residue-gate-hook.py"
+        shutil.copy(hook_dir / script.name, script)
+        return subprocess.run(
+            [sys.executable, str(script)],
+            input=json.dumps({
+                "hook_event_name": "PreToolUse",
+                "tool_use_id": "toolu_residue",
+                "tool_input": {"command": command},
+            }),
+            capture_output=True, text=True, cwd=str(root),
+            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(root)),
+        )
+
+    @pytest.mark.parametrize(
+        "body,private,first_line",
+        [
+            ("見 `lib/ghost.dart`\n", [], "[Skill Residue Gate] 阻擋 push 'probe'：1 項引用"),
+            ("內容乾淨\n", ["probe"], "[Skill Residue Gate] 阻擋 push 'probe'：此 skill 為專案特化"),
+        ],
+        ids=["residue", "private"],
+    )
+    def test_block_appends_denial_hint_once(self, body, private, first_line, fake_project):
+        root = fake_project(body)
+        _write_sync_skills_yaml(root, private=private)
+        proc = self._run_process(root, "skill-sync push probe")
+        assert proc.returncode == 2
+        assert proc.stderr.count(DENIAL_HINT) == 1
+        assert proc.stderr.index(first_line) < proc.stderr.index(DENIAL_HINT)
+
+    def test_pass_through_is_silent(self, fake_project):
+        proc = self._run_process(fake_project("內容乾淨\n"), "skill-sync push probe")
+        assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
 
 
 def _write_sync_skills_yaml(root: Path, private: list) -> None:

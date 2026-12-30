@@ -94,6 +94,55 @@ class TestPreAcceptance:
         assert "hook 須合併後驗收" in log and "0.1.1-W9-002" in log
 
 
+class TestTicketStatusLine:
+    """驗證結果區塊的票狀態訊息依實際處置：沒有查票時不得寫 checked。"""
+
+    TICKET = "0.1.1-W9-002"
+    BRANCH = "feat/0.1.1-W9-002"
+
+    @pytest.fixture
+    def status_line(self, repo, monkeypatch, capsys):
+        """同一條分支以指定的入口合併一次，回傳票狀態那一行。"""
+        make_branch(repo, self.BRANCH, line_edit(9, "t9"))
+        base = git(repo, "rev-parse", "main")
+        monkeypatch.setattr(
+            wm, "get_worktree_list", lambda: [{"path": str(repo), "branch": self.BRANCH}])
+        monkeypatch.setattr(wm, "_query_ticket_status", lambda _t: "completed")
+        monkeypatch.setattr(wm, "_query_ticket_raw", lambda _t: "---\nid: x\n---\n")
+
+        def run(*args, **kwargs):
+            git(repo, "reset", "--hard", base)
+            git(repo, "clean", "-fdq")  # 前一次合併寫的日誌會使 working tree 檢查不通過
+            capsys.readouterr()
+            assert wm.cmd_merge(*args, **kwargs) == 0
+            lines = [ln for ln in capsys.readouterr().out.splitlines() if "Ticket 狀態：" in ln]
+            assert len(lines) == 1
+            return lines[0].strip()
+        return run
+
+    def test_ticket_id_with_status_query_prints_checked(self, status_line):
+        assert status_line(self.TICKET) == "Ticket 狀態：checked"
+
+    def test_pre_acceptance_prints_not_queried(self, status_line):
+        assert status_line(self.TICKET, pre_acceptance_reason="r") == "Ticket 狀態：未查（--pre-acceptance）"
+
+    def test_branch_prints_not_queried(self, status_line):
+        assert status_line(None, branch=self.BRANCH) == "Ticket 狀態：未查（--branch 不查票狀態）"
+
+    def test_branch_with_pre_acceptance_reports_branch(self, status_line):
+        """兩旗標並用時，不查票的原因是 --branch：拿掉 --pre-acceptance 也不會查。"""
+        assert status_line(None, branch=self.BRANCH, pre_acceptance_reason="r") == (
+            "Ticket 狀態：未查（--branch 不查票狀態）")
+
+    def test_three_entries_print_different_lines(self, status_line):
+        lines = {
+            status_line(self.TICKET),
+            status_line(self.TICKET, pre_acceptance_reason="r"),
+            status_line(None, branch=self.BRANCH),
+        }
+        assert len(lines) == 3
+
+
 class TestBehindBase:
     def test_behind_without_conflict_merges(self, repo, capsys):
         make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
@@ -120,6 +169,22 @@ class TestMergeMessage:
     def _body(self, repo):
         return git(repo, "log", "-1", "--format=%B", "main")
 
+    @pytest.fixture
+    def no_ticket_cli(self, monkeypatch):
+        """--branch 帶 --ticket 會比對 where.files：替換查票與改動檔，且不得啟動 ticket 子行程。"""
+        monkeypatch.setattr(wm, "_query_ticket_raw", lambda _t: "---\nid: x\n---\n")
+        monkeypatch.setattr(wm, "_branch_changed_files", lambda _b: [])
+        started = []
+        real_run = subprocess.run
+
+        def spy(cmd, *args, **kwargs):
+            if isinstance(cmd, (list, tuple)) and cmd and Path(str(cmd[0])).name == "ticket":
+                started.append(cmd)
+            return real_run(cmd, *args, **kwargs)
+        monkeypatch.setattr(subprocess, "run", spy)
+        yield
+        assert started == []
+
     def test_default_message_unchanged(self, repo):
         make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
 
@@ -132,7 +197,7 @@ class TestMergeMessage:
         assert wm.cmd_merge(None, branch=AGENT_BRANCH, message="merge(0.1.1-W9-002): 補測試") == 0
         assert self._body(repo) == "merge(0.1.1-W9-002): 補測試"
 
-    def test_ticket_composes_default_message_with_branch(self, repo):
+    def test_ticket_composes_default_message_with_branch(self, repo, no_ticket_cli):
         make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
 
         assert wm.cmd_merge(None, branch=AGENT_BRANCH, ticket="0.1.1-W9-002") == 0
@@ -149,7 +214,7 @@ class TestMergeMessage:
         assert wm.cmd_merge("0.1.1-W9-002") == 0
         assert self._body(repo) == "Merge branch 'feat/0.1.1-W9-002' (0.1.1-W9-002)"
 
-    def test_message_wins_over_ticket(self, repo):
+    def test_message_wins_over_ticket(self, repo, no_ticket_cli):
         make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
 
         assert wm.cmd_merge(None, branch=AGENT_BRANCH, ticket="0.1.1-W9-002", message="custom") == 0
@@ -166,7 +231,7 @@ class TestMergeMessage:
         assert wm.cmd_merge(None, branch=AGENT_BRANCH, message=msg) == 0
         assert self._body(repo) == msg
 
-    def test_cli_parses_message_and_ticket(self, repo, monkeypatch):
+    def test_cli_parses_message_and_ticket(self, repo, monkeypatch, no_ticket_cli):
         make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
         monkeypatch.setattr(
             sys, "argv",
@@ -175,3 +240,85 @@ class TestMergeMessage:
 
         assert wm.main() == 0
         assert self._body(repo) == "m1\n\nbody"
+
+
+def _branch_in_main(repo):
+    proc = subprocess.run(["git", "merge-base", "--is-ancestor", AGENT_BRANCH, "main"], cwd=repo)
+    return proc.returncode == 0
+
+
+class TestWriteAbortExitCode:
+    """寫入 main 因 ref 競爭中止時 worktree merge 必須以非 0 結束（3.7.0-W1-316.8 實測回報 exit 0）。"""
+
+    def _advance_main_each_attempt(self, repo):
+        """合併前檢查掛點：每次 CAS 嘗試的 update-ref 前都把 main 推進一個 commit。"""
+        def check(_commit, _ref, _old, attempt):
+            # 空 commit 屬豁免推進（免計重試預算），須改動真實檔案才算一般競爭
+            commit_file(repo, "racer.txt", f"racer {attempt}\n", f"racer {attempt}")
+            return mc.CheckResult(passed=True)
+        return check
+
+    def test_exit_nonzero_when_main_advances_before_every_write(self, repo, capsys):
+        make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
+
+        code = wm.cmd_merge(None, branch=AGENT_BRANCH, pre_merge_check=self._advance_main_each_attempt(repo))
+
+        assert code != 0
+        assert "合併失敗" in capsys.readouterr().out
+        assert not _branch_in_main(repo)
+
+    def test_control_exit_zero_when_main_not_advanced(self, repo):
+        make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
+
+        code = wm.cmd_merge(None, branch=AGENT_BRANCH, pre_merge_check=lambda *_a: mc.CheckResult(passed=True))
+
+        assert code == 0
+        assert _branch_in_main(repo)
+
+
+class TestGatePathExitCode:
+    """MergeGate 路徑（3.7.0 事故走的路徑）：寫入中止仍須非 0 結束。"""
+
+    @pytest.fixture(autouse=True)
+    def isolate_gate_state(self, tmp_path, monkeypatch):
+        slots = tmp_path / "slots"
+        slots.mkdir(mode=0o700)
+        monkeypatch.setenv("CLAUDE_SLOT_LOCK_DIR", str(slots))
+        monkeypatch.setenv("MERGE_GATE_PERIODIC", "0")
+        monkeypatch.setattr(wm, "emit_gate_line", lambda *_a, **_k: None)
+
+    def _runner(self, repo, advance):
+        calls = {"n": 0}
+
+        def runner(_argv, _cwd):
+            calls["n"] += 1
+            if advance:  # 閘門跑套件即在 update-ref 前：以真實檔案 commit 推進 main
+                # 推進檔須落在 hooks 套件範圍，否則閘門沿用上次綠燈結果（設計行為），不構成競爭
+                (repo / ".claude" / "hooks").mkdir(parents=True, exist_ok=True)
+                commit_file(repo, f".claude/hooks/racer{calls['n']}.py", "y = 1\n", f"racer {calls['n']}")
+            return 0, ""
+        return runner
+
+    def _hooks_branch(self, repo):
+        """分支改 .claude/hooks 下的檔，使閘門判定須跑 hooks 套件（a.txt 不對應任何套件，runner 不會被呼叫）。"""
+        git(repo, "checkout", "-b", AGENT_BRANCH)
+        (repo / ".claude" / "hooks").mkdir(parents=True)
+        commit_file(repo, ".claude/hooks/h.py", "x = 1\n", "agent edit")
+        git(repo, "checkout", "main")
+
+    def test_exit_nonzero_when_main_advances_before_every_write(self, repo, capsys):
+        self._hooks_branch(repo)
+
+        code = wm.cmd_merge(None, branch=AGENT_BRANCH, gate_runner=self._runner(repo, advance=True))
+
+        assert code != 0
+        assert "合併失敗" in capsys.readouterr().out
+        assert not _branch_in_main(repo)
+
+    def test_control_exit_zero_when_main_not_advanced(self, repo):
+        self._hooks_branch(repo)
+
+        code = wm.cmd_merge(None, branch=AGENT_BRANCH, gate_runner=self._runner(repo, advance=False))
+
+        assert code == 0
+        assert _branch_in_main(repo)

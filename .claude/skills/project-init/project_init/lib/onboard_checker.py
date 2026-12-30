@@ -37,6 +37,9 @@ TICKET_LOCK_UNDETERMINED_LABEL = "{票庫}/**/*.md.lock"
 TICKET_LOCK_UNDETERMINED_REASON = "受檢專案為舊版框架，缺 .claude/lib/ticket_lock_gitignore.py，無法推導票庫路徑"
 _LOGGER = logging.getLogger("project_init.onboard_checker")
 
+# 宣告檔版控判定，SessionStart 檢查共用同一份。
+PROJECT_DECLARATIONS_RELATIVE = Path(".claude") / "lib" / "project_declarations.py"
+
 # 舊版框架（受檢專案沒有 required_gitignore_entries）時的退回清單。
 GITIGNORE_REQUIRED_RULES = [
     "coverage",
@@ -135,6 +138,10 @@ class GitignoreCheckInfo:
     """無法判定的規則名稱（受檢專案缺推導來源）；不算缺漏，不影響 all_required_complete."""
     undetermined_reason: str = ""
     """無法判定的原因."""
+    unversioned_declarations: list[tuple[str, str, str]] = field(default_factory=list)
+    """沒進版控的專案宣告檔：(路徑, 狀態, 後果)."""
+    unversioned_notice: str = ""
+    """上列清單的提示文字，與 SessionStart 檢查同源."""
 
 
 @dataclass
@@ -840,7 +847,34 @@ def _retired_rules(content: str, manifest) -> list[str]:
     return finder(content.splitlines())
 
 
+def _check_unversioned_declarations(project_root: Path) -> tuple[list, str]:
+    """以受檢專案的 project_declarations 列出沒進版控的宣告檔，回傳 (清單, 提示文字).
+
+    舊版框架沒有此檔回空值；載入或 git 失敗寫 stderr 後回空值，不中斷 onboard。
+    """
+    module_path = project_root / PROJECT_DECLARATIONS_RELATIVE
+    if not module_path.is_file():
+        _LOGGER.info("舊版框架沒有 %s，略過宣告檔版控檢查", module_path)
+        return [], ""
+    try:
+        spec = importlib.util.spec_from_file_location("_onboard_project_declarations", module_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        found = module.unversioned_declarations(project_root)
+        return found, module.format_notice(found)
+    except Exception as exc:  # 載入或檢查失敗不可中斷 onboard
+        sys.stderr.write(f"[project-init] 無法檢查專案宣告檔是否進版控：{exc}\n")
+        return [], ""
+
+
 def check_gitignore_completeness(project_root: Path) -> GitignoreCheckInfo:
+    """檢查 .gitignore 規則，並列出沒進版控的專案宣告檔."""
+    info = _check_gitignore_rules(project_root)
+    info.unversioned_declarations, info.unversioned_notice = _check_unversioned_declarations(project_root)
+    return info
+
+
+def _check_gitignore_rules(project_root: Path) -> GitignoreCheckInfo:
     """檢查 .gitignore 是否包含所有必須的框架排除規則.
 
     驗證 .gitignore 包含所有 GITIGNORE_REQUIRED_RULES 中的規則。

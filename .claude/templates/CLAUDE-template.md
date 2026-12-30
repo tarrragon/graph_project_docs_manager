@@ -4,6 +4,18 @@
 
 ---
 
+## 開工前檢查：框架是否已安裝
+
+<!-- 只有框架檔不進版控的專案需要這一節；其他專案刪除整節。 -->
+
+開始任何工作前，先確認 `.claude/VERSION` 存在。不存在代表這台機器還沒有安裝框架，hook、規則與 skill 都沒有作用：停下來，不做其他工作，請使用者關閉 Claude Code，在專案根目錄執行下列命令後重新啟動。
+
+```bash
+uv run https://raw.githubusercontent.com/tarrragon/claude/<commit>/scripts/install-framework.py
+```
+
+`<commit>` 是 `.claude/sync-base.json` 裡 `last_synced_base_sha` 的值，把填好的完整命令給使用者。
+
 ## 0. Behavioral Core Principle
 
 This Claude framework passes information through the ticket system. The reader of any

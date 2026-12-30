@@ -13,8 +13,10 @@
 
 - [這套框架做什麼](#這套框架做什麼)
 - [安裝](#安裝)
+  - [框架檔不進版控（試行）](#框架檔不進版控試行)
 - [第一次使用](#第一次使用)
 - [更新到新版本](#更新到新版本)
+  - [升級到 4.0.0：票號新格式](#升級到-400票號新格式)
 - [設定檔分工](#設定檔分工)
 - [日常使用：主線程與代理人](#日常使用主線程與代理人)
 - [Ticket 系統](#ticket-系統)
@@ -96,8 +98,7 @@
 | Claude Code（當前版本） | 執行環境。框架以當前版本的 Claude Code 為準開發與驗證，不保證舊版相容；舊版缺少的工具或事件，對應的 hook 註冊不會保留。請先把 Claude Code 更新到最新版 |
 | git 2.28 以上 | 版本控制、worktree；`reference-transaction` hook 從 2.28 開始提供 |
 | Python 3.11 以上 | 工具腳本（`sync-claude-pull.py` 宣告 `>=3.11`）。`project-init check` 只回報偵測到的版本，不判斷是否足夠 |
-| uv | 執行 Hook、skill 的 CLI 與測試。沒有 uv 時 Hook 與 `project-init` 都無法執行 |
-| pyyaml（裝在 `python3` 指向的 Python） | 同步腳本 `sync-claude-pull.py` 拉取後，依 `config/hook-registry.yaml` 把 `settings.json` 缺少的 hook 補登記。缺少 pyyaml 時，腳本在 stderr 印出「auto_register_hooks 降級：缺少 pyyaml」並跳過這一步，結束碼不變；登記表有、`settings.json` 沒有的 hook 不會補上 |
+| uv | 執行 Hook、skill 的 CLI 與測試。沒有 uv 時 Hook 與 `project-init` 都無法執行。`sync-claude-pull.py` 需要的 pyyaml 由 uv 依腳本的宣告取得 |
 | gh（GitHub CLI，已登入） | 回報框架 issue |
 | zhtw-mcp（選用） | 繁體中文用語檢查。不使用時建立 `.claude/.zhtw-mcp-skip`，略過啟動時的可用性檢查 |
 
@@ -118,10 +119,10 @@ rm -rf .claude/.github
 
 接著在專案根目錄啟動 Claude Code，依序完成：
 
-1. **接受 workspace trust**：Claude Code 第一次在這個目錄啟動時，會詢問是否信任此資料夾，選信任；已信任過的目錄不會再詢問。之後 SessionStart hook 會把框架的 CLI（如 `ticket`、`worktree`、`doc`、`skill-sync`、`project-init`）安裝成 `~/.local/bin` 下的 shim（轉呼叫框架腳本的小型啟動檔，讓你在終端機直接輸入指令名稱）。以 `command -v ticket` 確認 shim 在 PATH 中（應顯示 `~/.local/bin` 下的路徑），找不到時把 `export PATH="$HOME/.local/bin:$PATH"` 加進 shell 設定檔（如 `~/.zshrc`）。shim 也可手動安裝：`python3 .claude/scripts/install-skill-clis.py`。
+1. **接受 workspace trust**：Claude Code 第一次在這個目錄啟動時，會詢問是否信任此資料夾，選信任；已信任過的目錄不會再詢問。之後 SessionStart hook 會把框架的 CLI（如 `ticket`、`worktree`、`doc`、`skill-sync`、`project-init`）安裝成 `~/.local/bin` 下的 shim（轉呼叫框架腳本的小型啟動檔，讓你在終端機直接輸入指令名稱）。以 `command -v ticket` 確認 shim 在 PATH 中（應顯示 `~/.local/bin` 下的路徑），找不到時把 `export PATH="$HOME/.local/bin:$PATH"` 加進 shell 設定檔（如 `~/.zshrc`）。shim 也可手動安裝：`uv run --no-project .claude/scripts/install-skill-clis.py`。
 2. **檢查環境**：`project-init check` 檢查 Python、uv、ripgrep 等項目，git 與 gh 要自己確認。
 3. **建立 `CLAUDE.md`**：複製 `.claude/templates/CLAUDE-template.md` 到專案根目錄，填入專案身份、技術選型與 Phase 3b 的實作代理人。有備份時，把舊 `CLAUDE.md` 的內容併進來。
-4. **建立 `settings.local.json`**：複製 `.claude/templates/settings-local-template.json` 為 `.claude/settings.local.json`，依檔內說明刪除註解：`_README`、`_INSTRUCTIONS` 兩個鍵，以及 `permissions.allow` 清單內以 `_COMMENT` 開頭的字串；再移除不適用的語言權限。有備份時，把舊 `settings.local.json` 的權限與 MCP 設定併進來。接著執行 `project-init onboard`：它檢查設定是否完整，檢查的項目由前面幾步建立，所以排在這裡；並列出 Flutter 專屬與專案專屬的 Hook 清單（分類見 `.claude/config/hook-language-classification.yaml`）。
+4. **建立 `settings.local.json`**：複製 `.claude/templates/settings-local-template.json` 為 `.claude/settings.local.json`，依檔內說明刪除註解：所有以 `_` 開頭的鍵（`_README`、`_INSTRUCTIONS`、`_COMMENT_MCP_SERVERS`），以及 `permissions.allow` 清單內以 `_COMMENT` 開頭的字串；再移除不適用的語言權限。有備份時，把舊 `settings.local.json` 的權限與 MCP 設定併進來。接著執行 `project-init onboard`：它檢查設定是否完整，檢查的項目由前面幾步建立，所以排在這裡；並列出 Flutter 專屬與專案專屬的 Hook 清單（分類見 `.claude/config/hook-language-classification.yaml`）。
 5. **提交**：先把框架要求的條目加進專案根目錄的 `.gitignore`，讓 `settings.local.json`、`hook-logs/` 等本機狀態與本機設定不進版控。下面的命令印出必要條目（含 `coverage/` 與票庫的 lock 項），把每一行加進 `.gitignore`。命令以非 0 結束代表舊版框架缺模組，stderr 會說明，先更新 `.claude` 再重跑。SessionStart 的 `.gitignore` 檢查以同一份清單比對。名稱層級的條目寫成 `.claude/**/<名稱>`：`.claude/<名稱>` 只忽略 `.claude/` 根層，`.claude/hooks/hook-logs/` 這類巢狀位置不會被忽略。舊的 `.gitignore` 若用根層寫法，檢查會列為缺項，改成命令印出的寫法即可。`.claude/plans/`、`.claude/analyses/`、`.claude/migration-backups/` 與 `.claude/.version-release.yaml` 不在清單內：它們不會隨 sync 推到框架 repo，但可以進專案的版控，要不要忽略由專案決定（分類見 [references/sync-exclusion-guide.md](./references/sync-exclusion-guide.md)〈類型 E〉）。
 
    ```bash
@@ -129,7 +130,7 @@ rm -rf .claude/.github
    ```
 
    接著 `git add .gitignore .claude CLAUDE.md` 後 commit，訊息建議用 `chore(sync): install .claude <版號>`（版號取 `.claude/VERSION`）。換機器時判斷某個檔是不是框架裝進來的，會以這筆提交辨認（見〈在另一台機器接手〉第 4 步）。
-6. **建立同步基準點**：在 Claude Code 內執行 `/sync-pull`，或到自己的終端機執行 `python3 .claude/scripts/sync-claude-pull.py`，記錄同步基準點（`.claude/sync-base.json`，進 git，拉取後與其他變更一起 commit）。這次拉取沒有基準點，會走全量 overlay，拉取中可能出現確認：`/sync-pull` 先不帶旗標執行取得 dry-run 清單，把清單附在詢問裡，你同意後才帶 `--confirm-overlay` 重跑；終端機則在印出清單後詢問 `Apply full overlay? [y/N]`。兩條路都照〈更新到新版本〉核對 dry-run 清單再回答。執行後以 `grep -qs last_synced_base_sha .claude/sync-base.json .claude/.sync-state.json && echo Y || echo N` 確認。有了基準點，之後的更新才會做三方合併，保留你本地的修改；沒有基準點時，更新會以上游內容整份覆蓋 `.claude/`（本機設定與 `sync-preserve.yaml` 列出的檔案除外），本地修改會被蓋掉。剛安裝、尚未做任何本地修改時，最適合建立基準點。
+6. **建立同步基準點**：在 Claude Code 內執行 `/sync-pull`，或到自己的終端機執行 `uv run .claude/scripts/sync-claude-pull.py`，記錄同步基準點（`.claude/sync-base.json`，進 git，拉取後與其他變更一起 commit）。這次拉取沒有基準點，會走全量 overlay，拉取中可能出現確認：`/sync-pull` 先不帶旗標執行取得 dry-run 清單，把清單附在詢問裡，你同意後才帶 `--confirm-overlay` 重跑；終端機則在印出清單後詢問 `Apply full overlay? [y/N]`。兩條路都照〈更新到新版本〉核對 dry-run 清單再回答。執行後以 `grep -qs last_synced_base_sha .claude/sync-base.json .claude/.sync-state.json && echo Y || echo N` 確認。有了基準點，之後的更新才會做三方合併，保留你本地的修改；沒有基準點時，更新會以上游內容整份覆蓋 `.claude/`（本機設定與 `sync-preserve.yaml` 列出的檔案除外），本地修改會被蓋掉。剛安裝、尚未做任何本地修改時，最適合建立基準點。
 7. **放回自訂的 command 與 agent**：有備份時，做三個動作：
    - 把自訂的 command、agent 放回 `.claude/commands/`、`.claude/agents/`，與框架同名時改名。
    - 把每個檔案相對於 `.claude/` 的路徑列進 `.claude/sync-preserve.yaml`：
@@ -139,9 +140,9 @@ rm -rf .claude/.github
        - agents/<你的代理人>.md
      ```
 
-   - 提交這些檔案；`sync-preserve.yaml` 本身在 `.gitignore` 裡，不進 git。
+   - 提交這些檔案與 `sync-preserve.yaml`。
 
-   `sync-preserve.yaml` 在沒有基準點的拉取、上游日後新增同名檔、換機器時生效，換機器時可複製這份清單過去。這一步放在第 6 步之後，是因為第 6 步那次拉取沒有基準點，會刪除或轉存不在上游的檔案；自訂檔晚一步放回，就不會經過那次清除。
+   `sync-preserve.yaml` 在沒有基準點的拉取、上游日後新增同名檔、換機器時生效；它進 git，換機器時跟著 clone 過去。這一步放在第 6 步之後，是因為第 6 步那次拉取沒有基準點，會刪除或轉存不在上游的檔案；自訂檔晚一步放回，就不會經過那次清除。
 
    自訂檔含專案票號時，在 `.claude/` 內寫入會被 `reference-stability-rule8-guard-hook.py` 擋下（框架檔案禁止引用專案票號）。移除票號，或改放 `.claude/project-integration/`（該目錄不同步，不在掃描範圍）。
 
@@ -149,19 +150,26 @@ rm -rf .claude/.github
 
 專案已經在別台機器安裝過框架，這台機器 clone 專案之後，依序做：
 
-1. **clone**：`git clone <專案 repo>`。`.claude/` 已在專案的 git 裡，不需要再 clone 框架。
+1. **clone**：`git clone <專案 repo>`。`.claude/` 已在專案的 git 裡，不需要再 clone 框架。`.claude/VERSION` 不存在時，這個專案的框架檔不進版控，先照 [framework-untracked-guide.md](./references/framework-untracked-guide.md)〈安裝〉裝好再繼續。
 2. **啟動並信任**：在專案根目錄啟動 Claude Code，接受 workspace trust；SessionStart 會自動安裝 CLI shim（做法與驗證見〈首次安裝〉第 1 步）。
 3. **建立 `settings.local.json`**：複製 `.claude/templates/settings-local-template.json` 為 `.claude/settings.local.json`（做法見〈首次安裝〉第 4 步）。專案專屬權限與 MCP 設定從原機器的檔案自行帶過來。
 4. **確認同步狀態**：同步基準點與固定版本（`.claude/sync-base.json`）、拉取時原地保留的檔案清單（`.claude/sync-preserve.yaml`）都在 git 裡，clone 下來就有，第一次更新就走三方合併。以 `grep -qs last_synced_base_sha .claude/sync-base.json && echo Y || echo N` 確認；N 表示原機器還沒把這兩個檔 commit（較舊的版本把它們放在 git 之外，基準點記在 `.claude/.sync-state.json`）。這時從原機器複製 `.claude/.sync-state.json` 與 `.claude/sync-preserve.yaml` 過來，第一次更新會把基準點與固定版本移進 `sync-base.json`，之後與其他變更一起 commit。
 
    原機器取不到這兩個檔時，在這台機器重建：
-   - 執行 `python3 .claude/scripts/sync-claude-pull.py --audit` 列出「本地有上游無」的檔案。它是唯讀稽核，不改 `.claude/` 的檔案內容，只會產生 Python 的 `__pycache__`。列出的檔逐一判斷是不是自己建的，自建的就把相對於 `.claude/` 的路徑列進 `.claude/sync-preserve.yaml`：
+   - 執行 `uv run .claude/scripts/sync-claude-pull.py --audit` 列出「本地有上游無」的檔案。它是唯讀稽核，不改 `.claude/` 的檔案內容，只會產生 Python 的 `__pycache__`。列出的檔逐一判斷是不是自己建的，自建的就把相對於 `.claude/` 的路徑列進 `.claude/sync-preserve.yaml`：
      - 已追蹤的檔：以 `git log --format='%h %s' -- .claude/<路徑>` 看最早那筆提交（輸出的最後一行）。它是安裝框架的提交或 `chore(sync)` 開頭的拉取提交，就是框架裝進來的；是其他提交，就是自建。安裝提交沒有用 `chore(sync)` 開頭時，以 `git log --diff-filter=A --format='%h %s' -- .claude/VERSION` 查出是哪一筆。自建檔與安裝在同一筆提交時，這個方法分不出來，改看檔名與內容判斷。
      - 未追蹤的檔（`git log` 沒有輸出）：是這台機器上自己放進去的，視為自建；不想保留就先刪除。
 
      `--audit` 在沒有基準點時會提示列入 `.claude/sync-preserve.yaml`：照該提示做，因為下次拉取會刪除或轉存未列入的檔案。
-   - 基準點留到第一次更新時建立：照〈更新到新版本〉沒有基準點的做法，並以 `--bump v$(cat .claude/VERSION)` 先固定在專案目前的版本。沒有固定版本就直接拉，目標是上游最新版，等於同時升級框架。固定版本會記在 `sync-base.json`，之後的拉取都停在這一版；要升級時執行不帶版號的 `python3 .claude/scripts/sync-claude-pull.py --bump` 解除固定。
+   - 基準點留到第一次更新時建立：照〈更新到新版本〉沒有基準點的做法，並以 `--bump v$(cat .claude/VERSION)` 先固定在專案目前的版本。沒有固定版本就直接拉，目標是上游最新版，等於同時升級框架。固定版本會記在 `sync-base.json`，之後的拉取都停在這一版；要升級時執行不帶版號的 `uv run .claude/scripts/sync-claude-pull.py --bump` 解除固定。
 5. **補回其他只在本機的狀態**：不使用 zhtw-mcp 時重建 `.claude/.zhtw-mcp-skip`。`.claude/sync-skills.yaml`（選擇性同步的設定）在 git 裡；原機器還沒 commit 它時才從原機器複製。`.claude/handoff/` 不跨機器，在原機器交接的票改用 `ticket track full <票號>` 讀票面接手，不用 `ticket resume`。
+6. **票號標籤不用搬**：新 clone 會在第一次建根票時產生自己的標籤。不要把原機器的 `ticket.idTag` 複製過來，兩台都在建票時會撞號。改用複製資料夾的方式搬機器，而原機器還會繼續使用時，照〈多個 clone 同時建票〉清除其中一邊的標籤。
+
+### 框架檔不進版控（試行）
+
+預設做法是把 `.claude/` 整個提交進專案。另一種做法是專案只追蹤自己的檔，框架檔由每台機器各自安裝，專案的 diff 不再出現框架更新。代價是 clone 之後要先跑一行安裝命令；漏跑就開 Claude Code 時，所有守衛都不會執行，也不會有訊息。
+
+這個做法從 3.12.0 開始試行，由一個專案走完全程之後才開放，其他專案先維持預設。步驟、限制與換機器的做法見 [references/framework-untracked-guide.md](./references/framework-untracked-guide.md)。
 
 ---
 
@@ -193,9 +201,9 @@ grep -qs last_synced_base_sha .claude/sync-base.json .claude/.sync-state.json &&
 
 ```bash
 /sync-pull                                                   # 在 Claude Code 內執行；全量 overlay 時先附清單詢問再套用
-python3 .claude/scripts/sync-claude-pull.py                  # 在自己的終端機直接執行；全量 overlay 時印清單後詢問 y/N
-python3 .claude/scripts/sync-claude-pull.py --bump v<版號>   # 固定在某一版
-python3 .claude/scripts/sync-claude-pull.py --bump           # 解除固定，回到最新版
+uv run .claude/scripts/sync-claude-pull.py                  # 在自己的終端機直接執行；全量 overlay 時印清單後詢問 y/N
+uv run .claude/scripts/sync-claude-pull.py --bump v<版號>   # 固定在某一版
+uv run .claude/scripts/sync-claude-pull.py --bump           # 解除固定，回到最新版
 ```
 
 - `/sync-pull` 在 Claude Code 內執行腳本，腳本讀不到你的輸入。沒有基準點而有本地差異時的行為依本地 `.claude/` 的版本（`.claude/VERSION`）而定：
@@ -225,13 +233,41 @@ commit 之後再拉取。
    - 其三，輸出中「刪除 N 個非 git 追蹤的過時檔案」底下列出的檔案：已從磁碟刪除，變空的目錄也一併刪除。從輸出中「備份位置」那一行所列的目錄取回，先建回所在目錄：`mkdir -p .claude/<所在目錄>`，再 `cp <備份位置>/.claude/<路徑> .claude/<路徑>`。
 
    最後執行 `grep -qs last_synced_base_sha .claude/sync-base.json .claude/.sync-state.json && echo Y || echo N`，確認基準點已建立。
-2. **處理衝突**：衝突區塊以標記寫回原檔，對照副本在 `.claude/.sync-conflicts/`。逐檔決定採本地、採上游或手動合併後，執行 `python3 .claude/scripts/sync-claude-pull.py --resolve-done` 推進基準點。
+2. **處理衝突**：衝突區塊以標記寫回原檔，對照副本在 `.claude/.sync-conflicts/`。逐檔決定採本地、採上游或手動合併後，執行 `uv run .claude/scripts/sync-claude-pull.py --resolve-done` 推進基準點。
 3. **提交**：把這次拉取的變更提交成單一 commit（訊息格式 `chore(sync): pull .claude 更新（上游 <short-sha>）`），不與其他工作混在一起。提交後，刪除 `.claude/.sync-conflicts/`，殘留會在下次拉取時與新衝突混在一起；全量 overlay 的更新要先處理完第 1 步列出的轉存檔再刪。
 4. **處理幽靈註冊**：拉取收尾若出現「settings.local.json 含 hook 註冊」的警告，先不帶參數執行 `.claude/hooks/hook-registration-coverage-check.py` 看命中哪幾筆，再加 `--fix` 執行，從 `settings.local.json` 移除指向已不存在檔案的註冊。
 5. **對齊專案**：執行 `/framework-update-adaptation`。這一步逐項分類本次的變更（專案對框架檔案的修改被上游覆寫、上游廢除或改名、產物要重驗等），依類別建票，由後續的票處理。
 6. **重啟 session**：已啟動的 session 不會重新讀取 hook 註冊，拉取後要重啟才會用新版 Hook。
 
 各步驟的細節見 [commands/sync-pull.md](./commands/sync-pull.md)〈pull 後檢查清單（強制）〉，同步原理見 [references/sync-mechanism-guide.md](./references/sync-mechanism-guide.md)。
+
+### 升級到 4.0.0：票號新格式
+
+4.0.0 起，新建的根票號是 `<標籤>-<流水號>`，不含版本與波次。升級後新建的根票就是新格式，沒有沿用舊格式的設定；子票沿用父票的格式。既有的票、分支與 commit 不改名，兩種格式並存。
+
+**升級前先找會壞的自建工具**。在專案根目錄執行：
+
+```bash
+git grep -nIE -e '-W[^[:alnum:][:space:]-]' -e 'W(\\d|\[0-9)' -e 'work-logs/v?[{$%<]' -- . ':!docs' ':!*.md' ':!.claude'
+```
+
+`.claude/` 內自己加的檔與 `.git/hooks/` 不在上面的範圍，以 `grep -nE` 對那些檔跑同樣三個樣式。以 `-` 切開票號取第二段這類寫法沒有固定字樣，查不出來，要自己回想。
+
+| 找到的寫法 | 遇到新票號時 | 改法 |
+|------|------|------|
+| 以正則比對票號（CI、commit 訊息檢查、分支規則） | 比對不到，多半不報錯 | Python 程式改用 `.claude/lib/ticket_id_pattern.py` 的樣式；其他語言把該檔的標籤樣式併進自己的正則 |
+| 由票號取版本或波次 | 取不到，或拋例外 | 讀票的 `version`、`wave` 欄位 |
+| 由票號拼票檔路徑 | 找不到檔 | 以 `ticket track full <票號>` 讀，或在 `docs/work-logs/` 下以檔名找 |
+| 內嵌 `tracking_schema.json` 副本的應用程式 | 新票號不符 `id_pattern` | 換成 4.0.0 的匯出檔 |
+| 依檔名排序判斷先後 | 只在同一標籤內成立 | 讀 `created` 欄位 |
+
+**團隊要一起升級**：還在舊版的成員，`ticket track list` 等命令不列新票，也不報錯。框架檔不進版控的專案要各自更新，更容易漏。
+
+**標籤不用設定**：第一次建根票時自動產生，存在該 clone 的 `.git/config`，每個 clone 一個。撞號時用 `ticket track rename` 改號，見〈多個 clone 同時建票〉。
+
+**Windows 先更新舊的 `ticket.exe`**：以前用 `uv tool install` 裝過 ticket、doc、worktree 的電腦，`~/.local/bin` 可能還留著舊版 `.exe`。框架內部的部分呼叫會執行到它，舊版不認得新票號，例如發版的 `finish` 前移會中止。以 `where ticket` 查到 `.exe` 時，在專案根目錄對這三個 skill 各執行一次 `uv tool install --force --editable .claude/skills/<名稱>`（tarrragon/claude#230）。
+
+**沒有 git 的目錄不能建根票**：標籤存在 git 設定，請先執行 `git init`。以 `--parent` 建子票不受影響；`batch-create` 與 `generate` 一律失敗。
 
 ---
 
@@ -242,10 +278,11 @@ commit 之後再拉取。
 | `.claude/settings.json` | Hook 註冊、框架權限、狀態列 | 框架 | 隨 `/sync-pull` 更新，不在專案修改 | 是 |
 | `.claude/settings.local.json` | 回應格式（`outputStyle`）、MCP server、環境變數、專案專屬權限；`hooks` 區段由框架依專案 hook 清冊產生，不手寫 | 專案 | 不同步 | 否，每台機器各自從範本建立 |
 | `CLAUDE.md`（專案根目錄） | 專案身份、技術選型、實作代理人 | 專案 | 不同步 | 是 |
-| `.claude/project-integration/` | 專案對框架的宣告，例如合併閘門要跑哪些測試、專案自有 hook 的清冊 `hook-registry.yaml`（格式見 [references/project-hook-registry-format.md](./references/project-hook-registry-format.md)） | 專案 | 不同步 | 是 |
+| `.claude/project-integration/` | 專案對框架的宣告，例如合併閘門要跑哪些測試、專案自有 hook 的清冊 `hook-registry.yaml`（格式見 [references/project-hook-registry-format.md](./references/project-hook-registry-format.md)）、全專案共用的權限與環境變數 `project-settings.json`（只收 `env` 與 `permissions` 的 `allow`、`deny`、`ask`、`additionalDirectories`；session 啟動時併入 `settings.local.json`，不覆蓋該機器自己的值） | 專案 | 不同步 | 是 |
 | `.claude/sync-preserve.yaml` | 拉取時要原地保留的本地特化清單 | 專案 | 本身不同步；列入的檔案不被覆蓋或刪除 | 是 |
 | `.claude/sync-skills.yaml` | 選擇性同步的設定（同步哪些 skill、哪些 skill 不推送） | 專案 | 不同步 | 是 |
 | `.claude/sync-base.json` | 同步基準點（`last_synced_base_sha`）與固定版本（`pinned_version`） | 拉取、推送腳本寫入 | 不同步；拉取、推送成功後更新，與其他變更一起 commit | 是 |
+| `.claude/.gitignore`、`.worktreeinclude` | 框架檔不進版控時的忽略清單與 worktree 帶入清單 | 拉取腳本產生 | 不同步；拉取後重寫 | 是 |
 
 `.claude/.sync-state.json`（上次推送紀錄、衝突輪的待確認基準點）與 `hook-logs/` 等本機狀態與本機設定不進 git。`.gitignore` 要加的條目以〈首次安裝〉第 5 步的命令輸出為準，分類見 [references/sync-exclusion-guide.md](./references/sync-exclusion-guide.md)〈五類分類定義〉。
 
@@ -290,7 +327,7 @@ commit 之後再拉取。
 | 主線程直接讀票檔 | `ticket track full <票號>` |
 | `git add -A`、`git add .` 等廣域暫存 | 精確 `git add <檔案>`，以 `git diff --cached --name-only` 核對後再 commit |
 | 主線程寫產品程式碼 | 建票派發代理人 |
-| 在保護分支（`main`、`master`、`develop`、`release/*`、`production`）上修改或提交豁免路徑以外的檔案（Edit、Write 與 Bash 的 `git commit` 都會被擋）。豁免路徑是 `.claude/`、`docs/`、`scripts/experiments/` 開頭的路徑，以及專案根目錄的 `CLAUDE.md`、`README.md`、`CHANGELOG.md`、`package.json`、`manifest.json`、`.gitignore`、`.gitattributes` | 在 worktree 裡改 |
+| 在保護分支（`main`、`master`、`develop`、`release/*`、`production`）上修改或提交豁免路徑以外的檔案（Edit、Write 與 Bash 的 `git commit` 都會被擋）。豁免路徑是 `.claude/`、`docs/`、`scripts/experiments/` 開頭的路徑，以及專案根目錄的 `CLAUDE.md`、`README.md`、`CHANGELOG.md`、`package.json`、`manifest.json`、`.gitignore`、`.gitattributes`、`.worktreeinclude`。把框架檔改為不進版控的那一次提交例外：檔案都還在磁碟上而且內容不變時放行 | 在 worktree 裡改 |
 | 寫入 Claude Code 原生 memory | 依情境寫進 `error-patterns/`、規則或專案的 `docs/`，訊息會指出該寫到哪裡 |
 
 照訊息給的替代做法改，不要換個寫法繞過。Hook 判斷錯誤時，回報框架 issue（見〈回報框架問題〉）。
@@ -301,7 +338,11 @@ commit 之後再拉取。
 
 ### 票的位置與類型
 
-每件工作是一張 Markdown 票，路徑為 `docs/work-logs/v<major>/v<major.minor>/v<版號>/tickets/<版號>-W<波次>-<序號>.md`。波次（wave）是版本內相互隔離的執行批次，不同波次的票不互相依賴；版本只有一批時，建票一律用 `--wave 1`。frontmatter 記錄狀態、執行者、驗收條件等欄位，票的內文依序記錄任務摘要、問題分析、解法與測試結果。
+每件工作是一張 Markdown 票，路徑為 `docs/work-logs/v<major>/v<major.minor>/v<版號>/tickets/<票號>.md`，票號格式為 `<標籤>-<流水號>`，例如 `<標籤>-0042`，子票在後面加 `.1`。4.0.0 以前建立的票是 `<出生版號>-W<波次>-<序號>`，不改名，兩種格式並存。波次（wave）是版本內相互隔離的執行批次，不同波次的票不互相依賴；版本只有一批時，建票一律用 `--wave 1`。frontmatter 記錄狀態、執行者、驗收條件等欄位，票的內文依序記錄任務摘要、問題分析、解法與測試結果。
+
+**票號不含版本**：標籤是每份 clone 的三碼代號，流水號在同一標籤內跨版本連號。票號在建立時決定，之後不再改變；`ticket migrate <票號> <目標版本>` 只改 frontmatter 的 `version` 欄位並把票檔搬到目標版本目錄。要知道票屬於哪個版本，讀 `version` 欄位；要找票檔，以 `ticket track full <票號>` 查，或在 `docs/work-logs/` 下所有 `tickets/` 目錄以檔名找。舊格式票號的前綴是出生版本，不是現行版本，也不要由它拼出路徑。
+
+未排定版本的票放在 backlog：`version` 欄位為 `backlog`，票檔在 `docs/work-logs/backlog/tickets/`。以 `ticket create --version backlog` 建立，或以 `ticket migrate <票號> backlog` 移入；排定後以 `ticket migrate <票號> <版本>` 移出。
 
 | 類型 | 用途 |
 |------|------|
@@ -340,15 +381,22 @@ ticket track complete <票號> --as <執行者>                 # --as 申報執
 
 ### 多個 clone 同時建票
 
-`ticket create` 取同一波次目前最大的序號再加 1。最大號從四個地方收集：本地工作樹、本地 main、同一 repo 的其他 worktree，以及已 fetch 的 remote-tracking 主分支（`origin/main` 或 `origin/master`）。另一台機器或另一個 clone 建的票，在你 fetch 之前不會出現在這四處，所以兩邊仍可能配到同一個票號。
+每份 clone 第一次建根票時產生自己的標籤，存在該 clone 的 git 設定 `ticket.idTag`（以 `git config --local --get ticket.idTag` 查看），同一 clone 的 worktree 共用。`ticket create` 取這個標籤目前最大的流水號再加 1。不同 clone 的標籤不同，所以各自建票不會撞號。合法標籤有 11,340 種，兩份 clone 恰好抽到同一個的機率約為一萬一千分之一。
 
-- **降低機率**：建票前先 `git fetch`。fetch 後，對方已推上 origin 的票號會被計入，不會再配到同號。
+下列情況兩邊的標籤會相同，要在其中一邊執行 `git config --local --unset-all ticket.idTag`，下次建根票會產生新的：
+
+- 複製整個專案資料夾（連同 `.git`），而不是用 `git clone`。
+- 以同一份映像檔或範本建立多個開發環境。
+
+每次都重新 clone 的環境（雲端 session、CI）每次會產生新標籤。想固定時，在建票前執行 `git config --local ticket.idTag <標籤>`，每個環境用不同的值。
+
+子票以 `<父票號>.<序號>` 配號，格式跟著父票。兩份 clone 對同一張父票各自建子票時仍可能撞號，建子票前先 `git pull` 取得對方的票可降低機率。
+
 - **撞號怎麼出現**：兩邊各自 commit 了同名的票檔，合併或 pull 時，該票檔出現 add/add 衝突（`both added`）。衝突只發生在票檔路徑上，內容是兩張不同的票。
 - **處置**：
-  1. 以 `git merge --abort` 中止這次合併，兩邊的票都保留原樣。
-  2. 在自己這邊把較晚建立、或尚未被別處引用的那張改號：先以 `ticket migrate <舊票號> <新票號> --dry-run` 預覽，再去掉 `--dry-run` 執行。新票號取 fetch 後最大號的下一號。
-  3. 改號完成後，migrate 會列出票檔以外仍引用舊票號的位置（commit 訊息、文件、其他票），逐一確認是否要改。
-  4. commit 後重新合併。
+  1. 以 `ticket track rename <舊號> <新號>` 改號（先加 `--dry-run` 看影響範圍；只能換最後一段序號（根票是流水號，子票是 `.N`），標籤與父號不變；舊格式票同樣只換最後一段，版本前綴與波次不變）。`in_progress` 或已有 `feat/<票號>` 分支的票會被拒絕。
+  2. 不要手動改號。改號會牽動 `children`、`parent_id`、`blockedBy`、`spawned_tickets` 與其他票內文的引用，手動處理不完整。`rename` 被拒，或合併後才發現撞號而無法以 `rename` 處理時，兩張票都保留，回報到框架 issue tarrragon/claude#110，附上兩張票的內容。
+  3. 合併時同一票檔路徑出現 add/add 衝突，先把其中一方的票檔內容另存成暫存檔，不覆寫任何一方，再處理合併。
 - **之後查舊號**：舊票號被留在 commit 訊息或對話紀錄裡時，以 `ticket track resolve <舊票號>` 查出現行票號。
 
 完整命令見 [skills/ticket/SKILL.md](./skills/ticket/SKILL.md)〈子命令路由表〉，生命週期規則見 [pm-rules/ticket-lifecycle.md](./pm-rules/ticket-lifecycle.md)。
@@ -405,12 +453,12 @@ worktree merge --branch <分支名>                  # 只用於萃取不到票�
 worktree cleanup <票號>                           # 清理已合併的 worktree
 ```
 
-- 票不是 completed 時，`worktree merge <票號>` 在合併前就拒絕，以結束碼 1 結束，main 與分支都不變。拒絕訊息會建議先 complete；要先合併再完成票時，改用 `--pre-acceptance`。
+- 票不是 completed 時，`worktree merge <票號>` 在合併前就拒絕，以結束碼 1 結束，main 與分支都不變。拒絕訊息會列出 `--pre-acceptance` 的寫法；不是 worktree 派發而票已做完時，才先 complete。
 - worktree 只含 git 追蹤的內容。`.gitignore` 排除的依賴（如 `node_modules`）要在 worktree 內另外安裝，建置快取則在第一次建置時重新產生（較慢），見 worktree SKILL〈worktree 不含的狀態〉。
 
 以 Agent 工具派發代理人時，可加上參數 `isolation: "worktree"`，由 Claude Code 自動建立隔離 worktree。隔離 worktree 從 `origin/main` 建立（`worktree create` 則從本機 `main`），派發前先 push main，否則會建在舊的基底上。這種派發下代理人只做到在 worktree 內 commit；主線程以 `worktree merge --branch <分支名>` 合併（經合併閘門），驗證之後才在主 checkout 執行 `complete`（見 [references/agent-definition-standard-details.md](./references/agent-definition-standard-details.md)〈隔離派發的收尾界線〉）。
 
-**合併前全套件**（合併閘門）：`worktree merge` 先在合併結果的快照裡跑測試，紅燈就不合併並列出失敗項。`.claude/` 內的套件由框架對應。專案自己的測試要在 `.claude/project-integration/merge-gate.yaml` 宣告。沒有宣告時，內建對應只在合併快照根目錄有 `pubspec.yaml` 時生效（沒有則下列路徑都算範圍外，只印 WARNING）；有的話，改到 `lib/`、`test/`、`integration_test/`、`macos/`、`docs/`、`assets/` 或 `pubspec.yaml` 等 Flutter 設定檔會跑內建的 `fvm flutter test`，改到不屬於任何套件的其他路徑則只印 WARNING、不跑測試就合併，所以非 Flutter 專案一定要宣告：
+**合併前全套件**（合併閘門）：`worktree merge` 先在合併結果的快照裡跑受影響的測試子集（Flutter 與專案宣告套件、選擇失敗或定期全套件停用時退回全套件），紅燈就不合併並列出失敗項；全套件改在 main 上定期執行。子集選法、退回條件與定期全套件見 SKILL〈合併前全套件〉。`.claude/` 內的套件由框架對應。專案自己的測試要在 `.claude/project-integration/merge-gate.yaml` 宣告。沒有宣告時，內建對應只在合併快照根目錄有 `pubspec.yaml` 時生效（沒有則下列路徑都算範圍外，只印 WARNING）；有的話，改到 `lib/`、`test/`、`integration_test/`、`macos/`、`docs/`、`assets/` 或 `pubspec.yaml` 等 Flutter 設定檔會跑內建的 `fvm flutter test`，改到不屬於任何套件的其他路徑則只印 WARNING、不跑測試就合併，所以非 Flutter 專案一定要宣告：
 
 ```yaml
 suites:
@@ -419,7 +467,7 @@ suites:
     command: [npm, test]
 ```
 
-**測試名額**：主線程與代理人跑測試時，命令經 `python3 .claude/scripts/run-with-timeout.py <秒數> -- <命令>` 執行，`<秒數>` 是命令本身的逾時上限（排隊時間不計入）。腳本判為較重的命令（如沒有指定測試檔的全套件）才排隊取得全機共用名額，避免多個 session 同時跑全套件拖垮機器。結束碼 124 是逾時，125 是等不到名額（命令沒有執行）。
+**測試名額**：主線程與代理人跑測試時，命令經 `uv run --no-project .claude/scripts/run-with-timeout.py <秒數> -- <命令>` 執行，`<秒數>` 是命令本身的逾時上限（排隊時間不計入）。腳本判為較重的命令（如沒有指定測試檔的全套件）才排隊取得全機共用名額，避免多個 session 同時跑全套件拖垮機器。結束碼 124 是逾時，125 是等不到名額（命令沒有執行）。
 
 worktree 指令與合併閘門見 [skills/worktree/SKILL.md](./skills/worktree/SKILL.md)〈合併前全套件（merge 預設行為）〉，測試名額見 [shared-resources.md](./skills/multi-session-orchestration/references/shared-resources.md)〈2. 名額佇列〉。
 
@@ -441,7 +489,7 @@ worktree 指令與合併閘門見 [skills/worktree/SKILL.md](./skills/worktree/S
 ### 開始協作
 
 1. 選一個 session 擔任主控，執行 `/rename 主控`。
-2. 主控建立協調票。版本已凍結（`docs/todolist.yaml` 有 `scope: frozen`）時，`ticket create` 會擋下新的根票，包括協調票：改對進行中的票執行 `ticket track set-coordination <票號>`，或在凍結前建好協調票。版本尚未凍結時，在〈Ticket 系統〉的 `ticket create` 參數之外加上 `--coordination`，建好後以 `ticket track claim <票號>` 認領（新票是 pending，認領後才是 in_progress）。協調票是 active 版本中帶 `coordination: true` 且狀態為 in_progress 的票，線狀態面板與狀態列都從它讀取資料。
+2. 主控建立協調票。不論版本是否凍結（`docs/todolist.yaml` 的 `scope: frozen`），都在〈Ticket 系統〉的 `ticket create` 參數之外加上 `--coordination`，建好後以 `ticket track claim <票號>` 認領（新票是 pending，認領後才是 in_progress）。協調票是帶 `coordination: true` 且狀態為 in_progress 的票，先找 active 版本，沒有時找 planned 版本，線狀態面板與狀態列都從它讀取資料。
 3. 主控在協調票的 `## Solution` 為每條線寫目標行與現行佇列行。佇列變動時追加新行，不改舊行，每條線以最後一行為準：
 
    ```text
@@ -452,7 +500,7 @@ worktree 指令與合併閘門見 [skills/worktree/SKILL.md](./skills/worktree/S
 
    目標行與佇列行各自獨立成段：行首就是 `**L`、前面不留空白，不放進清單或表格。上面的範例在編號清單內，複製時去掉縮排。收線（這條線不再派票）時佇列寫 `（無）`，線狀態面板靠它判定這條線已收線。
 
-4. 每條線開一個 session，以線主題命名：`claude -n <名稱>`。主控把佇列與注意事項寄給該線。
+4. 每條線開一個 session，以線主題命名：`claude -n <名稱> --autocompact 400k --settings '{"autoCompactEnabled":true}'`。主控把佇列與注意事項寄給該線。
 
 ### 溝通
 
@@ -471,7 +519,7 @@ worktree 指令與合併閘門見 [skills/worktree/SKILL.md](./skills/worktree/S
 
 ### /clear 與 /compact 之後
 
-- **線**：主軸不變（續做、轉階段、context 達門檻）時，線收尾寫好票面後，由你在原 session 輸入 `/clear`，主控再重新派發。只有主軸改變時才由你 `/rename <新線主題>` 或另開 session；改名後舊名立即無法定址，主控要同時更新現行佇列行裡的 session 名稱。收線後由你關閉該 session。
+- **線**：沒有在途工作而要換 session 時，主控收線並給你新 session 的名稱與命令，由你關閉舊 session 再另開。工作線以自動壓縮命令啟動，做到一半時會自行壓縮續做，不需要你動手。你把 session 改做另一條線時用 `/rename <新線主題>`；改名後舊名立即無法定址，主控要同時更新現行佇列行裡的 session 名稱。
 - **主控**：只在 context 將要耗盡、或你明示要清除時才 `/clear` 或 `/compact`。清除後，主控先以 `line_status` 工具判讀各線狀態，分為已收線、`/clear` 後繼續、`/compact` 後繼續、新 session 接手。判讀結果寫進協調票，再向你回報。
 - 你說「繼續工作」這類沒有指定對象的指示時，主控先列出開線計畫表給你確認，不直接派票。
 
@@ -508,8 +556,8 @@ line-board 是隨 skills 目錄載入的 Claude Code plugin，讓你在一個終
 
 ```bash
 FI=.claude/skills/framework-issue/scripts
-python3 $FI/section_comment.py dedup --keywords "<關鍵字>" "<另一組關鍵字>"   # 先查重
-python3 $FI/create_issue.py --title "<標題>" --body "$(cat <內文的檔案>)"    # 沒有重複才建立
+uv run --no-project $FI/section_comment.py dedup --keywords "<關鍵字>" "<另一組關鍵字>"   # 先查重
+uv run --no-project $FI/create_issue.py --title "<標題>" --body "$(cat <內文的檔案>)"    # 沒有重複才建立
 ```
 
 內文先寫進一個檔案，再以 `"$(cat <內文的檔案>)"` 傳入。擋下的訊息常含反引號，依〈Ticket 系統〉的通則，不直接寫在雙引號裡。
@@ -517,7 +565,7 @@ python3 $FI/create_issue.py --title "<標題>" --body "$(cat <內文的檔案>)"
 沒有 gh 時，先在 GitHub 網頁的 `tarrragon/claude` Issues 頁以關鍵字搜尋查重，沒有重複再以「框架問題回報」範本建立 issue（範本要求填 `.claude/VERSION`）。
 
 - `create_issue.py` 會自動附上環境資訊與框架版本（`.claude/VERSION`）。
-- 查重命中時，逐一判定命中的 issue 與你的問題是什麼關係：判定為重複，就改用 `python3 $FI/section_comment.py observe <issue 號> --summary "<摘要>" --session <識別> --content-file <內容檔>` 補充實測（`--session` 會公開寫進 comment 首行，不要放專案名稱），`observe` 同樣會自動附上框架版本；同一領域、不同層級（例如框架整體對單一 skill）是切分，只是提及、領域不同是引用，這兩種就建新 issue 並在內文引用（見 [comment-as-section-protocol.md](./skills/framework-issue/references/comment-as-section-protocol.md)〈init 前查重：三種關係處置〉）。
+- 查重命中時，逐一判定命中的 issue 與你的問題是什麼關係：判定為重複，就改用 `uv run --no-project $FI/section_comment.py observe <issue 號> --summary "<摘要>" --session <識別> --content-file <內容檔>` 補充實測（`--session` 會公開寫進 comment 首行，不要放專案名稱），`observe` 同樣會自動附上框架版本；同一領域、不同層級（例如框架整體對單一 skill）是切分，只是提及、領域不同是引用，這兩種就建新 issue 並在內文引用（見 [comment-as-section-protocol.md](./skills/framework-issue/references/comment-as-section-protocol.md)〈init 前查重：三種關係處置〉）。
 - 結束碼 3 表示降級、結果不完整，或被拒絕而沒有送出（例如 gh 未登入、部分查詢失敗、observe 的內容為空），讀 stderr 的說明。
 - consumer 不自行修改 `.claude/` 的通用內容。修正由主控方排進某個版本發版，issue 會留言寫明哪一版修好，之後以 `/sync-pull` 取得。
 - 等修復期間，如果框架問題讓你的工作需要繞路、重做或停工，在該 issue 以 `observe` 附一則觀測，`--summary` 與內容檔第一行都寫「拖慢專案」與受影響的工作。主控方規劃版本時會讀這些標記（見 [escalation-flow.md](./skills/framework-issue/references/escalation-flow.md)〈修復時點：版本分診〉）。
@@ -535,13 +583,13 @@ skill 發佈庫 `tarrragon/claude-skills` 收錄可以單獨安裝的 skill。�
 | 情境 | 做法 |
 |------|------|
 | 只想用某些 skill，不同步整個框架 | `skill-sync list` 查看可用的 skill，`skill-sync pull <名稱>` 裝進 `.claude/skills/<名稱>/` |
-| 你的專案在 `CLAUDE.md` 宣告為某個 skill 的開發上游 | 在本地修改該 skill，以 `skill-sync push <名稱>` 送進發佈庫；主控方發版前收入框架。推送前先跑不帶名稱的 `skill-sync pull`，確認本地與發佈庫哪一邊領先。發佈庫領先時先 `skill-sync pull <名稱>`：它會整份覆蓋本地，拉完要把尚未推送的本地修改補回，再推送 |
+| 你的專案是某個 skill 的開發上游（在 `CLAUDE.md` 宣告，或以 `--track-skill` 把它改為專案追蹤） | 在本地修改該 skill，以 `skill-sync push <名稱>` 送進發佈庫；主控方發版前收入框架。推送前先跑不帶名稱的 `skill-sync pull`，確認本地與發佈庫哪一邊領先。發佈庫領先時先 `skill-sync pull <名稱>`：它會整份覆蓋本地，拉完要把尚未推送的本地修改補回，再推送 |
 
 - 同一台機器上有框架專案時，SessionStart 安裝 shim 前會先看 `~/.local/bin/<CLI>`：既有檔是 symlink（`uv tool install` 的安裝方式）或不是框架產生的 shim，就保留原檔並發出警告，不寫入。代價是框架專案內執行的也是 `uv tool install` 的那一版；要改用 shim，先 `uv tool uninstall skill-sync` 再重開 session。
 - 較舊的框架版本會順著 symlink 把 shim 寫進 uv tool 的環境，之後非框架專案執行 `skill-sync` 會出現「找不到當前專案的 .claude/skills/skill-sync」，`uv tool list` 卻仍顯示已安裝，一般重裝也修不好。以 `uv tool install --force --from <clone 的目錄>/skills/skill-sync skill-sync` 復原。
 - 以整個框架同步為前提的 skill（如 line-board、framework-update-adaptation）不收錄。
 - 開發上游要有 `tarrragon/claude-skills` 的推送權限：`skill-sync push` 會 clone 發佈庫後直接 `git push`，沒有權限時推送失敗。
-- 宣告開發上游的例外只涵蓋宣告的 skill，同一專案對其他 `.claude/` 內容仍只回報 issue。
+- 開發上游的例外只涵蓋宣告或改為專案追蹤的那個 skill，同一專案對其他 `.claude/` 內容仍只回報 issue。
 
 細節見 [skills/skill-sync/SKILL.md](./skills/skill-sync/SKILL.md)〈Before you push: resolve direction first〉（推送前先確認同步方向）。
 
@@ -576,7 +624,7 @@ skill 發佈庫 `tarrragon/claude-skills` 收錄可以單獨安裝的 skill。�
 ├── README.md / VERSION / CHANGELOG.md / LICENSE / THIRD-PARTY-NOTICES.md
 ├── settings.json              # 框架：Hook 註冊、權限、狀態列（隨拉取更新）
 ├── settings.local.json        # 專案：回應格式、MCP、環境變數（不同步）
-├── rules/core/                # 每回合自動載入的通用規則
+├── rules/core/                # 自動載入的通用規則，部分碰到符合的檔才載入
 ├── pm-rules/                  # 主線程按需讀取的流程規則：決策樹、TDD、票、派發、版本
 ├── references/                # 按需讀取的詳細說明
 ├── methodologies/             # 方法論
@@ -593,7 +641,7 @@ skill 發佈庫 `tarrragon/claude-skills` 收錄可以單獨安裝的 skill。�
 └── project-integration/       # 專案自建：對框架的宣告（不同步）
 ```
 
-Claude Code 啟動時自動載入 `CLAUDE.md` 與 `rules/` 下的規則，其他目錄按需讀取。`rules/core/` 只放每回合都要遵守的規則，情境性內容放 `references/`，分層原則見 [rules/README.md](./rules/README.md)。
+Claude Code 啟動時自動載入 `CLAUDE.md` 與 `rules/` 下的規則，其他目錄按需讀取。`rules/core/` 只放每回合都要遵守的規則，以及檔頭有 `paths`、碰到符合的檔才載入的規則，其他情境性內容放 `references/`，分層原則見 [rules/README.md](./rules/README.md)。
 
 ---
 
@@ -653,5 +701,5 @@ git hook 的移除步驟見 [references/hook-architect-technical-reference.md](.
 
 ---
 
-**最後更新**: 2026-11-10
+**最後更新**: 2026-12-27
 **維護者**: [@tarrragon](https://github.com/tarrragon)

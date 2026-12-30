@@ -1,5 +1,7 @@
 # Command Entrance Gate Hook - 快速參考指南
 
+本 hook 已改為一律放行並附引導，不再以結束碼 2 擋下；以下的結束碼 2 說明為歷史紀錄。
+
 ## 如果你遇到 exit code 2（阻塊）
 
 當執行開發命令時收到 exit code 2，表示 Ticket 驗證失敗。按以下步驟修正：

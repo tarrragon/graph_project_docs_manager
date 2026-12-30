@@ -1,6 +1,124 @@
 # worktree 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.14.1（2026-12-30）— 本版變更：
+
+- **新格式票號的端到端測試**：補上認領、結案、搬移、查詢、關票、改號，以及 worktree 建立與合併、保留分支、各閘門 hook 的新舊格式對照案例。只加測試，行為不變。
+- **版本一律讀票的 version 欄位**：判定 patch 從哪裡發版時，commit 改以票的 version 欄位歸屬，不看票號前綴；改掛進 patch 的舊票不再被算成其他版本的改動。方法論、交接檢查步驟與命令說明同步改寫。
+- **合併閘門的批次帶隊中止後，隊員不再被跳過**：帶隊的合併中止後，排隊中的隊員可再被下一批併入；帶隊在寫入後立刻中止時，隊員不再被誤報為合併失敗。限制：帶隊行程被 SIGKILL 而 git 的寫入仍在進行時不含在內。
+- **合併閘門加選掃描型測試**：`.claude/config/scan-tests.json` 列出執行時才列舉檔案的測試，鍵是測試檔的 repo 相對路徑，值是它掃描的 glob 清單（`**/` 為零或多層目錄，`*` 為單層內任意字元）。改動落在範圍內時加選該測試檔與所屬套件。清單有誤時選中的套件退回全套件並在日誌寫明原因；沒有清單檔時不加選並印 WARNING。只改 skill 文件或 `docs/roadmap.md` 的合併現在會跑 hooks 套件中清單列出的測試檔。
+- **移除工作樹守衛看不出目標時擋下**：git -C 的目錄或移除路徑看不出來時，過去會略過檢查，現在擋下並要求字面絕對路徑；路徑以同命令的字面賦值變數寫成、而且命令寫法單純時，判定與直接寫路徑相同。前面以 cd 換到別的 repo 時，不再誤查目前目錄下同名的 worktree。批量清理的文件範例改用 worktree cleanup：feat 分支用 --merged，代理人的 worktree 用 --branch 逐一清理。擋下訊息最多列 5 個檔名並附總數，印出的捨棄命令可以直接執行，不再被清空工作區守衛擋下。升級後不需要改設定。
+- **worktree create 印出的命令可以照貼**：建立成功與合併失敗的訊息原本都要讀者先 cd 進 worktree，照貼會被守衛擋下。現在每個命令都帶 git -C 與 worktree 路徑，CocoaPods 提示改用子 shell。
+- **清理 worktree 前的遺失檢查補強**：`--merged` 與 `--if-removable` 在移除前再查一次，其間出現無法還原的檔或讀不到時略過該 worktree 並印出理由（`--merged` 計畫階段讀不到時也印理由，之後新增的自用檔會補印清單）。未忽略但沒有讀取權限的目錄會讓清理停下。精確模式因派發停手時，若另有鎖會一併列出鎖原因與持鎖者。`.claude/plans` 等保留目錄內名為 `build`、`public` 的子目錄納入檢查；主 checkout 的同名檔若是連到此 worktree 的連結，不算有相同內容。被忽略的 `.envrc`、`.npmrc` 會擋下清理。`--merged`、`--if-removable` 與殭屍清理 hook 列出超過 5 個檔時標示另有幾個，並附 `--discard-ignored` 的處置命令。
+
+同時放寬一項：`venv/`、`.venv/` 與 `.tox/` 內的檔（含憑證檔名）不再擋下清理，會隨 worktree 一起刪除。
+- **舊版 git 不再轉印強制刪除建議**：`worktree cleanup` 刪除已併入 main 的分支失敗時，git 輸出中含 `git branch -D` 的行一律不轉印，涵蓋沒有 `hint:` 前綴的舊版輸出（tarrragon/claude#228）。
+- **批次合併拆批時每段寫入後立即同步主 checkout**：主 checkout 不再於續測期間長時間停在反向差異（改到閘門自身執行檔的段仍延到整批結束）；同步不再覆寫他人剛暫存的內容與他人改過的執行權限，也不再刪除擋在新檔上層路徑的未追蹤檔；同步失敗的警告只列本次的檔。升級後不需要改設定。
+
+**Version**: 1.14.0（2026-12-28）— 本版變更：
+
+- **hook 檔頭補上動機、來源與依據規則**：27 支 hook 的模組 docstring 各加三行（為何需要、來源、對應規則或無規則依據），規則改動時可由檔頭反查要連動的 hook。只改說明文字，行為不變。
+- **框架不進版控時，worktree 帶入框架檔**：`worktree create` 把主 checkout 的框架檔複製進新 worktree 並留下複製紀錄。清理與 `git worktree remove` 前，改過或新增的框架檔列為會遺失而停下（收緊）；確定不要時加 `--discard-ignored`。平台在代理人結束時自動移除的 worktree 不經這項檢查。
+- **清理 worktree 前先看會不會刪掉無法還原的檔**：`.env`、憑證、`settings.local.json`、`.claude/plans` 等被忽略的檔若主 checkout 沒有相同內容，`ticket track complete` 的自動清理與 `worktree cleanup` 都不再移除該 worktree，並列出檔名（收緊）。確定不要時以 `worktree cleanup <票號> --discard-ignored` 清除。`scratch/` 照舊刪除，但會列出檔名與數量（其下 `build`、`node_modules` 等目錄以目錄名列為一項）。限制：檢查在移除之前做一次，檢查之後才出現的檔，以及清單以外的被忽略檔，仍會一起刪除。
+- **`worktree cleanup <票號>` 會看派發紀錄**：同票代理人回合未結束時停手，`--unlock` 才略過（收緊）。`worktree cleanup --branch worktree-agent-<id>` 對該隔離代理人回合未結束時同樣停手。
+- **兩支 hook 移除 worktree 前同樣檢查無法還原的檔**：SessionStart 的殭屍清理遇到 `.env` 等檔會保留 worktree 並在摘要列出；手動 `git worktree remove` 會被擋下，確定不要時改用 `worktree cleanup --branch <分支> --discard-ignored`（收緊）。
+- **狀態列不再依賴 `python3`**：`settings.json` 的 `statusLine` 改經 `uv` 取得解譯器。Windows 的 `python3` 是 Microsoft Store 替身時，先前整條狀態列（含使用者自己的全域狀態列）都是空的。
+- **Windows 相容修正**：清理 `index.lock` 的 hook 在沒有 `os.getloadavg` 的平台不再遺失佐證紀錄（鎖檔先前就照常清理）；`orphan-test-procs.py` 在 Windows 直接說明不支援；命令逾時而且強制終止也失敗時，不再無限等待。
+- **新增平台相容測試**：框架產品碼新增直接使用 Windows 沒有的介面（例如 `os.killpg`、`os.O_NOFOLLOW`、`fcntl`）而沒有平台分支時，測試會失敗。
+- **合併閘門擋下沒有提交的套件宣告**（tarrragon/claude#220）：`.claude/project-integration/merge-gate.yaml` 在主 checkout 的磁碟上、主 checkout 的 HEAD 卻沒有它（被忽略、未追蹤，或已暫存未提交）時，`worktree merge` 不執行任何套件並拒絕合併，只改文件的合併也一樣。處置：在合併目標分支（通常是 main）提交宣告檔後重送（`git add -f` 後 `git commit`；被 `.gitignore` 忽略時不必先移除規則）。只提交在其他分支時，閘門讀不到宣告，不會跑其中的套件。
+- **worktree 提醒只列有關的分支**：結案後的合併與清理提醒只逐一列出分支名或提交標題含該票號（或其子票號）的 worktree，其餘印一行件數與 `/worktree status`；`git push`、`git merge`、`git cherry-pick` 前的檢查只在命令寫到的分支未合併，或相關 worktree 有未提交變更時輸出。
+- **隔離派發不再誤報「主倉庫 HEAD 未指向預期的合併目標分支」**：改看命令實際作用的工作區，作用在 linked worktree 或其他 repo 時不檢查；主倉庫 HEAD 不在 main 時照舊警告。
+- **合併閘門在套件記為未執行時，同一次合併的重試可沿用綠燈**：先前只要定期全套件把套件記為未執行，重試就重跑全套件，耗時超過豁免重試的牆鐘上限而中止。現在同一次合併內該套件已綠燈（子集或全套件）、main 只被豁免路徑推進、且強制重跑的原因只有未執行時沿用該結果。代價：未執行期間可能多合入一筆只跑過子集的改動，由下一輪定期全套件補驗。
+- **修正批次合併可能把沒測過的組合寫入 main**：整批綠燈後寫入被豁免路徑搶先，重試前有成員離場時，先前會把剩下的成員直接寫入而不重新檢查，剩下的組合沒有測過。現在成員與順序都與上次全綠的相同才沿用，否則重新檢查。
+
+**Version**: 1.13.3（2026-12-26）— 本版變更：
+
+- **並行期票務提交不再輕易放棄**：HEAD 被並行推進（CAS 拒絕）時與鎖競爭分開計次，短暫等待後以新 HEAD 重建，前 3 次必做，其後在 60 秒內至多重試到第 20 次；`track commit` 也在命令內重試。無關分支的過期 ref 鎖不再使 CAS 拒絕第一次就失敗。
+- **重試沿用守衛預驗證**：同一行程內變更內容與提交訊息相同、路徑全屬票務檔（`docs/work-logs/` 下的票檔、版本工作日誌、topic-assignments.txt）且前次結果乾淨時，不重跑內容守衛；其他情形照常重跑，守衛的拒絕條件不變。
+- **鎖競爭退避加隨機量**：等待秒數乘上 0.5 至 1.5 的隨機係數，避免並行者同步重撞。
+- **重試日誌加失敗類別**：`reason=` 之前多一欄 `class=cas|lock|other`。
+- **worktree 文件**：`HEAD 被並行推進` 一列不再宣稱重試預算與 ticket skill 相同，預算本身不變。
+- **暫存檔與交付產物的存放位置**：派發範本新增約束句（自用排查檔放 session 暫存區或 `scratch/`、交付產物存到 worktree 以外、數值與結論寫進票面）；worktree 的參考文件寫明 gitignored 檔在合併、cleanup 與自動移除時的去留；`.gitignore` 必要條目新增 `/scratch/`，尚未補上的專案在 SessionStart 檢查與 `project-init onboard` 會多一則缺漏提示；Bash 寫入守衛的拒絕訊息補上排查檔的放置位置，放行與阻擋判定不變。
+- **未完成票的合併阻擋訊息改指合併前驗收**：`worktree merge <票號>` 因票未完成而擋下時，訊息先列 `--pre-acceptance` 的寫法，再列 `ticket track complete` 並標明只適用非 worktree 派發且票已做完的情形。放行判定與結束碼不變。
+- 〈送閘做法〉的示範命令改為保留並轉出 merge 的結束碼，背景任務通知的結束碼與輸出檔末行的 `rc=` 相同；舊寫法的任務通知結束碼恆為 0。
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+- 合併閘門：磁碟寫滿、記憶體不足等環境失敗（沒有測試摘要，輸出含對應字樣或可用磁碟低於 1 GiB）改記「環境錯誤」，不再當成紅燈，定期全套件也不暫停該套件；中止的結束行加原因欄；紅燈與環境錯誤的理由加一行負載、可用磁碟與 swap。
+- **`worktree create` 以 git 狀態判定合併衝突**：併 main 衝突時列出衝突檔與 `git merge --abort`，不再印出空白的失敗訊息；併依賴分支失敗時改為停止並回傳結束碼 1（原為警告後回報成功）。「建立成功」改在兩種合併都成功後才印。合併逾時放寬為 120 秒，失敗後列出殘留的 HEAD、index 與分支鎖檔。
+- `worktree merge` 免跑測試但改到豁免清單外路徑時，改為排隊取得名額後寫入（仍不跑套件）。原本直接推進 main，合併閘門有持有者時被 reference-transaction 守衛中止。名額由其他重型命令或他 repo 的閘門持有時，這類合併也會等待。
+- `worktree cleanup` 新增 `--merged`（批次清除可清的 worktree 與分支）與 `<票號> --if-removable`（可清就清，否則印理由並以 0 結束）。可清條件：票 completed 或 closed、工作區乾淨、分支有自己的提交且已併入 main、沒有他人的鎖與指向它的派發、同票沒有回合未結束的派發、呼叫者不在其中、不是主 checkout。
+- 行為收緊：無參數掃描的「建議清理」改用上述條件，通過三層閘門但不可清者列於「需注意」且不給清理指令。
+- 刪分支撞到鎖檔時重試並指出鎖；已併入 main 的分支刪除失敗不再建議 `git branch -D`。
+- 定期全套件的執行中判定改以程序身分比對（pid 加程序開始時刻），同一程序仍存活時不再因超過 4 小時而另起一輪；無法取得開始時刻的環境沿用 4 小時上限。
+- 一輪結束時只移除自己的執行中標記並寫回本輪結果；已有較新的一輪寫入時不寫回。
+- 新出現的紅燈先在同一提交重跑一次，轉綠記為不穩定，不暫停合併。
+- 定期全套件的套件結果行改用 `[定期全套件]` 前綴，含排隊時間的耗時不再影響名額預估。
+- 定期全套件對宣告 `changed_files` 的套件，改以該套件自己的綠燈基準計算改動範圍；沒有綠燈基準或基準算不出差異時檢查範圍內全部檔案。上一輪紅燈、未判定或未執行後，下一輪不再因沒有新改動而免跑並解除暫停。未宣告 `changed_files` 的套件與合併閘門不受影響。
+- 合併閘門與定期全套件改以類別欄位傳遞套件結果，不再由理由文字反推。結束碼 125 只有在名額閘門放棄等待時算未執行；套件命令自己以 125 結束改判紅燈（定期全套件會暫停該套件並留輸出旁置檔），生成產物命令自己以 125 結束改判中止（缺生成產物）。紅燈理由寫實際範圍（子集紅燈寫「測試子集紅燈（N 檔）」）。未執行不再清除同一分支的連續未判定次數。定期全套件狀態檔內某套件紀錄不是物件時，合併印 WARNING 後照常執行。
+- **閘門摘要只取總結行**：pytest 與 flutter 的摘要改為整行符合的總結行，名稱含 failed 的通過測試不再被當成失敗摘要。
+- **紅燈結果行附失敗測試名稱**：最多列 3 個並寫總數。
+- **不完整的總結行**：紅燈而沒有完整總結行時，結果行寫「無完整總結行」。環境錯誤判定沿用原有寬鬆樣式，結果類別與放行結果不變。
+- 六支 PreToolUse 守衛放行時不再輸出決定（permissionDecision allow、decision approve／allow），改由平台權限流程判定：main-thread-edit-restriction、mcp-write-tool-on-text-file-guard、version-release-guard、worktree-base-distance-check、5w1h-compliance-check、git-index-lock-cleanup。守衛的執行錯誤同樣不輸出決定。deny 行為不變。
+- 升級後可能新出現權限提示：settings 的 allow 規則未涵蓋的 Edit／Write／NotebookEdit、serena 寫入工具，以及命中版本字樣的 git commit。需要免提示的操作，請在自己的 settings 加 allow 規則。
+- **合併閘門拆出五個模組**：`merge_gate.py` 的共用底層、合併快照、套件結果、狀態檔比對、定期全套件分別搬到 `gate_common.py`、`gate_snapshot.py`、`gate_result.py`、`gate_state.py`、`gate_periodic.py`。行為不變，原名稱仍可經 `merge_gate` 取用，CLI 入口仍是 `merge_gate.py`。
+- 在保護分支直接提交（不含合併 commit）且內容落在某些測試套件範圍時，commit 前提示會影響哪些套件；放行結果不變。
+- `merge_gate.py` 新增只讀子命令 `suites`：自 stdin 讀改動路徑，印出會選中的套件。
+- **合併提醒不再列出還原與清除命令**：已合併但有未提交內容的 worktree，提醒改為請非建立者停手回報。提醒掃描全部 worktree、不分持有者，照原本列出的命令操作會遺失其他 session 未提交的工作。遺失警告、保留變更的步驟與驗證段不變。
+- 合併閘門擋下新增或修改而不屬任何套件收集範圍的 `.claude/` 測試檔：判紅並列出檔名，不跑套件。`.claude/hooks/archived/` 與專案宣告套件範圍內的檔除外。
+- **卡住判定測試不隨機器負載改變結果**：`test_merge_gate_hang.py` 的卡住判定測試改為從子程序第一塊輸出起算靜默；「主程序已結束」的測試改以活得比門檻久的孫程序加長門檻驗證。產品行為不變。
+- 合併閘門對只因匯入關係加選的 skill 套件與 scripts，子集為 0 檔時改跑直接匯入被改模組的測試檔；找不到耦合測試檔、套件自身有改動、hooks 套件或定期全套件補償缺席時仍跑全套件
+- 定期全套件對改動未觸及的套件沿用先前的綠燈結果（含合併閘門跑全套件的綠燈），每 2 輪強制全部實跑一次；暫停中、未判定、未執行、不穩定的套件一律實跑
+- 定期全套件把 hooks、scripts、skill:ticket、skill:worktree 依測試檔分成 4 段，每段各取一次名額；有合併排隊時下一段讓位，單段最多 900 秒後排入佇列。段紅燈以整套重跑確認。
+- **暫停中的套件在 session 啟動時提醒**：定期全套件紅燈而暫停合併的套件，在啟動時列出天數、定位、票號與原因，不必等合併被擋才發現；沒有暫停時不輸出。
+
+**Version**: 1.13.2（2026-12-24）— 已調整，待 Windows 實測：定期全套件在 Windows 背景啟動時跳出主控台視窗（tarrragon/claude#137）：
+- `scripts/merge_gate.py` 的 `launch_detached` 建立旗標由 `DETACHED_PROCESS` 改為 `CREATE_NO_WINDOW`，保留 `CREATE_NEW_PROCESS_GROUP`。POSIX 上旗標仍為 0。
+- 效果只在 macOS 以替身驗證旗標值，尚未在 Windows 觀測。
+
+**Version**: 1.13.1（2026-12-24）— 放寬：名額等待逾時（125，測試未執行）不再當成紅燈：
+- 批次合併不對半、不拒絕任何成員，跟隨者裁決結果記「逾時」。定期全套件不二分、不暫停、不推進綠燈基準、不解除既有暫停，結束行寫「未執行 <套件>」。生成產物命令的 125 同此處置。
+- 定期全套件未執行的套件記在 `not_executed`，下一輪有結果前，觸及它的合併跑全套件、不收窄 lib 加選、印 WARNING。
+- 紅燈、卡住、總時長逾時的行為不變；狀態污染與等不到名額同時發生仍判紅（結果字樣由「逾時」改為「中止」）。
+- 說明見 `references/subcommands.md`〈無輸出卡住與未判定〉，同節寫明單一紅燈的對半次數上界。
+
+**Version**: 1.13.0（2026-12-23）— 收緊：合併閘門與定期全套件新增無輸出卡住判定與「未判定」結果：
+- 套件超過門檻沒有新輸出時，記錄程序快照並終止整個程序群組，立刻釋放名額，不再等滿 3600 秒。只對 `SILENCE_THRESHOLDS` 內樣本足夠的套件啟用，門檻 300 秒；其餘維持總時長逾時。以 `MERGE_GATE_SILENCE_SECONDS`（0 停用）或 `merge-gate.yaml` 的 `silence_seconds` 調整。
+- 無輸出卡住與總時長逾時（124）記為「未判定」，不寫入，也不歸咎任何一張票：批次不對半、不重跑；定期全套件不二分、不新增暫停、不推進綠燈基準，既有暫停維持。名額等待逾時（125）與紅燈不變。
+- 定期全套件有套件未判定時，合併選中它會印 WARNING 附連續次數，該套件不跑子集，lib 加選不收窄。
+- 未判定訊息附重送指令，並指出最後開始而未結束的測試；同一分支連續兩次未判定時建議查該分支。設 `MERGE_GATE_BATCH_MAX=1` 者不再被別人的批次收入，該變數也不再傳進測試。
+- 輸出邊跑邊寫旁置檔，卡住、逾時、紅燈皆保留；內建 pytest 套件加 `-v`。
+- 套件主程序已結束而殘留程序仍握著輸出時，以真實結束碼收尾，不再一直等待。
+- 說明見 `references/subcommands.md`〈無輸出卡住與未判定〉。測試：`tests/test_merge_gate_hang.py`、`tests/test_merge_gate_batch.py`、`tests/test_merge_gate_periodic.py`。
+
+**Version**: 1.12.8（2026-12-23）— 合併閘門與定期全套件記錄套件的最長靜默時間（只記錄，不終止程序，放行結果不變）：
+- 每個實跑完畢的套件在 `worktree-merge.log` 多一行 `[套件靜默]`，內容為全套件或子集、最長靜默、耗時、前後負載與狀態。名額預估不讀這一行。格式見 `references/subcommands.md`〈閘門執行細節〉。
+- `scripts/merge_gate.py` 的 `default_runner` 改以兩條執行緒逐塊讀取輸出，回傳 `SuiteOutcome`：仍是（結束碼, 輸出）兩個元素，另帶 `max_silence`。自訂執行器照舊可回傳一般二元組，靜默記為「未量測」。
+- 閘門中斷時不再留下孤兒測試程序：先以 SIGTERM 讓包裝程序終止自己的行程群組，10 秒後仍在才 SIGKILL。原本直接 SIGKILL 包裝程序，它啟動的測試會繼續跑。
+- 測試：`tests/test_merge_gate_hang.py`。
+
+**Version**: 1.12.7（2026-12-23）— 修正：
+- 合併閘門改 `.claude/lib/` 時只加選受影響的 skill 套件：提到被改模組名、有檔案直接或遞移匯入它，或提到其匯入者檔名（測試以檔名載入 hook 或腳本）。原本凡匯入任一 lib 模組的 skill 都進場，子集 0 檔時又退回全套件。
+- 影響範圍判斷不了時仍全選：子目錄內的檔、非 .py、`__init__.py`、已刪除的模組、被其他 lib 檔提到的模組、掃描時有檔讀不到。以動態組出的檔名載入、以 console script 執行他 skill 的 CLI、以 `-m <模組>` 執行腳本者判不到，由 main 定期全套件補償。
+- 收窄由呼叫端以 `select_suites(..., narrow_lib=True)` 開啟，預設全選。定期全套件停用（`MERGE_GATE_PERIODIC=0`）、有套件暫停中或暫停狀態讀不到時不收窄；定期全套件自身的二分定位與解除暫停判定也不收窄。
+- 匯入解析（`scripts/test_subset.py`）認得多行括號與反斜線續行的 `from X import`。測試子集選擇共用同一份解析，只會多選。
+- `scripts/test_subset.py` 選中 0 檔時在 stderr 印一行，說明閘門會退回該套件的全套件；stdout 與結束碼不變。
+- 測試：`tests/test_merge_gate_import_scan.py`、`tests/test_merge_gate_subset_gate.py`、`tests/test_merge_gate_periodic.py`、`tests/test_test_subset_cli.py`。
+
+**Version**: 1.12.6（2026-12-23）— 修正（tarrragon/claude#180）：`worktree merge` 的驗證結果如實印出是否查過票。以 `--pre-acceptance`、`--branch` 合併時沒有查票狀態，原本仍印固定字串 `Ticket 狀態：checked`，改印「未查」與原因；以票號合併且已查票時不變（`scripts/messages.py`、`scripts/worktree_manager.py` 的 `_merge_ticket_status_line`）。`--branch` 帶 `--ticket` 時比對該票 where.files，有漏列或查票失敗時提示，不阻擋；不帶 `--ticket` 時維持不比對。放行結果與結束碼不變。測試：`tests/test_worktree_merge_entry.py`、`tests/test_worktree_merge_where_files.py`。
+
+**Version**: 1.12.5（2026-12-23）— 修正（tarrragon/claude#180）：`worktree merge` 合併成功時印出 reference-transaction hook 的輸出，前置標頭 `[worktree merge] reference-transaction 輸出：`。原本 update-ref 成功時的 stderr 被丟棄，提醒與守衛內部錯誤都看不到（`scripts/merge_cas.py` 的 `MergeOutcome.guard_stderr`、`scripts/worktree_manager.py`）。批次合併由領導者行程印出，各次寫入依序列出；跟隨者行程不印。放行結果與結束碼不變。測試：`tests/test_worktree_merge_cas.py`。
+
+**Version**: 1.12.4（2026-12-23）— 修正：合併閘門因 `.claude/state` 變動判紅時，同一輪綠燈的套件不再記為已驗證，下一次檢查會重跑。原本套件一綠就記錄，判紅後不撤銷；批次對半時會沿用該紀錄，使污染狀態檔的票合入、無辜的票被退。沒有狀態變動時沿用行為不變，後面的套件紅燈時前面已綠者仍可沿用。測試：`tests/test_merge_gate_state_guard.py`、`tests/test_merge_gate_batch.py`。
+
+**Version**: 1.12.3（2026-12-22）— 修正：合併閘門發現主 checkout 的 `.claude/state` 有變動時，依寫入登記（框架 lib 的 `state_write_ledger`）判定來源（tarrragon/claude#54）。能證明全由並行 session 寫入才放行並印出檔名；測試寫入、沒有登記、雜湊接不上、檔案被刪除或登記檔不可用一律判紅，無法判定時訊息寫「來源未定」。套件子行程帶環境變數 `CLAUDE_MERGE_GATE_SUITE`。需要同版框架 lib。測試：`tests/test_merge_gate_state_guard.py`。
+
+**Version**: 1.12.2（2026-12-22）— 修正：
+- `worktree merge`、`worktree cleanup` 在 Windows 啟動即失敗（tarrragon/claude#137）。合併閘門的檔案鎖在 Windows 改用 msvcrt，程序存活查詢改用 OpenProcess（原本的 `os.kill(pid, 0)` 在 Windows 會送出 Ctrl+C），定期全套件在背景啟動時帶 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`（`scripts/merge_gate.py`、`scripts/cleanup_command.py`、`scripts/worktree_manager.py`）。Windows 行為只在 macOS 以替身模擬驗證。
+- `worktree merge` 讀不到票或 git diff 失敗而無法比對 where.files 時，在提示輸出寫明未比對與原因，不再只留一行日誌（tarrragon/claude#55；`scripts/messages.py`）。
+
+**Version**: 1.12.1（2026-12-04）— token 收斂：`SKILL.md` 7005 -> 4794 tokens（去表格對齊空白 7005 -> 6986；內容外移 6986 -> 4794）。〈合併前全套件〉的專案宣告格式與規則、跨套件加選、閘門執行細節（產物補齊、CAS 重試沿用、紅燈回放 ref、結果行與日誌行、結束碼 125）、接行偵測四段逐字搬到 `references/subcommands.md`〈合併前全套件閘門〉下的四個小節，正文留路由；套件對應表、子集與定期全套件、`--skip-gate`、line-board 手動檢查留在正文。行為無變更。
+
+**Version**: 1.12.0（2026-11-26）— 合併閘門加接行偵測（預設只警告，不阻擋）：新增 `scripts/line_join_scan.py`，`MergeGate.__call__` 掃描相鄰行接合與 .py 程式行併入註解（IMP-LLM-013）；`LINE_JOIN_SCAN=off` 關閉；掃描遇任何例外都放行並寫 stderr，不使閘門中止。測試：`tests/test_line_join_scan.py`。
 
 **Version**: 1.11.0（2026-11-21）— 合併閘門改跑受影響的測試子集，另加 main 定期全套件：
 - 子集選擇：hooks、scripts、skill:<名稱> 三類 pytest 套件，只跑 `select_test_files` 選出的測試檔（依改動檔路徑比對，再加兩層匯入遞移）。下列情況該套件退回全套件：選擇拋例外、依賴缺席、逾時、回傳 None、選中 0 檔，或該套件的定期全套件暫停中、暫停狀態讀不到。定期全套件停用（`MERGE_GATE_PERIODIC=0`）時，閘門完全不跑子集。`worktree-merge.log` 每個套件多一行 `[合併前測試] 測試子集：…`。

@@ -59,7 +59,7 @@ Dispatch-Mode: readonly
 
 **其餘兩道檢查無需另外處理**：`worktree-pre-dispatch-branch-drift-hook.py`（即本文件「Worktree 狀態檢查觸發點」表的 Guard B）與 `.claude/skills/worktree/hooks/worktree-commit-before-dispatch-hook.py` 皆以 `isolation == "worktree"` 為觸發前提；本豁免路徑不設定該欄位，兩者的跳過條件自然生效，不需額外設定。
 
-**派發 prompt 骨架速查**：見 `.claude/references/agent-dispatch-template.md`「唯讀派發豁免 worktree 強制」節。
+**派發 prompt 骨架**：唯一正本為 `.claude/references/agent-dispatch-template.md`〈骨架（權威版）〉，本節不自帶骨架；唯讀派發首行 `Dispatch-Mode: readonly`、第二行 `Ticket: {id}`，以 `ticket track dispatch {id} --as {agent_name} --kind review` 產出。
 
 ---
 
@@ -234,11 +234,11 @@ ticket_id, worktree_path, branch, base_commit, created_at, removed_at
 |---------|---------|---------|
 | **派發 worktree 前**（Guard B） | 主 repo HEAD 是否漂移離開 main | worktree-pre-dispatch-branch-drift-hook（阻擋 exit 2） |
 | **Agent 完成後**（最重要） | worktree 未合併 commit | agent-commit-verification-hook（自動提醒）+ PM 主動合併 |
-| **ticket complete 前** | 所有 worktree 合併狀態 | worktree-merge-reminder-hook（自動提醒）+ Checkpoint 1.9 |
-| **worktree remove 前**（Guard A / Guard C） | 分支是否有未 merge 進 main 的交付物（Guard A）+ target worktree 是否已 clean（Guard C） | worktree-remove-deliverable-check-hook（阻擋 exit 2）+ PM 固定值驗證硬規則 |
+| **ticket complete 前** | 本票 worktree 的合併狀態；其他 worktree 只印件數，以 `/worktree status` 查 | worktree-merge-reminder-hook（自動提醒）+ Checkpoint 1.9 |
+| **worktree remove 前**（Guard A / Guard C / Guard D） | 分支是否有未 merge 進 main 的交付物（Guard A）+ target worktree 是否已 clean（Guard C）+ 有沒有被忽略且無法還原的檔，例如 `.env`（Guard D） | worktree-remove-deliverable-check-hook（阻擋 exit 2）+ PM 固定值驗證硬規則 |
 | **切換 Ticket 前** | 殘留 worktree | PM 主動執行 `git worktree list` |
 | **handoff/session 結束前** | 所有 worktree + 未提交 | PM 主動檢查 |
-| **push 前** | 確認所有 worktree 已合併 | worktree-branch-check-hook（自動提醒） |
+| **push 前** | 要推送的分支與相關 worktree 是否已合併、已提交；其他 worktree 以 `/worktree status` 查 | worktree-branch-check-hook（只提醒與命令有關者） |
 
 **PM 強制動作**（每個觸發點都必須執行）：
 
@@ -250,11 +250,10 @@ git worktree list
 git log main..{branch} --oneline
 
 # 3. 合併（如有）
-git merge {branch} --no-edit
+worktree merge --branch {branch}
 
 # 4. 清理
-git worktree remove {path}
-git branch -d {branch}
+worktree cleanup --branch {branch}
 ```
 
 ---
@@ -273,39 +272,25 @@ git branch -d {branch}
 
 > `worktree-commit-before-dispatch-hook.py` 對主 repo 髒污僅輸出 stderr 提醒（exit 0，不阻擋派發）；步驟 2/3 是 PM 端建議紀律，不再有 hook 端 DENY backstop。
 
-#### Guard B 前置：派發前確認主 repo 未漂移（來源：主 repo 漂移事故二）
+#### Guard B：主 repo 分支漂移（由 hook 檢查）
 
-> **Why**：cwd 污染後主 repo HEAD 可能漂移到 feat 分支（如 `feat/<ticket>-...`）。在漂移基底上派發 worktree，後續 `git -C <main> merge` 會落在誤切分支而非 main，`push` 顯示 up-to-date 但 `git log main` 查無交付物，工作落錯位置難以察覺。
-> **Consequence**：交付物 merge 進 feat 分支而非 main，PM 誤以為已完成，實際 main 無變更。
-> **Action**：每次 worktree 派發前，用世界平面固定值確認主 repo 分支：
+以 `isolation: worktree` 派發時，`worktree-pre-dispatch-branch-drift-hook` 檢查主 repo 是否在 main 或 master，不在就以結束碼 2 擋下。派發前不需要手動確認。
 
-```bash
-git -C <project-root> branch --show-current   # 必須回 main/master
-```
+被擋下時，依訊息以 `git checkout main` 校正後再派發。在其他分支上派發，之後的合併會落在那個分支而不是 main：push 顯示 up-to-date，`git log main` 卻查不到交付物。
 
-非 main/master 時，先 `git checkout main` 校正再派發。`worktree-pre-dispatch-branch-drift-hook` 在 `isolation: worktree` 派發時自動檢查並阻擋漂移（exit 2）。
-
-**禁止**：用 cwd-relative 查詢（裸 `git status`、`git branch`）推斷主 repo 狀態——cwd 在 worktree 內時會回 worktree 分支狀態，騙過判斷（tool-output-trust 規則 3：關鍵事實一律用固定值/明示 ref）。
+不要用沒有指定路徑的 `git status` 或 `git branch` 推斷主 repo 的狀態：目前目錄在 worktree 內時，得到的是 worktree 的分支。
 
 ### 階段 2：合併時（Post-agent）
 
 | 步驟 | 動作 | 原因 |
 |------|------|------|
-| 1 | 確認工作目錄：`pwd && git branch --show-current` | Agent 可能污染 shell CWD |
-| 2 | 若不在 main：`git checkout main`（不要 stash） | 回到 main 分支 |
-| 3 | 查看 worktree 變更：`git -C .claude/worktrees/agent-{id} status --short` | 確認產出物 |
-| 4 | 用 `cp` 從 worktree 提取檔案到 main | **推薦方式**，避免 merge 衝突 |
-| 5 | 在 main 上跑測試確認 | 驗證產出物在 main 正常運作 |
-| 6 | `git add` + `git commit` | 提交合併後的變更 |
+| 1 | `git log main..{branch} --oneline` 確認代理人已提交 | 沒有提交的內容不會被合併 |
+| 2 | `worktree merge --branch {branch} --ticket {id}` | 在合併結果上跑受影響的測試，通過才更新 main；不需要切換分支，也不經過共用 index |
+| 3 | 讀結束碼：0 為已合併，非 0 時依輸出處理 | 測試未過或有衝突時 main 不變 |
 
-**提取方式選擇**：
+參數與輸出見 `.claude/skills/worktree/references/subcommands.md`〈merge — 以隔離索引 CAS 合併分支〉。
 
-| 方式 | 適用場景 | 風險 |
-|------|---------|------|
-| `cp`（推薦） | 新增檔案、覆蓋已知檔案 | 低 |
-| `git merge` | 大量變更、需保留 commit 歷史 | 中（可能衝突） |
-| `git cherry-pick` | 需要特定 commit | 中 |
-| `git checkout <ref> -- <paths>` | 跨 phase 傳遞（刻意不落 main，見下方「多階段串接派發」節） | 低（僅取程式碼路徑，不取 ticket md） |
+不要用 `cp` 把檔案從 worktree 複製到 main：複製的內容不經過合併前測試，也會蓋掉 main 上其他人對同一檔的修改。唯一不使用 `worktree merge` 的情境是跨 phase 傳遞、刻意不落 main，見下方〈多階段串接派發（Feat 分支累積器）〉。
 
 ### 階段 3：清理後（Cleanup）
 
@@ -345,21 +330,23 @@ git ls-tree -r main --name-only | grep <file>   # 命中才代表已落地
 git -C <path> status --porcelain   # 無輸出即代表 clean，可安全 remove
 ```
 
-非空時依情況擇一處理：保留變更則 `git -C <path> add <paths> && git -C <path> commit -m "<message>" -- <paths>` 後 `git merge <branch> --no-edit`；確認可捨棄則 `git -C <path> restore .` + `git -C <path> clean -fd .`。處理完成後重跑上方 status 命令確認為空，再執行 remove。
+非空時依情況擇一處理：保留變更則 `git -C <path> add <paths> && git -C <path> commit -m "<message>" -- <paths>` 後 `git merge <branch> --no-edit`；確認可捨棄則照阻擋訊息印出的 `git -C <path> restore --staged --worktree -- <範圍>` 與 `git -C <path> clean -fd -- <範圍>` 執行（`restore .` 會被清空工作區守衛擋下）；`merge-gate-` 開頭的合併閘門快照不需手動移除，行程結束後由下一次 `/worktree merge` 清掉。處理完成後重跑上方 status 命令確認為空，再執行 remove。
 
-**自動防護**：`worktree-remove-deliverable-check-hook`（PreToolUse:Bash）在 Guard A 放行後，額外檢查 target worktree 的 `git status --porcelain`，非空即阻擋（exit 2），依未追蹤/已追蹤分組列出將遺失的內容並附上述逐字修復命令。`--force` 不繞過此檢查。
+**自動防護**：`worktree-remove-deliverable-check-hook`（PreToolUse:Bash）在 Guard A 放行後，額外檢查 target worktree 的 `git status --porcelain`，非空即阻擋（exit 2），依未追蹤/已追蹤分組列出將遺失的內容並附可直接執行的修復命令。`--force` 不繞過此檢查。
 
 **批量清理**：
 
 ```bash
-# 移除所有 agent worktree
-git worktree list | grep "agent-" | awk '{print $1}' | while read wt; do
-  git worktree remove "$wt" --force 2>/dev/null
-done
+# feat/<票號> 分支：一次清除全部可清的 worktree 與分支，其餘列出略過理由
+worktree cleanup --merged
 
-# 刪除所有 worktree 分支
-git branch | grep "worktree-agent-" | xargs git branch -D 2>/dev/null
+# 代理人的 worktree（分支為 worktree-agent-<id>）：逐一清理
+worktree cleanup --branch worktree-agent-<id>
 ```
+
+`--merged` 的條件含「有票號且票為終態」，另須乾淨、已併入 main、沒有他人的鎖與派發。`worktree-agent-<id>` 分支沒有票號，一律略過，而且結束碼仍為 0。被鎖住而鎖上的 pid 已不存在時，才在 `--branch` 之後加 `--unlock`。
+
+不以迴圈逐一 `git worktree remove "$wt"`：守衛看不出變數是哪個 worktree，會擋下。
 
 ---
 
@@ -384,7 +371,7 @@ git branch | grep "worktree-agent-" | xargs git branch -D 2>/dev/null
 
 **與 Guard A 的銜接**：checkout-paths 落地只複製檔案內容，不會使 feat 分支的 commit 進入 main 的祖先鏈，`git log main..<branch>` 仍會顯示該分支有「未落地」的 commit，觸發本文件階段 3 Guard A 與 `worktree-remove-deliverable-check-hook` 阻擋 remove。`git merge -s ours <branches> --no-edit` 只建立一個標記已合併的 merge commit（tree 內容維持 main 現狀不變、程式碼不受影響），使該 hook 判定通過後才能安全 remove worktree 與刪除 feat 分支。
 
-**與階段 2「提取方式選擇」的關係**：本節是該表第四列 `git checkout <ref> -- <paths>` 的展開說明，適用於跨 phase 傳遞、刻意不落 main 的情境；`cp` / `git merge` / `git cherry-pick` 三法仍是單 agent 產出立即落 main 的預設選擇，不受本節影響。
+**與階段 2 的關係**：本節只適用於跨 phase 傳遞、刻意不落 main 的情境。單一代理人的產出要落 main 時，一律用階段 2 的 `worktree merge`。
 
 ---
 
@@ -402,7 +389,7 @@ git branch | grep "worktree-agent-" | xargs git branch -D 2>/dev/null
 
 | 場景 | 處理方式 |
 |------|---------|
-| 兩個 agent 修改不同檔案 | 安全，依序 `cp` 即可 |
+| 兩個 agent 修改不同檔案 | 安全，依序 `worktree merge` 即可 |
 | 兩個 agent 修改相同檔案 | 禁止，派發前確認檔案所有權互斥 |
 | Agent A 依賴 Agent B 的產出 | 序列派發，不可並行 |
 
@@ -492,18 +479,15 @@ subagent 在任何 cwd 都可 Read worktree 內的 `.claude/` 檔案。可用於
 ### 派發前
 - [ ] main 上 `git status` 為 clean？
 - [ ] Ticket 狀態已更新且 committed？
-- [ ] **Guard B：`git -C <project-root> branch --show-current` 確認主 repo 在 main/master（未漂移）？**
 - [ ] 已選擇 `--worktree` / `-w` 人工 session 或 `isolation: worktree` subagent？
 - [ ] 若使用 `worktree.sparsePaths`，是否包含 source / tests / fixtures / ticket？
 - [ ] Agent prompt 包含 `Ticket: {id}` + **commit 紀律提示（回報前 commit 產品碼進 worktree 分支）**？
 - [ ] 若 prompt 提及 `.claude/` 路徑 Edit/Write，cwd 為**主 repo**（非 worktree）？（ARCH-015）
 
 ### 合併時
-- [ ] `pwd && git branch --show-current` 確認在 main？
-- [ ] `git worktree list` 檢查 worktree 產出物？
-- [ ] `git branch | grep feat/` 檢查 feature 分支產出物？
-- [ ] 若 branch 落後 main 很多，先按 stale worktree 流程評估，不直接 merge？
-- [ ] 合併到 main 後測試通過？
+- [ ] `git log main..{branch}` 有代理人的提交？
+- [ ] 分支落後 main 很多時，先依〈Stale Worktree 清理〉評估？
+- [ ] 以 `worktree merge` 合併，且結束碼為 0？
 
 ### 清理後
 - [ ] **Guard A：每個 `where.files` 已用 `git show main:<file>` / `git ls-tree -r main` 固定值驗證確在 main？**
@@ -559,7 +543,10 @@ subagent 在任何 cwd 都可 Read worktree 內的 `.claude/` 檔案。可用於
 
 ---
 
-**Last Updated**: 2026-08-19
+**Last Updated**: 2026-12-28
+**Version**: 2.11.0 - Guard C 的捨棄命令改為指定範圍，並寫明合併閘門快照不需手動移除；〈批量清理〉改用 `worktree cleanup`，feat 分支與代理人分支分開寫
+**Version**: 2.10.0 - worktree remove 前的檢查加 Guard D
+**Version**: 2.9.0 - 階段 2 改以 `worktree merge` 為唯一做法，刪手動複製的步驟與方式比較表；Guard B 一節只描述 hook 的檢查與被擋下時的處置，派發前檢查清單刪該項；觸發點表下方的合併與清理命令、合併時檢查清單、並行注意事項同步
 **Version**: 2.8.0 - 因應 worktree-commit-before-dispatch-hook 主 repo 髒污判定由 DENY 降為 WARN：階段 1 步驟 2/3 措辭由「強制/確保無殘留」改為「建議」並標明防護歸屬已轉移至 workspace-wipe-guard-hook（危險動作端無條件 DENY）；移除階段 1「禁止：main 上有未提交變更時派發 worktree agent」全域阻塞句；「Shell 工作目錄保護」表對應行同步由「禁止」改「建議」
 **Version**: 2.7.0 - 修正 worktree-remove-deliverable-check-hook 的 BLOCK_MESSAGE_DIRTY 內部代號「Guard B」與本文件既有 Guard B（worktree-pre-dispatch-branch-drift-hook，派發前分支漂移）撞號：改名 Guard C 並於階段 3 新增獨立章節、同步觸發點表與清理後檢查清單；merge-reminder-hook 的 dirty 分支清理建議改為 commit 後 merge 再 remove 的導向，不再指向會被 Guard C 阻擋的 `remove --force`（承接前一次同型問題殘留）
 **Version**: 2.6.0 - 新增「唯讀派發豁免 worktree 強制（框架 issue 36）」節：TDD Phase 3a 等唯讀規劃/分析派發可用 prompt 首行 `Dispatch-Mode: readonly` 豁免 worktree 強制，含三條件 AND 判準、適用判準、反例表、與 review mode 的 OR 關係；「適用範圍與強制規則」表補豁免指引；派發 prompt 骨架速查另見 `agent-dispatch-template.md`（接續落地）

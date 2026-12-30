@@ -6,38 +6,40 @@
 
 ---
 
-## 1. 標準 Ticket ID 格式（主要格式）
+## 1. 標準 Ticket ID 格式
 
-### 格式定義
+兩種格式並存。新建的根票是新格式，既有的舊格式票不重編號，子票沿用父票的格式。
 
-```
-{version}-W{wave}-{sequence}[-description]
-```
+| 格式 | 寫法 | 範例 | 出現在 |
+|------|------|------|------|
+| 新格式 | `{標籤}-{流水號}[.{子序號}...][-描述]` | `K7M-0042`、`K7M-0042.1` | 框架 4.0.0 起建立的根票與其子票 |
+| 舊格式 | `{version}-W{wave}-{sequence}[-描述]` | `0.31.0-W3-001`、`0.31.0-W3-001.1.2` | 4.0.0 以前建立的票與其子票 |
 
 ### 組件說明
 
-| 組件 | 規則 | 範例 | 說明 |
-|------|------|------|------|
-| `{version}` | 三位數版本號（數字.數字.數字） | `0.31.0`, `0.1.0` | 專案發布版本號 |
-| `W{wave}` | 波次號（1-999） | `W3`, `W44` | 一個版本內的執行批次 |
-| `{sequence}` | 序號序列（整數.整數...） | `001`, `001.1`, `001.1.2` | 同 Wave 內的任務序號，支援無限深度子任務 |
-| `[-description]` | **可選**描述性後綴 | `-phase1-design`, `-analysis` | 檔案內容描述（見 2.1-2.3 節） |
+| 組件 | 規則 | 說明 |
+|------|------|------|
+| `{標籤}` | 3 碼大寫英數，字母開頭、至少一個數字；不用 I、L、O、U，W 後面不接數字 | 每份 clone 第一次建票時產生，存在該 clone 的 git 設定 `ticket.idTag`；同一 clone 的 worktree 共用 |
+| `{流水號}` | 四位以上，補零到四位，超過 9999 自然延伸 | 同一標籤內跨版本連號 |
+| `{子序號}` | 整數，可多層 | 子票，例如 `.1`、`.1.2` |
+| `{version}-W{wave}-{sequence}` | 三段版本號、波次號、波次內序號 | 只用於舊格式；版本是建立時的版本，不是現行版本 |
+| `[-描述]` | 可選，小寫字母、數字、連字號，1 至 60 字元 | 輔助文件的後綴，見第 2 節；接在新格式後的寫法相同 |
+
+**版本與波次不從票號判斷**：讀票的 `version`、`wave` 欄位。新格式票號不含這兩項；舊格式的票搬到別的版本後，前綴也不等於現行版本。找票檔用 `ticket track full <票號>`，不由票號拼路徑。
+
+### 短寫
+
+| 位置 | 可用的寫法 |
+|------|-----------|
+| 協調票的佇列行、對話 | 標籤與協調票相同時可只寫四碼流水號，例如 `0042`；其他標籤與舊格式寫完整票號。協調票是舊格式時，同版本同波次可只寫序號 |
+| 工作日誌的交接段 | 完整票號，或舊格式的 `W{wave}-{sequence}`（以 active 版本補全） |
+| `ticket` 命令的參數 | 完整票號；`ticket show` 另接受舊格式的 `W{wave}-{sequence}` |
 
 ### 正則表達式
 
-```python
-# 正式定義於 .claude/skills/ticket/ticket_system/lib/constants.py
-TICKET_ID_PATTERN = r"^(\d+\.\d+\.\d+)-W(\d+)-(\d+(?:\.\d+)*)(-[a-z0-9][a-z0-9-]{0,59})?$"
-```
+兩種格式的樣式只定義在 `.claude/lib/ticket_id_pattern.py`：整段驗證用 `FULL_ANCHORED_RE`，標籤用 `TICKET_TAG_RE`。`FULL_ANCHORED_RE` 命中新格式時，版本與波次群組為 None。
 
-### 標準格式範例
-
-| 檔案名 | 說明 |
-|--------|------|
-| `0.31.0-W3-001.md` | 根任務 |
-| `0.31.0-W3-001.1.md` | 子任務 |
-| `0.31.0-W3-001.1.2.md` | 孫任務 |
-| `0.1.0-W44-003.md` | v0.1.0 版本，W44 Wave，第 3 個任務 |
+**已知誤認**：字母開頭又帶數字的三碼縮寫接四位以上數字，例如 `EC2-2024`，會被當成票號。
 
 ---
 
@@ -188,9 +190,9 @@ Phase 3b 拆分為多個並行子任務時，可選用描述性後綴標記模�
 ### 標準 ID 驗證（嚴格）
 
 檔案名符合標準格式（無後綴）時，Hook 執行：
-- 格式驗證（正則匹配）
-- 波次範圍驗證（1-999）
-- 版本一致性驗證（目錄版本 = ID 版本）
+- 格式驗證（正則匹配，新舊格式皆可）
+- 波次範圍驗證（1-999，讀 `wave` 欄位）
+- 版本一致性驗證（目錄版本 = `version` 欄位）
 
 **不符合時**：輸出 WARNING，不阻止操作（exit 0）。
 
@@ -232,9 +234,9 @@ Step 3: 建立檔案（例如 0.1.0-W25-005-analysis.md）
 ### 情景 3：建立標準 Ticket 檔案
 
 ```
-Step 1: 不需要添加後綴
-Step 2: 使用標準格式（例如 0.31.0-W3-001.md）
-Step 3: Hook 執行完整驗證（格式、波次、版本一致性）
+Step 1: 以 `ticket create` 建票，票號由 CLI 配發，不自行命名
+Step 2: 不需要添加後綴
+Step 3: Hook 執行驗證（格式、波次、版本一致性）
 ```
 
 ---
@@ -271,7 +273,8 @@ Step 3: Hook 執行完整驗證（格式、波次、版本一致性）
 
 | 模組 | 位置 | 職責 |
 |------|------|------|
-| `TICKET_ID_PATTERN` | `ticket_system/lib/constants.py` | 標準正則表達式 |
+| `FULL_ANCHORED_RE`、`TICKET_TAG_RE` | `.claude/lib/ticket_id_pattern.py` | 新舊格式的唯一樣式定義 |
+| `ticket_id_tag.py` | `.claude/lib/` | 標籤的產生與讀寫（git 設定 `ticket.idTag`） |
 | `KNOWN_TICKET_SUFFIXES` | `ticket_system/lib/constants.py` | 已知後綴清單 |
 | `extract_core_ticket_id()` | `ticket_system/lib/id_parser.py` | 提取核心 ID（去後綴） |
 | `has_description_suffix()` | `ticket_system/lib/id_parser.py` | 判斷是否帶後綴 |
@@ -305,7 +308,7 @@ list_tickets() 掃描載入
 
 ### Q: 為什麼我的檔案被認為是 Ticket？
 
-A: 檔案名符合正則表達式 `^(\d+\.\d+\.\d+)-W(\d+)-(\d+(?:\.\d+)*)(-[a-z0-9][a-z0-9-]{0,59})?$`
+A: 檔案名符合新格式或舊格式（樣式見第 1 節）
 且存放在 `docs/work-logs/v{major}/v{major}.{minor}/v{version}/tickets/` 目錄下（三層結構，例如 `docs/work-logs/v0/v0.18/v0.18.0/tickets/`）。
 
 ### Q: 後綴是否區分大小寫？
@@ -334,7 +337,8 @@ A: 歷史分析發現 22 個非標準檔案。ID 解析包容性擴充正是為�
 
 | 檔案 | 說明 |
 |------|------|
-| `.claude/skills/ticket/ticket_system/lib/constants.py` | TICKET_ID_PATTERN + KNOWN_TICKET_SUFFIXES 定義 |
+| `.claude/lib/ticket_id_pattern.py` | 新舊格式的樣式定義 |
+| `.claude/skills/ticket/ticket_system/lib/constants.py` | KNOWN_TICKET_SUFFIXES 定義 |
 | `.claude/skills/ticket/ticket_system/lib/id_parser.py` | ID 解析函式 |
 | `.claude/skills/ticket/ticket_system/lib/ticket_loader.py` | Ticket 載入與去重 |
 | `.claude/skills/ticket/hooks/ticket-id-validator-hook.py`（原路徑見表後附註） | Hook 驗證邏輯（寬鬆模式） |
@@ -345,6 +349,6 @@ A: 歷史分析發現 22 個非標準檔案。ID 解析包容性擴充正是為�
 
 ---
 
-**Last Updated**: 2026-03-13
+**Last Updated**: 2026-12-30
 **Status**: Published (Phase 3b 實作完成)
-**Version**: 1.1.0 - 第 4 節例外清單外放至 references/
+**Version**: 2.0.0

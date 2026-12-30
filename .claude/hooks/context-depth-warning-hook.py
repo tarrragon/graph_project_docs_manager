@@ -6,7 +6,7 @@
 """context-depth-warning-hook (Stop event)
 
 Why:
-  用戶需求：context 合計超過 400K 時，提示做 compact 或寫 handoff 換 session。
+  用戶需求：context 合計超過 400K 時，提示做 compact 或換 session。
   背景：早期分析發現 cache_read 達 ~230K 後 tool-call malformed 復發率升高，
   深 context 的 retry 成本也是提早收斂的理由之一。
 
@@ -14,18 +14,28 @@ Consequence（不處理的代價）:
   用戶在無提示下持續累積 context，品質與回合成本惡化而難以察覺根因。
 
 Action:
-  每個 Stop event 讀 transcript 最後一則 assistant entry 的 usage，
-  合計 input_tokens + cache_creation_input_tokens + cache_read_input_tokens。
-  合計 >= THRESHOLD（預設 400K）且當前 tier 尚未提示 → 以 emit_hook_output
-  輸出 additionalContext（模型可見；含 K 數、請用戶 /compact、或寫 handoff 後
-  依主軸分流 /clear 或 claude -n）+ 更新去重 state + 檔案日誌。
+  每個 Stop event 讀 transcript 最後一則 assistant entry 的 usage，合計
+  input_tokens + cache_creation_input_tokens + cache_read_input_tokens，
+  達門檻即以 emit_hook_output 輸出 additionalContext（模型可見）。判定順序：
+  逐字稿用量 -> 門檻與去重 -> 主控 session（不送）-> 自動壓縮開啟（不送）-> 輸出。
 
-  分層去重（避免提示疲勞）：tier = 合計 // TIER_STEP（預設 50K）。每跨入更深
-  的 tier 才再提示一次。state file 記 {session_id: last_warned_tier}；
-  合計降回 THRESHOLD 以下時清除該 session 的 state，再超過會重新提示。
+  門檻：環境變數 CONTEXT_DEPTH_WARNING_THRESHOLD > payload 的
+  context_window.context_window_size 的 40% > 400K。
 
-  環境變數覆寫：CONTEXT_DEPTH_WARNING_THRESHOLD、CONTEXT_DEPTH_WARNING_TIER_STEP、
-  CONTEXT_DEPTH_WARNING_STATE（state 檔路徑，供測試隔離）。
+  去重：每個 compact 週期一次。state file 記 {session_id: true}；鍵存在即視為
+  已提示。合計降回門檻以下時刪除該鍵，再超過會重新提示。主控與自動壓縮兩種
+  略過也寫入狀態，同一週期不再重複查。
+
+  處置依是否持票：持有進行中的票只請用戶 /compact；未持票才請用戶關閉本
+  session 另開。pm-registry 讀不到時視為持有。
+
+量測口徑與門檻差異:
+  本 hook 取逐字稿最後一則回應的 token 合計；Session Context Guard 與
+  line_status 取 line-board 用量檔的百分比，門檻為一般線 45%／30%、主控 60%。
+  兩者數字不可直接比較。
+
+  環境變數覆寫：CONTEXT_DEPTH_WARNING_THRESHOLD、CONTEXT_DEPTH_WARNING_STATE
+  （state 檔路徑，供測試隔離）。
 
   永遠 exit 0：本 hook 為提示性質，禁 exit 2 阻擋 Stop（與同 Stop event 的
   malformed-tool-call-detector 職責分離——後者 exit 2 阻擋格式錯誤，本 hook
@@ -35,6 +45,7 @@ Action:
 
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +54,11 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib import emit_hook_output, get_hook_log_dir  # noqa: E402
 
+# 主控辨識沿用 master_resume_hint（匯入延後到 is_master_session，失敗不拖垮整支 hook）
+MASTER_SCRIPTS_DIR = (
+    Path(__file__).resolve().parent.parent / "skills" / "multi-session-orchestration" / "scripts"
+)
+
 # 狀態與日誌目錄經 get_hook_log_dir 取得：linked worktree 內解析到主 checkout
 # 的 .claude/hook-logs/<hook 名>，多個 checkout 共用同一份 state（以 session_id 分鍵）
 LOG_DIR = get_hook_log_dir("context-depth-warning")
@@ -50,20 +66,11 @@ LOG_FILE = LOG_DIR / "context-depth-warning.log"
 DEFAULT_STATE_FILE = LOG_DIR / "context-depth-warning-state.json"
 
 # 常數（集中管理，模組頂層）
-DEFAULT_THRESHOLD = 400_000  # 用戶需求：合計 context 超過 400K 提示
-DEFAULT_TIER_STEP = 50_000   # 每加深 50K 再提示一次，避免每回合疲勞
-
-
-def _env_int(name: str, default: int) -> int:
-    """讀整數環境變數，非法值回預設。"""
-    try:
-        return int(os.environ.get(name, default))
-    except ValueError:
-        return default
-
-
-THRESHOLD = _env_int("CONTEXT_DEPTH_WARNING_THRESHOLD", DEFAULT_THRESHOLD)
-TIER_STEP = _env_int("CONTEXT_DEPTH_WARNING_TIER_STEP", DEFAULT_TIER_STEP)
+DEFAULT_THRESHOLD = 400_000  # 取不到 context window 時的門檻
+THRESHOLD_PERCENT = 40  # 用戶定的 400K 是在 1,000,000 的 window 上
+PS_TIMEOUT_SECONDS = 2
+SETTINGS_FLAG = " --settings"
+AUTO_COMPACT_KEY = "autoCompactEnabled"
 USAGE_FIELDS = (
     "input_tokens",
     "cache_creation_input_tokens",
@@ -124,20 +131,147 @@ def read_last_total_context(transcript_path: str) -> Optional[int]:
     return last_value
 
 
-def tier_of(total_context: int) -> int:
-    """total_context（三項合計）對應的去重 tier。"""
-    return total_context // TIER_STEP
+def context_window_size(payload: dict) -> Optional[int]:
+    """payload 的 context_window.context_window_size；沒有或非正整數回 None。"""
+    window = payload.get("context_window")
+    if not isinstance(window, dict):
+        return None
+    size = window.get("context_window_size")
+    if isinstance(size, int) and not isinstance(size, bool) and size > 0:
+        return size
+    return None
 
 
-def should_warn(total_context: int, last_warned_tier: int) -> bool:
-    """是否應提示：超閾值且當前 tier 比已提示的 tier 更深。"""
-    if total_context < THRESHOLD:
+def resolve_threshold(payload: dict) -> int:
+    """門檻：環境變數 > context window 的 THRESHOLD_PERCENT% > DEFAULT_THRESHOLD。"""
+    override = os.environ.get("CONTEXT_DEPTH_WARNING_THRESHOLD")
+    if override is not None:
+        try:
+            return int(override)
+        except ValueError:
+            log(f"CONTEXT_DEPTH_WARNING_THRESHOLD 非整數，忽略: {override!r}")
+    window_size = context_window_size(payload)
+    if window_size is not None:
+        return window_size * THRESHOLD_PERCENT // 100
+    return DEFAULT_THRESHOLD
+
+
+def should_warn(total_context: int, threshold: int, already_warned: bool) -> bool:
+    """是否應提示：達門檻且本 compact 週期尚未提示。"""
+    return total_context >= threshold and not already_warned
+
+
+def is_master_session(session_id: str) -> bool:
+    """session 名稱是否為主控；匯入或解析失敗視為非主控（照常提示）。"""
+    try:
+        if str(MASTER_SCRIPTS_DIR) not in sys.path:
+            sys.path.insert(0, str(MASTER_SCRIPTS_DIR))
+        from master_resume_hint import MASTER_NAME, session_name
+
+        return session_name(session_id) == MASTER_NAME
+    except Exception as exc:  # noqa: BLE001 - 名稱解析失敗不得讓提示失效
+        message = f"session 名稱解析失敗，視為非主控: {type(exc).__name__}: {exc}"
+        sys.stderr.write(f"[context-depth-warning] {message}\n")
+        log(message)
         return False
-    return tier_of(total_context) > last_warned_tier
+
+
+def _bool_setting(data: object) -> Optional[bool]:
+    value = data.get(AUTO_COMPACT_KEY) if isinstance(data, dict) else None
+    return value if isinstance(value, bool) else None
+
+
+def _setting_from_file(path: Path) -> Optional[bool]:
+    """設定檔的 autoCompactEnabled；檔案不存在屬正常，讀取或解析失敗記日誌。"""
+    try:
+        return _bool_setting(json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        log(f"讀設定檔失敗 {path}: {type(exc).__name__}: {exc}")
+        return None
+
+
+def _setting_from_command_line() -> Optional[bool]:
+    """以 CLAUDE_PID 查父行程命令列的 --settings（內嵌 JSON 或設定檔路徑）。"""
+    pid = os.environ.get("CLAUDE_PID", "")
+    if not pid.isdigit():
+        return None
+    try:
+        proc = subprocess.run(
+            ["ps", "-ww", "-o", "args=", "-p", pid],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=PS_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"ps 執行失敗: {type(exc).__name__}: {exc}")
+        return None
+    if proc.returncode != 0:
+        log(f"ps 結束碼 {proc.returncode} pid={pid}")
+        return None
+
+    _, found, rest = proc.stdout.strip().partition(SETTINGS_FLAG)
+    if not found or rest[:1] not in (" ", "="):
+        return None
+    value = rest[1:].lstrip()
+    if value.startswith("{"):
+        try:
+            return _bool_setting(json.JSONDecoder().raw_decode(value)[0])
+        except ValueError as exc:
+            log(f"--settings 內嵌 JSON 解析失敗: {exc}")
+            return None
+    parts = value.split()
+    return _setting_from_file(Path(parts[0])) if parts else None
+
+
+def auto_compact_enabled() -> Optional[bool]:
+    """自動壓縮是否開啟：命令列 > 專案設定檔 > 使用者設定檔；都沒有回 None。"""
+    value = _setting_from_command_line()
+    if value is not None:
+        return value
+    candidates = []
+    project_dir = os.environ.get("CLAUDE_PROJECT_DIR")
+    if project_dir:
+        claude_dir = Path(project_dir) / ".claude"
+        candidates += [claude_dir / "settings.local.json", claude_dir / "settings.json"]
+    try:
+        # 不讀環境變數 HOME：Windows 通常沒有它
+        home = Path.home()
+        candidates += [home / ".claude" / "settings.json", home / ".claude.json"]
+    except RuntimeError as exc:
+        log(f"取不到家目錄，略過使用者層設定檔: {exc}")
+    for path in candidates:
+        value = _setting_from_file(path)
+        if value is not None:
+            return value
+    return None
+
+
+def holds_ticket(session_id: str) -> bool:
+    """本 session 是否持有進行中的票；讀不到一律視為持有（只請 /compact，不請關閉）。"""
+    try:
+        from lib.pm_registry import DEGRADED_READ_KEY, get_registry_paths, read_registry
+
+        paths = get_registry_paths()
+        if paths is None:
+            log("pm-registry 路徑解析不到，視為持有票")
+            return True
+        registry = read_registry(paths[0])
+        entry = registry["sessions"].get(session_id)
+        if registry.get(DEGRADED_READ_KEY) or not isinstance(entry, dict):
+            log(f"pm-registry 讀不到本 session，視為持有票 session={session_id!r}")
+            return True
+        tickets = entry.get("tickets")
+        return bool(tickets) if isinstance(tickets, list) else True
+    except Exception as exc:  # noqa: BLE001
+        log(f"讀 pm-registry 失敗，視為持有票: {type(exc).__name__}: {exc}")
+        return True
 
 
 def load_state(state_file: Path) -> dict:
-    """讀去重 state（{session_id: last_warned_tier}）。失敗回空 dict。"""
+    """讀去重 state（{session_id: true}）。失敗回空 dict。"""
     try:
         if not state_file.is_file():
             return {}
@@ -159,16 +293,28 @@ def save_state(state_file: Path, state: dict) -> None:
         log(f"寫 state 失敗: {exc}")
 
 
-def _warning_text(total_context: int) -> str:
-    return (
-        f"[context-depth-warning] 當前 context 合計約 {total_context // 1000}K tokens"
-        f"（input + cache_creation + cache_read），已超過 {THRESHOLD // 1000}K。"
-        "請告知用戶擇一處理：(1) 請用戶執行 /compact（模型無法自行觸發）；"
-        "(2) 先把進度寫入 ticket 與 handoff，再依主軸分流："
-        "主軸不變，請用戶在原 session 執行 /clear，由主控重新派發；"
-        "主軸改變，才請用戶 /rename 或以 `claude -n <線主題>` 開新 session。"
-        "例外：主控 session 長駐，依 T_compact（60%）判斷，不適用本提示。"
+def _warning_text(
+    total_context: int, threshold: int, window_size: Optional[int], has_ticket: bool
+) -> str:
+    share = (
+        f"，占 context window {total_context * 100 // window_size}%" if window_size else ""
     )
+    head = (
+        f"[context-depth-warning] 當前 context 合計約 {total_context // 1000}K tokens"
+        f"（input + cache_creation + cache_read{share}），"
+        f"已超過提示門檻 {threshold // 1000}K。"
+    )
+    if has_ticket:
+        action = (
+            "本 session 持有進行中的票：做到可交接點後，"
+            "請用戶執行 /compact（模型無法自行觸發），不換 session。"
+        )
+    else:
+        action = (
+            "本 session 沒有進行中的票：先把進度寫進 ticket，有主控時回報主控收線，"
+            "再請用戶關閉本 session 並另開新 session。"
+        )
+    return head + action
 
 
 def main() -> int:
@@ -189,28 +335,33 @@ def main() -> int:
     if total_context is None:
         return 0
 
+    threshold = resolve_threshold(payload)
     state_file = _state_file()
     state = load_state(state_file)
-    last_warned_tier = state.get(session_id, -1)
-    if not isinstance(last_warned_tier, int):
-        last_warned_tier = -1
 
-    if total_context < THRESHOLD:
+    if total_context < threshold:
         if session_id in state:  # 降回門檻以下：清除去重，再超過會重新提示
             del state[session_id]
             save_state(state_file, state)
         return 0
 
-    if not should_warn(total_context, last_warned_tier):
+    if not should_warn(total_context, threshold, session_id in state):
         return 0
 
-    state[session_id] = tier_of(total_context)
+    state[session_id] = True
     save_state(state_file, state)
-    log(
-        f"提示 context 深度 session={session_id!r} total={total_context} "
-        f"tier={tier_of(total_context)}"
-    )
-    emit_hook_output("Stop", additional_context=_warning_text(total_context))
+    detail = f"session={session_id!r} total={total_context} threshold={threshold}"
+    if is_master_session(session_id):
+        log(f"主控 session，不提示 {detail}")
+        return 0
+    if auto_compact_enabled() is True:
+        log(f"自動壓縮已開啟，不提示 {detail}")
+        return 0
+
+    has_ticket = holds_ticket(session_id)
+    log(f"提示 context 深度 {detail} has_ticket={has_ticket}")
+    text = _warning_text(total_context, threshold, context_window_size(payload), has_ticket)
+    emit_hook_output("Stop", additional_context=text)
     return 0
 
 
@@ -222,26 +373,14 @@ def main() -> int:
 def _self_test() -> list:
     """執行純函式層級的閾值 / 去重 self-test，回傳失敗描述清單（空=全通過）。"""
     failures = []
+    threshold = DEFAULT_THRESHOLD
 
-    # 1. 低於閾值 → 不觸發
-    if should_warn(THRESHOLD - 1, last_warned_tier=-1):
-        failures.append("低於閾值不應觸發，卻觸發")
-
-    # 2. 到閾值且該 tier 未提示 → 觸發
-    if not should_warn(THRESHOLD, last_warned_tier=-1):
-        failures.append("到閾值首次應觸發，卻未觸發")
-
-    # 3. 同 tier 已提示 → 不重複
-    same_tier = tier_of(THRESHOLD)
-    if should_warn(THRESHOLD, last_warned_tier=same_tier):
-        failures.append("同 tier 已提示不應重複，卻重複")
-
-    # 4. 跨下一 tier → 再次觸發
-    deeper = THRESHOLD + TIER_STEP
-    if tier_of(deeper) <= same_tier:
-        failures.append("TIER_STEP 設定異常：跨 step 未進入更深 tier")
-    if not should_warn(deeper, last_warned_tier=same_tier):
-        failures.append("跨下一 tier 應再次觸發，卻未觸發")
+    if should_warn(threshold - 1, threshold, already_warned=False):
+        failures.append("低於門檻不應觸發，卻觸發")
+    if not should_warn(threshold, threshold, already_warned=False):
+        failures.append("到門檻首次應觸發，卻未觸發")
+    if should_warn(threshold, threshold, already_warned=True):
+        failures.append("已提示不應重複，卻重複")
 
     return failures
 
@@ -255,7 +394,7 @@ if __name__ == "__main__":
                 sys.stderr.write(f"  - {item}\n")
             sys.exit(1)
         sys.stdout.write(
-            "[context-depth-warning] self-test 通過：閾值/去重 4 案例\n"
+            "[context-depth-warning] self-test 通過：閾值/去重 3 案例\n"
         )
         sys.exit(0)
     sys.exit(main())

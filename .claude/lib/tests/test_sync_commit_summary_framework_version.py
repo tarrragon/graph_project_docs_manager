@@ -12,6 +12,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from lib.sync_commit_summary import (  # noqa: E402
@@ -74,6 +76,33 @@ def test_ticket_id_with_framework_version_prefix_is_still_stripped():
 def test_empty_keep_set_strips_framework_version_contrast():
     result = strip_project_specific_info("對齊框架 v3.3.1", keep_versions=frozenset())
     assert result == "對齊框架 某版本"
+
+
+# --- 新格式票號（由片段組裝） ---------------------------------------------------
+
+NEW_ID = "K7" + "M-0042"
+
+
+@pytest.mark.parametrize("template, expected", [
+    ("合併 feat-{} 分支", "合併 feat-某票 分支"),
+    ("清理 {}_x 目錄", "清理 某票_x 目錄"),
+    ("合併 line/L92-{}", "合併 line/L92-某票"),
+    ("清理 {}.1_x", "清理 某票.1_x"),
+])
+def test_new_format_id_in_branch_or_dir_name_is_stripped(template, expected):
+    result = strip_project_specific_info(template.format(NEW_ID), keep_versions=KEEP)
+    assert result == expected
+    assert guard_mod.find_ticket_id_hits(result) == []
+
+
+@pytest.mark.parametrize("text", ["支援 RTX-4090", "改用 x-GPT-4000", "ISO-8859-1 編碼"])
+def test_model_numbers_are_kept(text):
+    assert strip_project_specific_info(text, keep_versions=KEEP) == text
+
+
+def test_revert_of_branch_named_commit_has_no_new_format_id():
+    entry = categorize_commits([f"revert: 合併 feat-{NEW_ID}"])["revert"][0]
+    assert NEW_ID not in entry
 
 
 # --- 保留集合的來源 -----------------------------------------------------------

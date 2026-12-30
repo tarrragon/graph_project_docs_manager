@@ -1,3 +1,7 @@
+---
+paths: ["**/*.md"]
+---
+
 # 文件格式規則
 
 本文件定義專案中所有交接文件的格式規範。
@@ -62,7 +66,7 @@
 | 類型 | 格式 | 範例 |
 |------|------|------|
 | 工作日誌 | `v{版本}-{描述}.md` | `v0.29.0-ticket-system-refactor.md` |
-| Ticket | `{版本}-W{波次}-{序號}.md` | `0.29.0-W1-001.md` <!-- rule8-exempt: illustration:檔案命名規範的格式範例 --> |
+| Ticket | `{標籤}-{流水號}.md`，舊票為 `{版本}-W{波次}-{序號}.md` | `<標籤>-0042.md`、`0.29.0-W1-001.md` <!-- rule8-exempt: illustration:檔案命名規範的格式範例 --> |
 | 規則檔案 | `{描述}-{類型}.md` | `language-constraints.md` |
 | 方法論 | `{主題}-methodology.md` | `atomic-ticket-methodology.md` |
 | 實驗器材 | `experiment-<ticket-id>-<用途>.<副檔名>` | `experiment-<ticket-id>-commit-sweep-sentinel.md`（ticket ID 依規則 8 不實例化） |
@@ -135,10 +139,4 @@ updated: {更新日期}
 
 ---
 
-**Last Updated**: 2026-10-31
-**Version**: 1.9.0 - 「引用穩定性規則（按需讀取）」的規則 7 路由句補一句速查：規格內文允許出處型票號括號，判準為拿掉括號後條文是否完整，不完整屬依賴型仍禁止
-**Version**: 1.8.0 - 「引用穩定性規則（按需讀取）」補一段路由至規則 11（行號不作為引用定位符），檢查清單新增對應一列；路由段含唯一性與穩定性兩個獨立判準與三類例外的速查
-**Version**: 1.7.0 - 「引用穩定性規則（按需讀取）」補一段路由至規則 10（可變計數不實例化），檢查清單新增對應一列
-**Version**: 1.6.1 - 三視角審查後修正：佔位符統一為角括號（與權威層一致）、路由句補「（強制）」後綴（逐字對應慣例）、定義句術語對齊權威層（偵測→觀測）、範例欄加註規則 8 不實例化
-**Version**: 1.6.0 - 規則 5 新增實驗器材命名列 + 完整條款路由（自動載入層維持速查形態，條款主文在 pm-rules/parallel-dispatch.md）
-**Version**: 1.5.0 - 規則 7-8 移至 `.claude/references/reference-stability-rules.md` 按需讀取
+**Last Updated**: 2026-12-30 | **Version**: 1.11.0（版本歷史：`.claude/references/auto-load-version-history.md`）

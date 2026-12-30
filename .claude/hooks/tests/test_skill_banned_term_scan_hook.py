@@ -74,6 +74,32 @@ def test_multiple_terms_multiple_lines_all_detected(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 「代碼」只在程式碼義命中，識別代碼義（國家代碼等）是正確用語
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sentence", "expected"),
+    [
+        ("第二行有代碼片段", True),
+        ("這段代碼需要重構", True),
+        ("源代碼放在這裡", True),
+        ("代碼庫的規則", True),
+        ("審查代碼品質", True),
+        ("國家代碼與幣別代碼", False),
+        ("內建代碼表的核對", False),
+        ("保留了控制代碼", False),
+        ("修改代碼表的欄位", False),
+        ("錯誤代碼：404", False),
+    ],
+)
+def test_code_term_hits_only_program_sense(tmp_path: Path, sentence: str, expected: bool) -> None:
+    f = _write(tmp_path, "a/SKILL.md", sentence + "\n")
+
+    assert [h.term for h in scan_file(f)] == (["代碼"] if expected else [])
+
+
+# ---------------------------------------------------------------------------
 # mention（合法）：grep pattern / 術語對照樣本，不可報 WARNING
 # ---------------------------------------------------------------------------
 

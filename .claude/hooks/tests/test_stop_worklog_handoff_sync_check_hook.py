@@ -235,20 +235,21 @@ class TestStopWorklogHandoffSyncCheck:
         # 應該不輸出（雙方比對結果皆無）
         assert result is None
 
-    def test_t09_orphan_with_completed(self, tmp_path, hook_mod):
-        """S3-T09 邊界：pending 有 completed ticket、worklog 無關鍵字 → 列為孤立"""
+    @pytest.mark.parametrize("status, listed", [("pending", True), ("completed", False)])
+    def test_t09_orphan_with_completed(self, tmp_path, hook_mod, status, listed):
+        """S3-T09 邊界：pending 有 JSON、worklog 無關鍵字 → 票未結案才列為孤立；已結案的由 GC 清理。
+
+        票號版本（0.17.0）與所在版本目錄（0.18.0）不同：票檔以票號找，不由票號拆版本。
+        """
         root, worklog = make_project_root(
             tmp_path,
             worklog_content="## 一般\n",
             pending_ticket_ids={"0.17.0-W5-001"},
-            ticket_status_map={"0.17.0-W5-001": "completed"},
+            ticket_status_map={"0.17.0-W5-001": status},
         )
 
         result = hook_mod.detect_sync_drift(root, 0.0, MagicMock())
-        # 孤立邏輯：pending 有 worklog_active_set 無 → 列為孤立
-        # （sage 規格：仍列為孤立提示「考慮 archive」）
-        assert result is not None
-        assert "0.17.0-W5-001" in result
+        assert ("0.17.0-W5-001" in (result or "")) is listed
 
     def test_t10_event_missing_session_start(self, tmp_path, hook_mod):
         """S3-T10 中斷：session_start=0（缺欄位 fallback）→ 不 raise，正常檢查"""

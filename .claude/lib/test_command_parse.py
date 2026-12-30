@@ -32,6 +32,7 @@ run uv run pytest`，runner 只出現在參數位置）、變數展開為命令�
 文字中看得到 runner 字樣，find_unrecognized_runner_mention 會回報，pre-test-hook
 以 additionalContext 提醒（不阻擋）；runner 字樣不在命令文字中者（腳本檔內呼叫、
 變數在別處定義）仍無法察覺。
+封堵端的 find_unwrapped_heavy_statements 另處理迴圈與條件內的敘述、`bash -c`／`eval` 的字串，並代入同命令的字面賦值。
 """
 
 import os
@@ -39,13 +40,20 @@ import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .git_command_parse import (
+    nested_script,
     parse_command_statements,
     skip_prefix_wrapper_count,
     strip_heredoc_bodies,
     strip_line_comments,
+)
+from .shell_literal_env import (
+    arguments_after_substitution,
+    expand_known,
+    literal_assignments,
+    literal_loop_values,
 )
 
 RUNNER_FLUTTER = "flutter"
@@ -425,52 +433,78 @@ def split_redirections(tokens: List[str]) -> Tuple[List[str], List[str]]:
     return command, redirects
 
 
-def _has_variable_positional(args: List[str], with_value) -> bool:
-    """位置參數（非選項、非帶值選項的值）中是否含未展開的 shell 變數（`$t`、`${t}`、`$(...)`）。"""
+def _is_unresolved_target(arg: str) -> bool:
+    """位置參數是否因未展開的 shell 變數（`$t`、`${t}`、`$(...)`）而看不出指到哪個測試檔。
+
+    只有目錄部分含變數、檔名是字面測試檔名（`$W/tests/test_x.py`）時回 False：不論變數值
+    為何都只指到那一個檔。
+    """
+    if "$" not in arg:
+        return False
+    name = arg.split("::", 1)[0].rsplit("/", 1)[-1]
+    return "$" in name or not _SPECIFIC_TEST_FILE_RE.search(name)
+
+
+# 整個參數就是一個變數或命令替換；未加引號的 `$(…)` 斷詞後只剩 `$`。必為目錄的變數除外
+_BARE_REFERENCE_RE = re.compile(
+    r"(?!\$\{?(?:PWD|OLDPWD|HOME)\b)\$(?:\w+|[@*]|\{(?:\w+|[@*])\}|\((?:(?!\)/).)*\))?", re.DOTALL)
+
+
+def _is_ignorable_target(arg: str) -> bool:
+    """命令另有字面測試檔時，這個看不出目標的參數可否不計。
+
+    限整個參數就是一個變數（`$EXTRA`、`"$@"`）或命令替換。帶有字面路徑者（`$W/tests`、
+    `tests/$D`、`$(pwd)/tests`）不可：變數為空或任何值時都可能是整個目錄。
+    """
+    return _is_unresolved_target(arg) and bool(_BARE_REFERENCE_RE.fullmatch(arg))
+
+
+def _drop_variable_positionals(args: List[str], with_value) -> List[str]:
+    """去掉看不出指到哪個測試檔的位置參數；選項與其值原樣保留。"""
+    kept: List[str] = []
     index = 0
     while index < len(args):
         arg = args[index]
         if arg == "--":
-            return any("$" in a for a in args[index + 1:])
+            return kept + [arg] + [a for a in args[index + 1:] if not _is_ignorable_target(a)]
         if arg.startswith("-"):
-            index += 2 if arg in with_value else 1
+            step = 2 if arg in with_value else 1
+            kept.extend(args[index:index + step])
+            index += step
             continue
-        if "$" in arg:
-            return True
+        if not _is_ignorable_target(arg):
+            kept.append(arg)
         index += 1
-    return False
+    return kept
 
 
-def has_variable_test_target(tokens: List[str]) -> bool:
-    """剝除前綴後的測試命令，其測試目標是否含未展開的 shell 變數。
+def _positionals(args: List[str], with_value) -> List[str]:
+    """位置參數；`--` 之後全部算。"""
+    result: List[str] = []
+    index = 0
+    while index < len(args):
+        if args[index] == "--":
+            return result + args[index + 1:]
+        if args[index].startswith("-"):
+            index += 2 if args[index] in with_value else 1
+            continue
+        result.append(args[index])
+        index += 1
+    return result
 
-    此時目標無法由字面判定（變數可能指向單一測試檔，也可能指向目錄），
-    封堵端據此視為無法判定而放行（fail-open）。僅看 flutter／dart test 與 pytest。
-    """
-    if not tokens:
-        return False
+
+def _split_test_args(tokens: List[str]) -> Optional[Tuple[List[str], List[str], frozenset]]:
+    """flutter／dart test 與 pytest 拆為（runner 部分, 測試引數, 帶值選項）；其他命令回 None。"""
     head = Path(tokens[0]).name
     if head in (RUNNER_FLUTTER, RUNNER_DART):
         rest = _skip_options(tokens[1:], _FLUTTER_DART_OPTIONS_WITH_VALUE)
-        return bool(rest) and rest[0] == "test" and _has_variable_positional(
-            rest[1:], _FLUTTER_TEST_OPTIONS_WITH_VALUE)
+        if not rest or rest[0] != "test":
+            return None
+        cut = len(tokens) - len(rest) + 1
+        return tokens[:cut], tokens[cut:], _FLUTTER_TEST_OPTIONS_WITH_VALUE
     if _classify_runner(tokens) == RUNNER_PYTEST:
-        return _has_variable_positional(tokens[1:], _PYTEST_OPTIONS_WITH_VALUE)
-    return False
-
-
-def find_variable_target_statements(command: str) -> List[Tuple[str, ...]]:
-    """回傳命令中測試目標含未展開變數的敘述（供封堵端記錄 fail-open 放行）；無法解析回 []。"""
-    statements = parse_command_statements(command)
-    if statements is None:
-        return []
-    found = []
-    for statement in statements:
-        cmd_tokens, _ = split_redirections(list(_without_trailing_operators(statement)))
-        stripped, _wrapped = _strip_launch_prefixes_tracking(cmd_tokens)
-        if has_variable_test_target(stripped):
-            found.append(tuple(cmd_tokens))
-    return found
+        return tokens[:1], tokens[1:], _PYTEST_OPTIONS_WITH_VALUE
+    return None
 
 
 def find_wrapped_self_slotted(command: str) -> Optional[List[Tuple[Tuple[str, ...], str]]]:
@@ -491,29 +525,115 @@ def find_wrapped_self_slotted(command: str) -> Optional[List[Tuple[Tuple[str, ..
     return found
 
 
-def find_unwrapped_heavy_with_redirects(command: str) -> Optional[List[Tuple[Tuple[str, ...], str]]]:
-    """同 find_unwrapped_heavy，每筆另附渲染後的重導向文字（無則空字串）；供產生建議寫法。
+_MAX_SCRIPT_NESTING = 5
+# 語句頭的控制關鍵字，其後是命令。不含 `{`：shell 函式本體的引數（`$@`、`$1`）在此判不出，維持只提醒
+_BODY_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!"})
+_MAX_LOOP_COMBINATIONS = 64  # 迴圈變數可能值的組合數上限；超過時該變數視為未展開
 
-    重導向在判定前先剝除（否則 `2>&1` 等被當成非測試檔的位置參數而把單檔誤判 heavy）。
-    測試目標含未展開 shell 變數者視為無法判定，不列入（fail-open）。
+
+@dataclass(frozen=True)
+class HeavyStatement:
+    """未包裝的 heavy 敘述。
+
+    variables 為造成無法判定的變數引用（如 `$F`），因其他原因判 heavy 時為空；
+    is_test 為 True 代表測試、False 代表編譯。
+    """
+
+    statement: Tuple[str, ...]
+    redirects: str
+    variables: Tuple[str, ...]
+    is_test: bool
+
+
+# 語句順序或內文看不準的寫法，不代入任何變數：反引號內有 runner（本體排到命令最後）、
+# 結束字樣不是單純字詞的 heredoc（內文沒有剝除）、改過 IFS、zsh 的 unset -m
+_UNRELIABLE_ORDER_RE = re.compile(
+    r"""`[^`]*(?:pytest|py\.test|flutter|dart)[^`]*`"""
+    r"""|(?<!<)<<(?!<)-?(?!\s*(['"]?)\w+\1(?:[\s;|&<>()]|$))|\bIFS\b|\bunset\s+-m""")
+_VARIABLE_REFERENCE_RE = re.compile(r"\$(?:\{[^}]*\}|\w+|\()?")
+
+
+def _variable_bindings(command: str, index: int, tokens: List[str]) -> List[Dict[str, str]]:
+    """第 index 個敘述執行時可確定的變數值；引用到字面 for 清單的變數時，每個組合各一份。"""
+    if not any("$" in token for token in tokens) or _UNRELIABLE_ORDER_RE.search(command):
+        return [{}]
+    bindings = [literal_assignments(command, before=index, must_run=True)]
+    for name, values in literal_loop_values(command, index).items():
+        if not any("$" + name in token or "${" + name in token for token in tokens):
+            continue
+        if len(bindings) * len(values) > _MAX_LOOP_COMBINATIONS:
+            continue  # 該變數維持未展開
+        bindings = [{**binding, name: value} for binding in bindings for value in values]
+    return bindings
+
+
+def _expand_tokens(tokens: List[str], known: Dict[str, str]) -> List[str]:
+    """逐 token 代入已知變數；無法完全展開的 token 原樣保留。"""
+    expanded = [expand_known(token, known) if "$" in token else token for token in tokens]
+    return [token if value is None else value for token, value in zip(tokens, expanded)]
+
+
+def _judge_heavy(tokens: List[str]) -> Tuple[bool, Tuple[str, ...]]:
+    """（是否 heavy, 造成無法判定的變數引用）；tokens 為代入變數後、已知是測試或編譯的敘述。"""
+    stripped = _strip_launch_prefixes(tokens)
+    split = _split_test_args(stripped)
+    variables: Tuple[str, ...] = ()
+    if split is not None:
+        runner, args, with_value = split
+        # 有字面測試檔時其餘變數參數不影響範圍判定；沒有時目標無法判定，照 heavy 處理
+        literal = _drop_variable_positionals(args, with_value)
+        variables = tuple(dict.fromkeys(
+            ref for arg in _positionals(args, with_value) if _is_unresolved_target(arg)
+            for ref in _VARIABLE_REFERENCE_RE.findall(arg)))
+        stripped = runner + literal
+    heavy = _weight_of_stripped(stripped, base_dir=_command_base_dir(tokens)) == WEIGHT_HEAVY
+    return heavy, variables if heavy else ()
+
+
+def find_unwrapped_heavy_statements(command: str, depth: int = 0) -> Optional[List[HeavyStatement]]:
+    """命令中「已辨識為 heavy 且未經 run-with-timeout 包裝」的敘述；無法解析回 None。
+
+    判定前先剝除重導向與語句頭的控制關鍵字（`do pytest …`），並代入同一命令內可確定值的
+    字面賦值與所在迴圈的字面 for 清單。測試目標仍含變數且沒有字面測試檔時視為 heavy（清單為空時
+    runner 跑全套件）。`bash -c`、`eval` 等的字串遞迴判定，命中時回報外層整句；
+    字串內的目標含變數者不計。
     """
     statements = parse_command_statements(command)
     if statements is None:
         return None
-    found = []
-    for statement in statements:
-        cmd_tokens, redirects = split_redirections(list(_without_trailing_operators(statement)))
-        stripped, wrapped = _strip_launch_prefixes_tracking(cmd_tokens)
+    found: List[HeavyStatement] = []
+    for index, statement in enumerate(statements):
+        tokens, redirects = split_redirections(list(_without_trailing_operators(statement)))
+        while tokens and tokens[0] in _BODY_KEYWORDS:
+            tokens = tokens[1:]
+        if not tokens:
+            continue
+        script = nested_script(tokens, 0)
+        if script and depth < _MAX_SCRIPT_NESTING:
+            inner = find_unwrapped_heavy_statements(script, depth + 1)
+            # 內層目標含變數時不擋：外層 shell 可能已展開或匯出，看不出實際目標，維持只提醒
+            inner = [item for item in inner or [] if not item.variables]
+            if inner:
+                found.append(HeavyStatement(
+                    tuple(tokens), " ".join(redirects), inner[0].variables, inner[0].is_test))
+            continue
+        stripped, wrapped = _strip_launch_prefixes_tracking(tokens)
         if wrapped or not stripped or not _is_known_heavy_candidate(stripped):
             continue
-        # 判定順序：先排除含未展開 shell 變數的目標（字面無法判定，fail-open 放行），
-        # 再以字面目標分級（命名樣式或基準目錄下既存 .py／.dart 檔判 light，其餘 heavy）。
-        # 變數目標在字面階段不可能解析成既存檔，故必須先於檔案檢查處理。
-        if has_variable_test_target(stripped):
-            continue
-        if _weight_of_stripped(stripped, base_dir=_command_base_dir(cmd_tokens)) == WEIGHT_HEAVY:
-            found.append((tuple(cmd_tokens), " ".join(redirects)))
+        trailing = split_redirections(arguments_after_substitution(command, index))[0]
+        for known in _variable_bindings(command, index, tokens + trailing):
+            heavy, variables = _judge_heavy(_expand_tokens(tokens + trailing, known))
+            if heavy:
+                found.append(HeavyStatement(
+                    tuple(tokens), " ".join(redirects), variables, _classify_runner(stripped) is not None))
+                break
     return found
+
+
+def find_unwrapped_heavy_with_redirects(command: str) -> Optional[List[Tuple[Tuple[str, ...], str]]]:
+    """同 find_unwrapped_heavy，每筆另附渲染後的重導向文字（無則空字串）。"""
+    found = find_unwrapped_heavy_statements(command)
+    return None if found is None else [(item.statement, item.redirects) for item in found]
 
 
 # 命令文字中的 runner 字樣（不經敘述切分，直接比對原始字串）。用來發現「看得到 runner、
@@ -546,6 +666,9 @@ def _read_substitution(text: str, start: int) -> Tuple[str, int]:
                 return text[start:i], i + 1
         i += 1
     return text[start:], len(text)
+
+
+read_substitution = _read_substitution  # 供非測試守衛使用的公開名稱
 
 
 def _scan_executable(text: str) -> str:
@@ -613,9 +736,12 @@ def _double_quote_substitutions(body: str) -> str:
     return " ".join(parts)
 
 
-def _executable_text(command: str) -> str:
+def executable_text(command: str) -> str:
     """剝除 heredoc 內文與行註解後，只留下 shell 會當成命令解讀的文字。"""
     return _scan_executable(strip_line_comments(strip_heredoc_bodies(command)))
+
+
+_executable_text = executable_text  # 舊私有名稱別名，供既有匯入沿用
 
 
 def find_unrecognized_runner_mention(command: str) -> Optional[str]:
@@ -624,7 +750,7 @@ def find_unrecognized_runner_mention(command: str) -> Optional[str]:
     辨識結果為 []（可解析但無測試呼叫）或 None（無法解析）都算辨識不出；已辨識出至少
     一個測試呼叫時回 None（直接形態已由封堵端與環境檢查處理）。命令不含 runner 字樣回 None。
     """
-    match = _RUNNER_MENTION_RE.search(_executable_text(command or ""))
+    match = _RUNNER_MENTION_RE.search(executable_text(command or ""))
     if match is None:
         return None
     invocations = find_test_invocations(command)

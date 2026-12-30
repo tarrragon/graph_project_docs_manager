@@ -740,7 +740,7 @@ def _overflow_version_tuple(version_str: str) -> Optional[Tuple[int, int, int]]:
         return None
 
 
-def find_open_successor(base_version: str) -> Optional[str]:
+def find_open_successor(base_version: str, minor_only: bool = False) -> Optional[str]:
     """在 todolist.yaml 找排在 base_version 之後、狀態開放、未凍結的最小版本。
 
     鏡射 ticket skill 內部 lib（`ticket_system/lib/version.py` 的
@@ -751,6 +751,7 @@ def find_open_successor(base_version: str) -> Optional[str]:
 
     Args:
         base_version: 基準版本號（無 v 前綴，如 "0.1.1"）
+        minor_only: 為真時只取 patch 為 0 的版本
 
     Returns:
         Optional[str]: 最小的開放後繼版本號；無符合條件者或 todolist.yaml
@@ -781,6 +782,8 @@ def find_open_successor(base_version: str) -> Optional[str]:
         ver_str = str(entry.get("version", ""))
         ver_tuple = _overflow_version_tuple(ver_str)
         if ver_tuple is None or ver_tuple <= base_tuple:
+            continue
+        if minor_only and ver_tuple[2] != 0:
             continue
         if entry.get("status") not in _OVERFLOW_OPEN_STATUSES:
             continue
@@ -816,7 +819,7 @@ def compute_overflow_target_version(
 
     規則（與 ticket lib `suggest_overflow_version` 一致）：
     1. 先呼叫 `find_open_successor`：命中已註冊的開放後繼版本即直接
-       採用，不需動詞分類判斷。
+       採用；新功能只取 minor（patch 為 0）。
     2. 未命中時沿用舊規則：IMP 且 action_hint 屬新功能動詞 → minor+1；
        其餘 → patch+1。
 
@@ -831,11 +834,12 @@ def compute_overflow_target_version(
     frozen = strip_build_metadata(frozen_version)
     major, minor, patch = (int(p) for p in frozen.split("."))
 
-    successor = find_open_successor(frozen)
+    is_new_feature = ticket_type == "IMP" and action_hint in _OVERFLOW_FEAT_ACTIONS
+
+    successor = find_open_successor(frozen, minor_only=is_new_feature)
     if successor:
         return (successor, "路由至最近的開放後繼版本")
 
-    is_new_feature = ticket_type == "IMP" and action_hint in _OVERFLOW_FEAT_ACTIONS
     if is_new_feature:
         return (f"{major}.{minor + 1}.0", "新功能歸下一個小版本（相對凍結版本 minor+1）")
     return (f"{major}.{minor}.{patch + 1}", "修復/改善/分析/文件類型歸下一個 patch（相對凍結版本 patch+1）")
@@ -2184,42 +2188,17 @@ def preflight_check(version: str) -> Tuple[bool, Dict[str, Tuple[bool, List[str]
     return all_ok, results
 
 
-_MIGRATE_MAP_PATTERN = re.compile(r"^\[MIGRATE-MAP\] (\S+) -> (\S+)$", re.MULTILINE)
-
-
 def _run_ticket_migrate(
-    source_id: str, target_id: str, target_version: str, dry_run: bool = False,
-    reserved: Optional[List[str]] = None,
+    source_id: str, target_version: str, dry_run: bool = False,
 ) -> subprocess.CompletedProcess:
-    """呼叫 ticket CLI 執行單一 Ticket 遷移（獨立 subprocess，供 finish 呼叫與測試 mock）。
+    """呼叫 ticket CLI 把單一 Ticket（含待辦子孫）搬到目標版本（獨立 subprocess，供 finish 呼叫與測試 mock）。
 
-    reserved 為 dry-run 時視為已被佔用的目標 ID：每票各跑一個 subprocess，
-    dry-run 不落地，前一張的預覽目標須以此帶給後一張，預覽才與正式執行一致。
+    票 ID 不變，只改 version 欄位並搬檔。
     """
-    cmd = ["ticket", "migrate", source_id, target_id, "--version", target_version]
+    cmd = ["ticket", "migrate", source_id, target_version]
     if dry_run:
         cmd.append("--dry-run")
-    for reserved_id in reserved or ():
-        cmd.extend(["--reserve-id", reserved_id])
     return subprocess.run(cmd, capture_output=True, text=True)
-
-
-def _actual_target_from_output(stdout: str, original_target: str) -> str:
-    """從 ticket migrate 的 [MIGRATE-MAP] 標記行取實際目標；無標記表示未改號。"""
-    for original, actual in _MIGRATE_MAP_PATTERN.findall(stdout):
-        if original == original_target:
-            return actual
-    return original_target
-
-
-def print_overflow_mapping(mapping: List[tuple]) -> None:
-    """列出前移的原目標到實際目標對照表（來源 ID、原目標 -> 實際目標）。"""
-    if not mapping:
-        return
-    print_section("Overflow Ticket Mapping")
-    for source_id, original_target, actual_target in mapping:
-        note = "" if original_target == actual_target else "（撞號改號）"
-        print_info(f"{source_id}: {original_target} -> {actual_target}{note}")
 
 
 def _ticket_id_depth(ticket_id: str) -> int:
@@ -2260,38 +2239,34 @@ def _warn_terminal_ancestors(overflow: List[Dict], tickets_dir: Path) -> None:
                 break
 
 
-def _is_carried_by_subtree_migration(
-    source_id: str, overflow: List[Dict], root: Path, pattern: str
-) -> bool:
-    """來源票是否已隨前一筆子樹遷移搬走：目標版本中有票的 previous_ids 含來源 ID。"""
-    for target_version in sorted({t["target_version"] for t in overflow}):
-        target_dir = resolve_worklog_dir(root, target_version, pattern) / "tickets"
-        if not target_dir.exists():
+def _carried_to_version(source_id: str, source_version: str, root: Path) -> Optional[str]:
+    """來源票已隨前一筆子樹遷移搬走時回傳其實際版本，否則回傳 None。
+
+    判定：全域找得到同 ID 票，且其 version 欄位不等於來源版本。
+    不看該票自己的目標版本目錄：父子票各自算目標，父票的子樹遷移會把子孫搬到父票的目標。
+    """
+    for ticket_file in (root / "docs" / "work-logs").rglob(f"tickets/{source_id}.md"):
+        frontmatter = parse_ticket_frontmatter(ticket_file.read_text(encoding="utf-8")) or ""
+        try:
+            data = yaml.safe_load(frontmatter) or {}
+        except yaml.YAMLError:
             continue
-        for ticket_file in target_dir.glob("*.md"):
-            frontmatter = parse_ticket_frontmatter(ticket_file.read_text(encoding="utf-8")) or ""
-            try:
-                data = yaml.safe_load(frontmatter) or {}
-            except yaml.YAMLError:
-                continue
-            if source_id in (data.get("previous_ids") or []):
-                return True
-    return False
+        found_version = str(data.get("version", "")).lstrip("v")
+        if found_version and found_version != source_version:
+            return found_version
+    return None
 
 
-def migrate_overflow_tickets(
-    version: str, dry_run: bool = False, mapping_out: Optional[List[tuple]] = None,
-) -> bool:
+def migrate_overflow_tickets(version: str, dry_run: bool = False) -> bool:
     """對前移清單逐張執行 ticket migrate 至目標版本。
 
     目標版本必須已在 todolist.yaml 登記（planned 或 active 皆可），未登記時
-    整批阻擋且不自動登記；任一張 migrate 失敗即中止，不留半搬狀態（已成功
-    遷移的票不回滾——需人工檢視後決定補跑剩餘或手動處理）。
+    整批阻擋且不自動登記；任一張 migrate 失敗即中止。跨票不是原子操作：
+    已前移的票已各自提交、不回滾，重跑會從剩餘票續行。
 
     Args:
         version: 目前被判準阻擋的版本號（無 v 前綴）
         dry_run: 預覽模式（傳遞給每個 ticket migrate 呼叫；撞號時 rc=0 預覽改號）
-        mapping_out: 若提供，逐張追加 (來源 ID, 原目標, 實際目標) 供 finish 結尾列對照表
 
     Returns:
         全部前移成功（或無需前移）回傳 True；任一步驟失敗回傳 False
@@ -2337,37 +2312,30 @@ def migrate_overflow_tickets(
     overflow = sorted(overflow, key=lambda t: _ticket_id_depth(t["id"]))
     _warn_terminal_ancestors(overflow, tickets_dir)
 
-    reserved_targets: List[str] = []
     for ticket in overflow:
         source_id = ticket["id"]
         target_version = ticket["target_version"]
         if not dry_run and not (tickets_dir / ticket["file"]).exists():
-            if _is_carried_by_subtree_migration(source_id, overflow, root, pattern):
-                print_info(f"[INFO] 略過 {source_id}：已隨父票子樹遷移搬到目標版本")
+            carried_version = _carried_to_version(source_id, version, root)
+            if carried_version:
+                print_info(f"[INFO] 略過 {source_id}：已隨父票子樹遷移至版本 {carried_version}")
                 continue
-            print_error(f"前移失敗，中止：{source_id} 來源不存在，且不在任何目標版本票的 previous_ids 中")
+            print_error(
+                f"前移失敗，中止：{source_id} 來源不存在，且全域找不到 version 欄位不是 "
+                f"{version} 的同 ID 票"
+            )
             return False
-        target_id = re.sub(r"^\d+\.\d+\.\d+", target_version, source_id, count=1)
-        print_info(f"前移 {source_id} -> {target_id} ...")
-        migrate_kwargs = {"reserved": list(reserved_targets)} if dry_run and reserved_targets else {}
-        result = _run_ticket_migrate(source_id, target_id, target_version, dry_run, **migrate_kwargs)
-        # 發版前移撞號改號機制：碰撞時 ticket migrate 預覽改號（dry-run，rc=0）
-        # 或自動改號（正式執行），改號後的實際目標 ID 與改號預覽只存在於
-        # child process 的 stdout；此處原樣轉印，不可沿用固定的 target_id
-        # 字串自行組訊息，否則碰撞時會誤報一個未實際使用的目標 ID。
+        print_info(f"前移 {source_id} -> 版本 {target_version}（票 ID 不變）...")
+        result = _run_ticket_migrate(source_id, target_version, dry_run)
         if result.stdout.strip():
             print(result.stdout.rstrip("\n"))
         if result.returncode != 0:
             print_error(
-                f"前移失敗，中止：{source_id} -> {target_id}"
+                f"前移失敗，中止：{source_id} -> {target_version}"
                 + (f"\n{result.stderr}" if result.stderr.strip() else "")
             )
             return False
-        actual_target = _actual_target_from_output(result.stdout, target_id)
-        reserved_targets.append(actual_target)
-        if mapping_out is not None:
-            mapping_out.append((source_id, target_id, actual_target))
-        print_success(f"已前移 {source_id}（若發生碰撞改號，實際目標見上方訊息）")
+        print_success(f"已前移 {source_id}")
 
     return True
 
@@ -3483,6 +3451,196 @@ def _load_raw_version_release_config(root: Path) -> Optional[dict]:
         return None
 
 
+# ── start 的殘留檢查 ──
+#
+# 開版時盤點上一版留下的 worktree、孤兒分支與合併閘門快照。三類各用一個安全判定，
+# 任一條件不成立只列出並附判讀依據，不清；快照的回收路徑尚未定案，一律只列出。
+
+_GATE_SNAPSHOT_RE = re.compile(r"^merge-gate-[0-9a-f]+-(\d+)$")
+_FEAT_BRANCH_RE = re.compile(r"^feat/(.+)$")
+_TERMINAL_TICKET_STATUSES = frozenset({"completed", "closed"})
+
+
+def _git_out(root: Path, *args: str) -> Tuple[int, str, str]:
+    """執行 git 並回傳（結束碼, stdout, stderr）；無法執行時回傳 (-1, "", 錯誤訊息)。"""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return -1, "", str(exc)
+    return result.returncode, result.stdout, result.stderr.strip()
+
+
+def _parse_worktree_list(porcelain: str) -> List[Dict[str, str]]:
+    """解析 `git worktree list --porcelain`；第一筆是主工作樹。"""
+    entries: List[Dict[str, str]] = []
+    current: Dict[str, str] = {}
+    for line in porcelain.splitlines():
+        if not line.strip():
+            if current:
+                entries.append(current)
+            current = {}
+            continue
+        key, _, value = line.partition(" ")
+        current[key] = value
+    if current:
+        entries.append(current)
+    return entries
+
+
+def _ahead_count(root: Path, base: str, ref: str) -> Optional[int]:
+    code, out, _ = _git_out(root, "rev-list", "--count", f"{base}..{ref}")
+    return int(out.strip()) if code == 0 and out.strip().isdigit() else None
+
+
+def _ticket_status(root: Path, ticket_id: str) -> Optional[str]:
+    """票檔 frontmatter 的 status；找不到票檔回傳 None。"""
+    work_logs = root / "docs" / "work-logs"
+    if not work_logs.is_dir():
+        return None
+    for path in work_logs.rglob(f"{ticket_id}.md"):
+        if path.parent.name != "tickets":
+            continue
+        match = re.search(r"^status:\s*(\S+)", path.read_text(encoding="utf-8"), re.M)
+        return match.group(1) if match else None
+    return None
+
+
+def _slot_gate():
+    """載入 .claude/lib/slot_gate；載入不了回 None 並在 stderr 說明。"""
+    claude_dir = str(Path(__file__).resolve().parents[3])
+    if claude_dir not in sys.path:
+        sys.path.insert(0, claude_dir)
+    try:
+        from lib import slot_gate
+    except ImportError as exc:
+        print(
+            f"[version-release] 無法載入 slot_gate（{exc}），快照的建立程序一律視為存活",
+            file=sys.stderr,
+        )
+        return None
+    return slot_gate
+
+
+def _pid_alive(pid: int) -> bool:
+    """查不到時視為存活：判錯只是少清一個快照，反方向會刪掉使用中的快照。"""
+    slot_gate = _slot_gate()
+    if slot_gate is None:
+        return True
+    return not slot_gate._pid_gone(pid)
+
+
+def _delete_branch(root: Path, name: str) -> Tuple[bool, str]:
+    code, _, err = _git_out(root, "branch", "-d", name)
+    return code == 0, err
+
+
+def _remove_worktree(root: Path, path: str) -> Tuple[bool, str]:
+    code, _, err = _git_out(root, "worktree", "remove", path)
+    return code == 0, err
+
+
+def collect_start_residue(root: Path, base: str = "main") -> Dict[str, List[Dict]]:
+    """盤點三類殘留，每項附判讀依據；不做任何寫入。"""
+    code, out, err = _git_out(root, "worktree", "list", "--porcelain")
+    if code != 0:
+        print_warning(f"無法列出 worktree（{err}），略過殘留檢查")
+        return {"worktrees": [], "branches": [], "snapshots": []}
+    entries = _parse_worktree_list(out)[1:]
+    checked_out = set()
+    worktrees: List[Dict] = []
+    snapshots: List[Dict] = []
+    for entry in entries:
+        path = entry.get("worktree", "")
+        branch = entry.get("branch", "").replace("refs/heads/", "", 1)
+        if branch:
+            checked_out.add(branch)
+        snapshot = _GATE_SNAPSHOT_RE.match(Path(path).name)
+        if snapshot:
+            alive = _pid_alive(int(snapshot.group(1)))
+            snapshots.append({
+                "path": path, "pid": int(snapshot.group(1)), "pid_alive": alive, "cleanable": not alive,
+            })
+            continue
+        feat = _FEAT_BRANCH_RE.match(branch)
+        if not feat:
+            continue
+        ahead = _ahead_count(root, base, branch)
+        dirty_code, dirty_out, _ = _git_out(Path(path), "status", "--porcelain")
+        dirty = len(dirty_out.splitlines()) if dirty_code == 0 else None
+        status = _ticket_status(root, feat.group(1))
+        reasons = []
+        if ahead != 0:
+            reasons.append(f"領先 {base} {ahead if ahead is not None else '?'} 個 commit")
+        if dirty != 0:
+            reasons.append(f"未提交變更 {dirty if dirty is not None else '?'} 個")
+        if status not in _TERMINAL_TICKET_STATUSES:
+            reasons.append(f"所屬票狀態 {status or '找不到票檔'}")
+        worktrees.append({
+            "path": path, "branch": branch, "ahead": ahead, "dirty": dirty,
+            "ticket_id": feat.group(1), "ticket_status": status,
+            "removable": not reasons, "reason": "；".join(reasons) or "三條件成立",
+        })
+
+    branches: List[Dict] = []
+    code, out, _ = _git_out(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
+    for name in (out.split() if code == 0 else []):
+        if name == base or name in checked_out:
+            continue
+        branches.append({"branch": name, "ahead": _ahead_count(root, base, name)})
+    return {"worktrees": worktrees, "branches": branches, "snapshots": snapshots}
+
+
+def apply_start_residue(root: Path, residue: Dict[str, List[Dict]], dry_run: bool) -> List[str]:
+    """依判定清理並回傳報告行；dry_run 只列不清。任一項失敗只回報，不中止。"""
+    verb = "可移除" if dry_run else "已移除"
+    lines: List[str] = []
+    for wt in residue["worktrees"]:
+        head = f"worktree {wt['branch']}（{wt['path']}）"
+        if not wt["removable"]:
+            lines.append(f"{head}：保留｜{wt['reason']}")
+            continue
+        if dry_run:
+            lines.append(f"{head}：{verb}｜{wt['reason']}")
+            continue
+        ok, err = _remove_worktree(root, wt["path"])
+        if ok:
+            deleted, derr = _delete_branch(root, wt["branch"])
+            tail = "" if deleted else f"；分支未刪：{derr}"
+            lines.append(f"{head}：{verb}{tail}")
+        else:
+            lines.append(f"{head}：移除失敗｜{err}")
+    for br in residue["branches"]:
+        head = f"分支 {br['branch']}"
+        if br["ahead"] != 0:
+            ahead = br["ahead"] if br["ahead"] is not None else "?"
+            lines.append(f"{head}：保留｜領先 main {ahead} 個 commit")
+            continue
+        if dry_run:
+            lines.append(f"{head}：可刪除｜領先 0，內容都在 main")
+            continue
+        ok, err = _delete_branch(root, br["branch"])
+        lines.append(f"{head}：{'已刪除' if ok else 'git 拒刪｜' + err}")
+    for snap in residue["snapshots"]:
+        state = "建立程序已不在，可清" if snap["cleanable"] else "建立程序仍存活，不可清"
+        lines.append(
+            f"合併閘門快照 {snap['path']}（pid {snap['pid']}）：{state}；回收路徑未定案，只列出"
+        )
+    return lines
+
+
+def run_start_residue_check(root: Path, dry_run: bool, base: str = "main") -> None:
+    """start 開頭的殘留檢查：列出並依判定清理，不影響後續開版步驟。"""
+    print_section("Step 0: 殘留檢查（上一版留下的 worktree、分支、閘門快照）")
+    lines = apply_start_residue(root, collect_start_residue(root, base), dry_run)
+    if not lines:
+        print_success("無殘留")
+        return
+    for line in lines:
+        print_info(line)
+
+
 def cmd_start_version(
     version: str,
     from_version: Optional[str] = None,
@@ -3510,6 +3668,8 @@ def cmd_start_version(
     if not todolist_path.exists():
         print_error("找不到 docs/todolist.yaml")
         return False
+
+    run_start_residue_check(root, dry_run)
 
     # ── Step 1: 前版本驗證 ──
     print_section("Step 1: 前版本驗證")
@@ -4556,11 +4716,11 @@ def main():
                     return 1
                 warn_if_frozen_without_blockers(version)
 
-            # finish：先對前移清單逐張 migrate，任一張失敗即中止（不留半搬狀態）
-            overflow_mapping: List[tuple] = []
+            # finish：先對前移清單逐張 migrate，任一張失敗即中止。跨票不是原子操作：
+            # 已前移的票已提交，重跑會從剩餘票續行
             if args.command == "finish":
                 print_section("Step 0: Migrate Overflow Tickets")
-                if not migrate_overflow_tickets(version, dry_run, overflow_mapping):
+                if not migrate_overflow_tickets(version, dry_run):
                     print_error("\n前移未完成，發版收尾已中止")
                     return 1
 
@@ -4651,9 +4811,6 @@ def main():
             activation_pushed = dry_run or publish_activation_commit(
                 finish_root, head_before_activation
             )
-
-            # 結尾彙整前移對照表：前段步驟的輸出已捲過，改號結果需在此一併可見
-            print_overflow_mapping(overflow_mapping)
 
             # exit 前殘留守衛：不自動 add，避免吸入非本次 finish 產生的變更
             if not dry_run:

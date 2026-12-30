@@ -12,12 +12,13 @@ SessionStart 事件觸發時，掃描 .claude/ 根目錄的 .json/.yaml/.yml 檔
 的檔案，則輸出 WARNING 提醒加入 sync 排除清單。
 
 設計要點：
-- KNOWN_EXCLUDED 硬編碼與 sync-claude-push.py 的 EXCLUDE_PATTERNS 對齊
-  （本 Hook 為 uv script dependencies=[]，不引入 import 依賴，選擇硬編副本）
+- KNOWN_EXCLUDED 的排除來源取自 lib.sync_exclude_manifest（local-only 與
+  per-project），另加框架設定 settings.json
 - 偵測到未排除檔案時以 [WARNING] 輸出到 additionalContext；
   無異常時靜默（suppressOutput=True），不干擾正常 session 啟動
-- 失敗模式：任何 I/O 或解析異常 → logger 紀錄 + 靜默降級，
-  不阻塞 session 啟動（遵循 SessionStart Hook 原則）
+- 失敗模式：掃描、.gitignore 交叉驗證或取得專案根失敗時，以 stderr 與
+  additionalContext 說明「這次沒有完成檢查」；結束碼維持 0，不阻塞
+  session 啟動。dispatch cleanup 與 stdin 讀取失敗只寫日誌
 
 背景：框架新增 runtime state 機制時，無 sync 評估強制點，屬結構性缺口。
 """
@@ -25,7 +26,7 @@ SessionStart 事件觸發時，掃描 .claude/ 根目錄的 .json/.yaml/.yml 檔
 import json
 import sys
 from pathlib import Path
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 # 加入 hook_utils 路徑
 sys.path.insert(0, str(Path(__file__).parent))
@@ -45,6 +46,7 @@ from lib.sync_exclude_manifest import (  # noqa: E402
     LOCAL_ONLY_PATTERNS,
     GITIGNORE_EXPECTED,
     NESTED_LOCAL_ONLY_NAMES,
+    PER_PROJECT_PATTERNS,
     is_nested_name_covered,
     required_gitignore_entry,
 )
@@ -53,13 +55,14 @@ EXIT_SUCCESS = 0
 
 # 掃描 .claude/ 根目錄 .json/.yaml 時略過不警告的檔名集合。
 #
-# local-only 名稱（類型 A Runtime state + 類型 B Local-only settings）直接取自
-# SSOT manifest 的 LOCAL_ONLY_PATTERNS（ARCH-020：避免硬編副本與 push 端漂移）。
+# local-only 名稱（類型 A Runtime state + 類型 B Local-only settings）與
+# per-project 名稱直接取自 SSOT manifest 的 LOCAL_ONLY_PATTERNS、
+# PER_PROJECT_PATTERNS（ARCH-020：避免硬編副本與 push 端漂移）。
 #
 # 類型 X - Framework config（正常 sync，不警告）：settings.json 為框架 Hook 註冊表，
 # 跨專案共用，不屬 local-only，故額外併入 allowlist。
 _FRAMEWORK_CONFIG = frozenset({"settings.json"})
-KNOWN_EXCLUDED = LOCAL_ONLY_PATTERNS | _FRAMEWORK_CONFIG
+KNOWN_EXCLUDED = LOCAL_ONLY_PATTERNS | PER_PROJECT_PATTERNS | _FRAMEWORK_CONFIG
 
 # 掃描副檔名清單
 SCAN_SUFFIXES = {".json", ".yaml", ".yml"}
@@ -146,22 +149,35 @@ def build_gitignore_drift_section(drift: List[str]) -> str:
     return "\n".join(lines)
 
 
-def scan_unexcluded_files(claude_dir: Path, logger) -> List[str]:
+def report_unchecked(item: str, error_type: str, logger) -> str:
+    """記錄一項未完成的檢查（stderr 加日誌），回傳供 additionalContext 使用的訊息。"""
+    message = (
+        f"[sync-exclusion-check] 這次沒有完成檢查：{item}（{error_type}）。"
+        "這不代表沒有未排除的檔。"
+    )
+    sys.stderr.write(message + "\n")
+    logger.warning(message)
+    return message
+
+
+def scan_unexcluded_files(
+    claude_dir: Path, logger, unchecked: Optional[List[str]] = None
+) -> Optional[List[str]]:
     """掃描 .claude/ 根目錄，回傳不在 KNOWN_EXCLUDED 的 .json/.yaml/.yml 檔案名稱。
 
     Args:
         claude_dir: .claude/ 目錄路徑
         logger: 日誌物件
+        unchecked: 掃描失敗時，通報訊息追加到此列表
 
     Returns:
-        未排除檔案名稱列表（可能為空）；掃描失敗降級回空列表
+        未排除檔案名稱列表（可能為空）；掃描失敗回 None
     """
-    if not claude_dir.exists() or not claude_dir.is_dir():
-        logger.warning(".claude 目錄不存在或不是目錄: %s", claude_dir)
-        return []
-
+    unchecked = [] if unchecked is None else unchecked
     unexcluded: List[str] = []
     try:
+        if not claude_dir.is_dir():
+            raise NotADirectoryError(str(claude_dir))
         for entry in claude_dir.iterdir():
             if not entry.is_file():
                 continue
@@ -172,7 +188,10 @@ def scan_unexcluded_files(claude_dir: Path, logger) -> List[str]:
             unexcluded.append(entry.name)
     except Exception as e:  # noqa: BLE001 — 掃描失敗降級不阻塞 session
         logger.warning("掃描 .claude/ 根目錄失敗: %s", e)
-        return []
+        unchecked.append(
+            report_unchecked("掃描 .claude/ 根目錄", type(e).__name__, logger)
+        )
+        return None
 
     unexcluded.sort()
     logger.info(
@@ -205,18 +224,22 @@ def build_warning_section(unexcluded: List[str]) -> str:
 
 
 def build_hook_output(
-    unexcluded: List[str], gitignore_drift: List[str] = None
+    unexcluded: List[str],
+    gitignore_drift: List[str] = None,
+    unchecked: List[str] = None,
 ) -> Dict[str, Any]:
     """組裝 SessionStart hook 的 JSON 輸出。
 
-    無任何異常（未排除檔案 + gitignore 漂移皆空）時回傳 suppressOutput=True（靜默）；
-    任一異常存在時輸出對應 additionalContext 警告區塊（兩區塊可並存）。
+    未排除檔案、gitignore 漂移、未完成檢查三者皆空時回傳 suppressOutput=True
+    （靜默）；任一存在時輸出 additionalContext，未完成檢查排在最前面。
     """
     gitignore_drift = gitignore_drift or []
-    if not unexcluded and not gitignore_drift:
+    if not unexcluded and not gitignore_drift and not unchecked:
         return {"suppressOutput": True}
 
     sections: List[str] = []
+    if unchecked:
+        sections.append("\n".join(unchecked))
     if unexcluded:
         sections.append(build_warning_section(unexcluded))
     if gitignore_drift:
@@ -244,8 +267,10 @@ def main() -> int:
     try:
         project_root = get_project_root()
     except Exception as e:  # noqa: BLE001
-        logger.error("取得 project_root 失敗，降級為靜默: %s", e)
-        print(json.dumps({"suppressOutput": True}, ensure_ascii=False))
+        logger.error("取得 project_root 失敗: %s", e)
+        message = report_unchecked("取得專案根目錄", type(e).__name__, logger)
+        output = build_hook_output([], unchecked=[message])
+        print(json.dumps(output, ensure_ascii=False, indent=2))
         return EXIT_SUCCESS
 
     # Housekeeping: GC dispatch-active.json 殘留記錄（TTL 1h）
@@ -258,16 +283,20 @@ def main() -> int:
         logger.warning("session-start: dispatch cleanup 失敗（忽略）: %s", e)
 
     claude_dir = project_root / ".claude"
-    unexcluded = scan_unexcluded_files(claude_dir, logger)
+    unchecked: List[str] = []
+    unexcluded = scan_unexcluded_files(claude_dir, logger, unchecked) or []
 
     # gitignore↔manifest 交叉驗證：偵測 .gitignore 漏列 local-only 名稱
     try:
         gitignore_drift = find_gitignore_drift(project_root / ".gitignore")
     except Exception as e:  # noqa: BLE001 — 交叉驗證失敗降級不阻塞 session
-        logger.warning("gitignore 交叉驗證失敗（忽略）: %s", e)
+        logger.warning("gitignore 交叉驗證失敗: %s", e)
+        unchecked.append(
+            report_unchecked(".gitignore 交叉驗證", type(e).__name__, logger)
+        )
         gitignore_drift = []
 
-    output = build_hook_output(unexcluded, gitignore_drift)
+    output = build_hook_output(unexcluded, gitignore_drift, unchecked)
     print(json.dumps(output, ensure_ascii=False, indent=2))
     logger.info(
         "sync-exclusion-check hook 完成（unexcluded_count=%d, gitignore_drift=%d）",

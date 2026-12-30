@@ -5,6 +5,7 @@ audit_version 模組測試
 和 CLI 命令功能（execute_audit_version、報告格式化等）。
 """
 
+import argparse
 import os
 import tempfile
 from pathlib import Path
@@ -22,6 +23,7 @@ from ticket_system.lib.audit_version import (
     detect_mismatches,
     detect_duplicates,
     detect_orphan_references,
+    detect_stale_blocked,
 )
 from ticket_system.commands.audit_version import (
     execute_audit_version,
@@ -372,23 +374,17 @@ class TestDetectMismatches:
 
         assert len(mismatches) == 0
 
-    def test_id_vs_directory_mismatch(self):
-        """測試 Ticket ID 版本與目錄版本不一致"""
+    def test_id_prefix_differing_from_directory_is_not_mismatch(self):
+        """票號前綴是出生版本：ID 前綴與目錄不同（frontmatter 與目錄一致）不報不一致"""
         info = TicketVersionInfo(
             file_path="/path/0.1.0-W1-001.md",
             ticket_id="0.1.0-W1-001",
             id_version="0.1.0",
-            frontmatter_version="0.1.0",
-            directory_version="0.2.0",  # 不一致
+            frontmatter_version="0.2.0",
+            directory_version="0.2.0",
         )
 
-        mismatches = detect_mismatches([info])
-
-        # 會報告一個 id_vs_directory 不一致
-        id_vs_dir = [m for m in mismatches if m.mismatch_type == "id_vs_directory"]
-        assert len(id_vs_dir) == 1
-        assert id_vs_dir[0].expected_version == "0.2.0"
-        assert id_vs_dir[0].actual_version == "0.1.0"
+        assert detect_mismatches([info]) == []
 
     def test_frontmatter_vs_directory_mismatch(self):
         """測試 Frontmatter 版本與目錄版本不一致"""
@@ -402,30 +398,27 @@ class TestDetectMismatches:
 
         mismatches = detect_mismatches([info])
 
-        # 會報告 frontmatter_vs_directory 和 id_vs_frontmatter
+        # 只報告 frontmatter_vs_directory（不再有 id_vs_frontmatter）
+        assert [m.mismatch_type for m in mismatches] == ["frontmatter_vs_directory"]
         fm_vs_dir = [m for m in mismatches if m.mismatch_type == "frontmatter_vs_directory"]
         assert len(fm_vs_dir) == 1
         assert fm_vs_dir[0].expected_version == "0.1.0"
         assert fm_vs_dir[0].actual_version == "0.1.1"
 
-    def test_id_vs_frontmatter_mismatch(self):
-        """測試 Ticket ID 版本與 Frontmatter 版本不一致"""
+    def test_id_vs_frontmatter_is_no_longer_reported(self):
+        """ID 前綴與 frontmatter 版本不同本身不報（只比 frontmatter 與目錄）"""
         info = TicketVersionInfo(
             file_path="/path/0.1.0-W1-001.md",
             ticket_id="0.1.0-W1-001",
             id_version="0.1.0",
-            frontmatter_version="0.1.1",  # 不一致
-            directory_version="0.1.0",
+            frontmatter_version="0.1.1",
+            directory_version="0.1.1",  # frontmatter 與目錄一致
         )
 
-        mismatches = detect_mismatches([info])
+        assert detect_mismatches([info]) == []
 
-        # 應該檢測到 id_vs_frontmatter 不一致
-        id_vs_frontmatter = [m for m in mismatches if m.mismatch_type == "id_vs_frontmatter"]
-        assert len(id_vs_frontmatter) == 1
-
-    def test_multiple_mismatches_same_ticket(self):
-        """測試單個 Ticket 有多種不一致"""
+    def test_id_and_frontmatter_both_differ_from_directory_reports_only_frontmatter(self):
+        """ID 前綴與 frontmatter 都和目錄不同：只報 frontmatter_vs_directory 一筆"""
         info = TicketVersionInfo(
             file_path="/path/0.1.0-W1-001.md",
             ticket_id="0.1.0-W1-001",
@@ -436,10 +429,7 @@ class TestDetectMismatches:
 
         mismatches = detect_mismatches([info])
 
-        # 應該報告所有不一致
-        assert len(mismatches) >= 2
-        mismatch_types = {m.mismatch_type for m in mismatches}
-        assert "id_vs_directory" in mismatch_types or "frontmatter_vs_directory" in mismatch_types
+        assert [m.mismatch_type for m in mismatches] == ["frontmatter_vs_directory"]
 
     def test_missing_frontmatter_version_ignored(self):
         """測試 frontmatter 版本為空字串時被忽略"""
@@ -471,7 +461,7 @@ class TestDetectMismatches:
                 frontmatter_version="0.1.0",
                 directory_version="0.1.0",
             ),
-            # ID 不一致
+            # ID 前綴不同（出生版本）但 frontmatter 與目錄一致：不報
             TicketVersionInfo(
                 file_path="/path/0.1.0-W1-002.md",
                 ticket_id="0.1.0-W1-002",
@@ -491,14 +481,9 @@ class TestDetectMismatches:
 
         mismatches = detect_mismatches(tickets)
 
-        # 第一個 Ticket 無不一致（0）
-        # 第二個 Ticket 有 2 個不一致（id_vs_directory 和 id_vs_frontmatter）
-        # 第三個 Ticket 有 2 個不一致（frontmatter_vs_directory 和 id_vs_frontmatter）
-        assert len(mismatches) >= 2
-
-        # 確認有來自不同 Ticket 的不一致
-        mismatch_tickets = {m.ticket_info.ticket_id for m in mismatches}
-        assert len(mismatch_tickets) >= 2
+        # 只有第三個 Ticket 報 frontmatter_vs_directory
+        assert [(m.ticket_info.ticket_id, m.mismatch_type) for m in mismatches] == [
+            ("0.1.0-W1-003", "frontmatter_vs_directory")]
 
 
 # ============================================================================
@@ -975,6 +960,70 @@ source_ticket: null
         assert "0.1.0-W1-001" in captured.out
         assert "0.1.0-W1-003" in captured.out
         assert "add-spawned" in captured.out
+
+
+# ============================================================================
+# 前驅皆終態而仍為 blocked 的稽核
+# ============================================================================
+
+STALE_TARGET = "0.1.0-W1-010"
+STALE_BLOCKER = "0.1.0-W1-001"
+
+
+def _write_status_ticket(root: Path, version: str, ticket_id: str,
+                         status: str, blocked_by=None) -> Path:
+    path = create_ticket_file(root, version, ticket_id)
+    data = {"id": ticket_id, "version": version, "status": status}
+    if blocked_by is not None:
+        data["blockedBy"] = blocked_by
+    path.write_text("---\n" + yaml.dump(data) + "---\n\n# Body\n", encoding="utf-8")
+    return path
+
+
+def _run_audit(version_filter=None) -> int:
+    args = argparse.Namespace(fix=False, audit_version=version_filter)
+    return execute_audit_version(args, "0.1.0")
+
+
+@pytest.mark.parametrize("blocker_dir,blocker_status", [
+    ("0.1.0", "completed"),
+    ("0.1.0", "closed"),
+    ("0.2.0", "completed"),  # 前驅已搬到其他版本目錄
+])
+def test_stale_blocked_is_listed(clean_project_env, capsys, blocker_dir, blocker_status):
+    _write_status_ticket(clean_project_env, "0.1.0", STALE_TARGET, "blocked", [STALE_BLOCKER])
+    _write_status_ticket(clean_project_env, blocker_dir, STALE_BLOCKER, blocker_status)
+    assert _run_audit() == 1
+    assert f"[殘留 blocked] {STALE_TARGET}" in capsys.readouterr().out
+
+
+def test_stale_blocked_with_version_filter_reads_other_versions(clean_project_env, capsys):
+    _write_status_ticket(clean_project_env, "0.1.0", STALE_TARGET, "blocked", [STALE_BLOCKER])
+    _write_status_ticket(clean_project_env, "0.2.0", STALE_BLOCKER, "completed")
+    assert _run_audit("0.1.0") == 1
+    assert f"[殘留 blocked] {STALE_TARGET}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("blocked_by,blocker_status", [
+    ([STALE_BLOCKER], "pending"),
+    (["0.1.0-W1-999"], "completed"),
+    ([], "completed"),
+    (None, "completed"),
+])
+def test_legit_blocked_is_not_listed(clean_project_env, capsys, blocked_by, blocker_status):
+    _write_status_ticket(clean_project_env, "0.1.0", STALE_TARGET, "blocked", blocked_by)
+    _write_status_ticket(clean_project_env, "0.1.0", STALE_BLOCKER, blocker_status)
+    assert _run_audit() == 0
+    assert "[殘留 blocked]" not in capsys.readouterr().out
+
+
+def test_unreadable_candidate_warns_and_audit_continues(clean_project_env, capsys):
+    path = _write_status_ticket(clean_project_env, "0.1.0", STALE_TARGET, "blocked",
+                                [STALE_BLOCKER])
+    path.write_bytes(b"---\nstatus: blocked\n\xff\xfe\n---\n")
+    info = TicketVersionInfo(str(path), STALE_TARGET, "0.1.0", "0.1.0", "0.1.0")
+    assert detect_stale_blocked([info]) == []
+    assert STALE_TARGET in capsys.readouterr().err
 
 
 if __name__ == "__main__":

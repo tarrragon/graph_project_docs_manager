@@ -19,7 +19,7 @@ def _frontmatter(path):
 
 
 def _ticket_files(root):
-    return sorted(root.rglob("1.0.1-W1-*.md"))
+    return sorted(root.rglob("T9T-*.md"))
 
 
 def test_create_passing_gates_writes_creation_accepted_true(seeded_repo_root):

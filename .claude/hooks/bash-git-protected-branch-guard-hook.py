@@ -14,7 +14,8 @@ Bash `git commit` 可達成同一後果（外部 repo 保護分支被寫入）�
 
 Hook Event: PreToolUse
 Matcher: Bash
-Decision: "allow"（無輸出，沿用 bash-edit-guard-hook 慣例）| "deny"
+Decision: "allow"（無輸出，沿用 bash-edit-guard-hook 慣例；看不出提交目標時附
+additionalContext 提醒）| "deny"
 
 ============================================================
 方案取捨（原票 Solution 摘要，完整記錄見該 ticket md）
@@ -74,20 +75,22 @@ pathspec 無法靜態列舉時採 fail-closed 的原則矛盾：兩種「不確�
    呼叫端 **fail-closed**（deny）。理由：這些字元的實際值只有 shell 真正
    執行時才知道，PreToolUse 時機的字面文字不可信，無法透過任何靜態手段
    確認其真實指向（Bash 工具的持久 shell 狀態、環境變數皆不透傳給 hook
-   子行程，見下方殘留限制）。
+   子行程，見下方殘留限制）。提交可以復原，所以證明不出目標時改為放行並提醒模型；
+   同一命令出現推送字樣時仍 deny，推送不能復原。`~` 開頭的目標先展開家目錄，
+   展開後違規者照常 deny。
 2. **純粹不含展開語法但無法解析**（相對路徑、或指向不存在的字面絕對路徑）
    → `outcome="unresolvable"`，維持 **fail-open**（allow，沿用
    本 hook 既有邊界）。理由：該命令本身在真正執行時就會因路徑不存在
    而失敗，不需要 hook 額外把關。
 
-**已知且無法收口的殘留類別**：一旦 `-C` 目標含 shell 展開語法，hook
-無法判斷該變數展開後是否恰好等於本專案路徑——`os.environ` 不含 Bash 工具
-持久 shell 內的變數賦值（該 shell 狀態不跨 Bash 呼叫持久化，更不透傳給
-另一個行程啟動的 hook）。因此 **凡 `-C` 目標含展開語法者一律 fail-closed，
-不分是否恰好指向本專案**。若使用者確實需要對本專案套用變數化 `-C` 目標，
-建議改用字面絕對路徑，或省略 `-C`（cwd 隱含形式完全不受本 hook 解析）。
-此為結構性限制而非本票遺漏，已於 Solution 記錄供 PM 評估是否需要另立
-Ticket 處理（如降級為模糊比對或提示式警告）。
+**同命令字面賦值例外**：變數在同一命令內以字面值賦值一次且早於使用處時
+（`W=/path; git -C $W commit`），以賦值結果判定目標；採用條件見
+`.claude/lib/shell_literal_env.py`。展開值須指向既有 repo 的絕對路徑。
+
+**目標目錄的證明**（`lib/command_target.py` 的 `git_targets()`）：上述偵測不變，
+證明只用來改變結果——每一次提交都證明得出目錄時，以實際目錄重新判定：違規就擋
+（含偵測看不到的 `cd <repo> && git commit`），沒有違規或目標是系統暫存區內的獨立
+repo 就放行。證明不出時維持偵測的結果，只有「目標含展開語法」一種改為提醒。
 
 同批修復 pathspec 解析誤把 shell 重導向 token（`2>`、`2>&1`、`>>` 等）當
 路徑的問題（acceptance 5）：`_parse_literal_paths`/`_parse_commit_pathspec`
@@ -104,8 +107,9 @@ fail-closed——重導向 token 本身不影響「是否有未知內容待提�
   子命令在 write 前無法可靠取得「即將變更的檔案清單」，若要涵蓋需要不同的
   豁免判斷設計，留待實際發現繞道案例時再開票（quality-baseline 規則 5，
   非預先臆測擴大範疇）。
-- 僅解析 `git -C <abs> commit` 與 `(cd <abs> && ... git commit ...)` 兩種
-  明確表達目標 repo 的形式。cwd 隱含形式（無 -C、無 cd）不解析——Bash 工具
+- 偵測僅解析 `git -C <abs> commit` 與 `(cd <abs> && ... git commit ...)` 兩種
+  明確表達目標 repo 的形式；`cd <abs> && git commit` 由目標目錄的證明補上。
+  cwd 隱含形式（無 -C、無 cd）不解析——Bash 工具
   的持久 cwd 對 hook 進程不可見，猜測會有誤判風險。未解析到明確目標 repo
   且不含 shell 展開語法時一律 allow（安全預設：寧可漏放，不誤擋本專案）。
 - `-C`/`cd` 目標為相對路徑（不含展開語法）時不解析，維持 allow（同上理由）。
@@ -164,13 +168,16 @@ from typing import Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from lib.command_target import git_targets, mentions_push, repo_state
 from lib.git_command_parse import (
     GitInvocation,
     contains_git_word,
     find_git_invocations,
     is_literal_pathspec_token,
     is_shell_redirection_token,
+    normalize_msys_path,
 )
+from lib.shell_literal_env import expand_known, literal_assignments, statement_index
 from lib.git_utils import (
     GENERIC_EXEMPT_EXACT,
     find_target_repo,
@@ -189,7 +196,7 @@ WRITE_SUBCOMMANDS = frozenset({"commit"})
 # 子 shell 內容擷取：本 hook 專屬需求（add+commit 同範圍關聯），不下放
 # 共用 lib（見檔頭「解析層收斂至共用 lib」段的職責邊界說明）
 _SUBSHELL_RE = re.compile(r"\(([^()]*)\)")
-_SUBSHELL_CD_RE = re.compile(r"^\s*cd\s+(?P<repo>\S+)\s*(?:&&|;)")
+_SUBSHELL_CD_RE = re.compile(r"^\s*cd\s+(?P<repo>\"[^\"$`\n]*\"|'[^'$`\n]*'|\S+)\s*(?:&&|;)")
 
 # git add 無法靜態列舉的 flag（目錄列舉語意，需實際檔案系統狀態）
 _ADD_UNENUMERABLE_FLAGS = {
@@ -212,7 +219,7 @@ _SHORT_VALUE_FLAG_CHARS = frozenset("mcCFt")
 _SHORT_FLAG_RE = re.compile(r"^-[a-zA-Z]+$")
 
 # -C/cd 目標含 shell 展開語法（$變數/`反引號`/~家目錄）時，
-# PreToolUse 看到的是未展開的原始文字，無法信任其字面內容，須 fail-closed。
+# PreToolUse 看到的是未展開的原始文字，無法信任其字面內容，視為看不出目標。
 _SHELL_EXPANSION_RE = re.compile(r"[$`~]")
 
 
@@ -259,6 +266,7 @@ def _find_write_invocations(command: str) -> Optional[List[Dict[str, object]]]:
                 "subcmd": inv.subcommand,
                 "args": inv.args,
                 "scope_content": None,
+                "statement": inv.statement,
             }
         )
 
@@ -270,15 +278,20 @@ def _find_write_invocations(command: str) -> Optional[List[Dict[str, object]]]:
         sub_invocations = find_git_invocations(content, WRITE_SUBCOMMANDS, scan=True)
         if sub_invocations is None:
             return None
+        repo_hint = cd_match.group("repo")
+        if repo_hint[0] in "\"'" and repo_hint[-1] == repo_hint[0] and not re.search(r"[$`]", repo_hint):
+            repo_hint = repo_hint[1:-1]  # 加引號的字面路徑與未加引號同義
         for inv in sub_invocations:
             if inv.dash_c_path is not None:
                 continue  # 子 shell 內若改用 -C，已由上方 -C 分支涵蓋
             invocations.append(
                 {
-                    "repo_hint": cd_match.group("repo"),
+                    "repo_hint": repo_hint,
                     "subcmd": inv.subcommand,
                     "args": inv.args,
                     "scope_content": content,
+                    # 變數賦值須早於 cd 語句（shlex 已去引號，故比對時一併去除）
+                    "statement": ["cd", cd_match.group("repo").strip('"')],
                 }
             )
 
@@ -428,8 +441,45 @@ def _parse_commit_pathspec(tokens: List[str]) -> Tuple[bool, Optional[List[str]]
     return False, paths
 
 
+def _repo_path(inv: Dict[str, object]) -> str:
+    """目標 repo 路徑：有字面賦值展開值時用展開值，否則用原字串。"""
+    return str(inv.get("repo_path") or inv["repo_hint"])
+
+
+def _expand_repo_hint(command: str, inv: Dict[str, object]) -> Optional[str]:
+    """以同命令內的字面賦值展開 repo_hint；不能確定目標時回 None（維持阻擋）。
+
+    展開值必須是指向既有 git repo 的絕對路徑。不存在的路徑可能在同一命令內
+    才建立（symlink、worktree add），視為無法判定。命令另以 --git-dir、
+    --work-tree 或第二個 -C 改變目標時，`$W` 不代表實際目標，同樣不展開。
+    """
+    statement = inv["statement"]
+    if "--git-dir" in command or "--work-tree" in command:
+        return None
+    if statement[0] != "cd":
+        global_part = statement[: statement.index(inv["subcmd"])]
+        if sum(token.startswith("-C") for token in global_part) > 1:
+            return None
+    hint = str(inv["repo_hint"])
+    if len(hint) > 1 and hint[0] == hint[-1] == '"':
+        hint = hint[1:-1]  # 子 shell cd 形式的 repo_hint 保留引號
+    before = statement_index(command, inv["statement"])
+    if before is None:
+        return None
+    value = expand_known(hint, literal_assignments(command, before=before))
+    if value is None:
+        return None
+    value = normalize_msys_path(value)
+    if _resolve_repo_root(value)[0] != "resolved":
+        return None
+    return value
+
+
 def _find_add_invocations_in_scope(
-    command: str, repo_hint: str, scope_content: Optional[str]
+    command: str,
+    repo_hint: str,
+    scope_content: Optional[str],
+    repo_path: Optional[str] = None,
 ) -> Optional[List[List[str]]]:
     """回傳同範圍內 `git add` 呼叫的 args（token 清單）清單。
 
@@ -438,6 +488,8 @@ def _find_add_invocations_in_scope(
     -C 形式（scope_content=None）：在整個命令內搜尋相同 repo_hint 的
     `git -C <repo_hint> add ...`（字面字串比對，非路徑語意等價比對，
     已知限制見檔頭範疇邊界）。
+    repo_path 為 repo_hint 的展開值：另併入展開後同值的 add（`$W`、`${W}`、
+    字面路徑混寫），只增不減。
     子 shell 形式（scope_content 非 None）：只在該子 shell 內容內搜尋。
     """
     if scope_content is not None:
@@ -449,13 +501,20 @@ def _find_add_invocations_in_scope(
     top_level = find_git_invocations(command, {"add"}, scan=True)
     if top_level is None:
         return None
-    return [inv.args for inv in top_level if inv.dash_c_path == repo_hint]
+    values = literal_assignments(command) if repo_path else {}
+    return [
+        inv.args
+        for inv in top_level
+        if inv.dash_c_path == repo_hint
+        or (repo_path and expand_known(inv.dash_c_path or "", values) == repo_path)
+    ]
 
 
 def _normalize_paths(paths: List[str], repo_hint: str, target_root: str) -> List[str]:
     """將 add/commit 引數路徑正規化為相對 repo root 的路徑。
 
-    repo_hint 恆為絕對路徑（呼叫時機已通過 `_resolve_repo_root` 篩選）。
+    repo_hint 恆為絕對路徑（呼叫時機已通過 `_resolve_repo_root` 篩選；變數
+    目標傳入展開值）。
     repo_hint 可能指向 repo 內子目錄（git -C 語意），故相對路徑引數需先
     併入 repo_hint 相對 root 的偏移，才是相對 root 的正確路徑。
     """
@@ -526,7 +585,8 @@ def build_shell_expansion_deny_message(repo_hint: str) -> str:
 
     PreToolUse 時機看到的是命令的原始未展開文字，`$` 變數 / 反引號指令
     替換 / `~` 家目錄展開的實際值只有 shell 真正執行時才知道，靜態比對
-    其字面內容不可靠，故一律 deny，而非嘗試臆測其展開後的值。
+    其字面內容不可靠，故不臆測其值：同一命令出現推送字樣時以本訊息擋下，其餘改為提醒
+    （見 `_decide_commits`）。
     """
     return f"""保護分支寫入被阻止（git -C 目標無法靜態解析）
 
@@ -555,7 +615,7 @@ def _resolve_cross_repo_protected_target(
     - outcome="hit"：命中跨專案保護分支，target={"target_root":..., "branch":...}，
       交由呼叫端做檔案集合檢查。
     """
-    resolve_outcome, target_root = _resolve_repo_root(inv["repo_hint"])
+    resolve_outcome, target_root = _resolve_repo_root(_repo_path(inv))
 
     if resolve_outcome == "shell_expansion":
         logger.info(
@@ -596,7 +656,7 @@ def _files_from_commit_pathspec(
     has_stage_all, commit_paths = _parse_commit_pathspec(list(commit_args))
     if has_stage_all or commit_paths is None:
         return None
-    return _normalize_paths(commit_paths, str(inv["repo_hint"]), target_root)
+    return _normalize_paths(commit_paths, _repo_path(inv), target_root)
 
 
 def _files_from_git_add(
@@ -604,12 +664,13 @@ def _files_from_git_add(
 ) -> Optional[List[str]]:
     """來源 2：同範圍（同 -C 目標字串 / 同子 shell）內 git add 呼叫的路徑引數。
 
+    inv 帶 add_args 時（目錄由證明得出）直接採用，不再以字串比對範圍。
     回傳 None 表示任一 add 呼叫含無法列舉引數（-A/./萬用字元等），或範圍
     內容無法安全 tokenize，呼叫端應 fail-closed。
     """
     files: List[str] = []
-    add_invocations = _find_add_invocations_in_scope(
-        command, str(inv["repo_hint"]), inv.get("scope_content")
+    add_invocations = inv["add_args"] if "add_args" in inv else _find_add_invocations_in_scope(
+        command, str(inv["repo_hint"]), inv.get("scope_content"), inv.get("repo_path")
     )
     if add_invocations is None:
         return None
@@ -617,7 +678,7 @@ def _files_from_git_add(
         add_paths = _parse_literal_paths(args, _ADD_UNENUMERABLE_FLAGS)
         if add_paths is None:
             return None
-        files.extend(_normalize_paths(add_paths, str(inv["repo_hint"]), target_root))
+        files.extend(_normalize_paths(add_paths, _repo_path(inv), target_root))
     return files
 
 
@@ -691,22 +752,129 @@ def _check_files_for_target(
     )
 
 
-def _check_invocation(command: str, inv: Dict[str, object], host_root: str, logger) -> Optional[str]:
-    """檢查單一 write 呼叫，回傳 deny 訊息（None 表示允許）。
+def _check_home_target(command: str, inv: Dict[str, object], host_root: str, logger) -> Optional[str]:
+    """`~` 開頭的目標展開家目錄後違規時的 deny 訊息；沒有違規不算證明安全，仍屬看不出目標。"""
+    hint = str(inv["repo_hint"])
+    if not hint.startswith("~"):
+        return None
+    inv = dict(inv, repo_path=os.path.expanduser(hint))
+    outcome, target = _resolve_cross_repo_protected_target(inv, host_root, logger)
+    return _check_files_for_target(command, inv, target, logger) if outcome == "hit" else None
+
+
+def _check_invocation(
+    command: str, inv: Dict[str, object], host_root: str, logger
+) -> Tuple[Optional[str], bool]:
+    """檢查單一 write 呼叫，回傳（deny 訊息, 是否因為看不出目標才擋）；訊息為 None 表示允許。
 
     Phase 4 重構：拆為「解析 invocation 的三態結果」與「命中時
     的檔案集合檢查」兩段，前者交由 `_resolve_cross_repo_protected_target`，
     後者交由 `_check_files_for_target`，本函式僅負責依 outcome 分派。
+
+    repo_hint 含展開語法時先以同命令內的字面賦值展開；展開不成即沿用原字串，
+    走 shell_expansion 阻擋。
     """
+    if _has_shell_expansion_syntax(str(inv["repo_hint"])):
+        value = _expand_repo_hint(command, inv)
+        if value is not None:
+            logger.info("repo_hint_expanded raw=%s value=%s", inv["repo_hint"], value)
+            inv = dict(inv, repo_path=value)
+        else:
+            deny_message = _check_home_target(command, inv, host_root, logger)
+            if deny_message:
+                return deny_message, False
+
     outcome, target = _resolve_cross_repo_protected_target(inv, host_root, logger)
 
     if outcome == "shell_expansion":
-        return build_shell_expansion_deny_message(str(inv["repo_hint"]))
+        return build_shell_expansion_deny_message(str(inv["repo_hint"])), True
 
     if outcome != "hit":
-        return None
+        return None, False
 
-    return _check_files_for_target(command, inv, target, logger)
+    return _check_files_for_target(command, inv, target, logger), False
+
+
+def _judge_by_proof(command: str, base_dir: str, host_root: str, logger) -> Tuple[bool, Optional[str]]:
+    """（每一次提交都證明得出目錄, 以實際目錄判定的 deny 訊息）。"""
+    commits = git_targets(command, WRITE_SUBCOMMANDS, base_dir)
+    for commit in commits or []:
+        if commit.directory is None:
+            continue
+        inv = {
+            "repo_hint": commit.directory, "subcmd": "commit",
+            "args": [_UNKNOWN_ARGUMENT if word is None else word for word in commit.words[1:]],
+            "scope_content": None, "add_args": _proven_adds(command, base_dir, commit.directory),
+        }
+        outcome, target = _resolve_cross_repo_protected_target(inv, host_root, logger)
+        if outcome != "hit" or repo_state(commit.directory, host_root).disposable:
+            continue
+        deny_message = _check_files_for_target(command, inv, target, logger)
+        if deny_message:
+            return False, deny_message
+    return bool(commits) and all(commit.directory for commit in commits), None
+
+
+# 看不出值的引數：當成萬用字元，路徑引數因此判為無法列舉，旗標的值不受影響
+_UNKNOWN_ARGUMENT = "*"
+
+
+def _proven_adds(command: str, base_dir: str, directory: str) -> List[List[str]]:
+    """與 directory 同一個 repo 的 git add 引數，路徑改為絕對；目錄證明不出的一併計入。"""
+    root = find_target_repo(directory)
+    found: List[List[str]] = []
+    for add in git_targets(command, {"add"}, base_dir) or []:
+        if add.directory is not None and find_target_repo(add.directory) != root:
+            continue
+        base = add.directory or directory
+        found.append([
+            _UNKNOWN_ARGUMENT if word is None
+            else word if word.startswith("-") or not is_literal_pathspec_token(word)
+            else os.path.join(base, word)
+            for word in add.words[1:]
+        ])
+    return found
+
+
+_HARMLESS_REDIRECT_RE = re.compile(r"[ \t]+(?:2>&1|(?:[12]|&)?>{1,2}[ \t]*/dev/null)(?=[ \t\n;&|)]|$)")
+
+
+def _decide_commits(command: str, base_dir: str, host_root: str, logger) -> Tuple[Optional[str], Optional[str]]:
+    """（deny 訊息, 提醒）；兩者皆 None 為放行。
+
+    偵測的結果為準，證明只用來改變它：證明違規就擋，證明安全才放行偵測擋下的命令。
+    """
+    # 無法安全 tokenize（None）維持 fail-open：連目標 repo 的表達形式都無法確認
+    invocations = _find_write_invocations(command) or []
+    denials = [_check_invocation(command, inv, host_root, logger) for inv in invocations]
+    denials = [denial for denial in denials if denial[0]]
+    proven, proven_violation = _judge_by_proof(command, base_dir, host_root, logger)
+    if proven_violation:
+        logger.info("decision=deny reason=proven_violation")
+        return proven_violation, None
+    if not denials:
+        logger.debug("所有偵測到的 git write 呼叫皆通過檢查，允許")
+        return None, None
+    if proven:
+        logger.info("decision=allow reason=proven_safe")
+        return None, None
+    definite = next((message for message, undecided in denials if not undecided), None)
+    if definite or mentions_push(command):
+        logger.info("decision=deny reason=%s", "violation" if definite else "undecided_with_push")
+        return definite or denials[0][0] + _PUSH_ADVICE, None
+    logger.info("decision=remind reason=undecided")
+    return None, _UNDECIDED_NOTE.format(" ".join(command.split())[:200])
+
+
+_PUSH_ADVICE = (
+    "\n\n同一命令出現推送字樣（push 或 version-release），推送不能復原，所以不放行。"
+    "也可以把推送移到下一次 Bash 呼叫。"
+)
+_UNDECIDED_NOTE = (
+    "[保護分支守衛] 看不出 git commit 會作用在哪個 repo（目標含變數、命令替換等）：{}。"
+    "本次放行，沒有檢查是否提交到保護分支。執行後確認提交所在的分支；"
+    "要由守衛檢查，改用字面絕對路徑 git -C /abs/path commit。"
+)
 
 
 # ============================================================================
@@ -774,13 +942,17 @@ def _head_change_reason(subcmd: str, args: List[str], target_dir: str) -> Option
 
 def _git_dirs(directory: str) -> Optional[Tuple[str, str]]:
     """(git-dir, common-dir) 的絕對真實路徑；不在 git repo 內時回傳 None。"""
-    ok, out = run_git_command(
-        ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], cwd=directory
-    )
+    # 不使用 --path-format=absolute：該選項需 git 2.31，舊版不報錯而是把選項
+    # 原樣印成第一行（rc=0），整組輸出錯位一行。改接受 git 原生輸出，
+    # 相對路徑以 directory（git 的執行 cwd）為基準 resolve。
+    ok, out = run_git_command(["rev-parse", "--git-dir", "--git-common-dir"], cwd=directory)
     lines = out.strip().splitlines() if ok else []
-    if len(lines) < 2:
+    if len(lines) != 2:
         return None
-    return os.path.realpath(lines[0]), os.path.realpath(lines[1])
+    return (
+        os.path.realpath(os.path.join(directory, lines[0])),
+        os.path.realpath(os.path.join(directory, lines[1])),
+    )
 
 
 def _is_host_main_checkout(target_dir: str, host_root: str) -> bool:
@@ -814,7 +986,9 @@ def _check_main_checkout_head_change(command: str, payload: Dict[str, object], l
     host_root = _resolve_host_root(payload)
     cwd = payload.get("cwd")
     base_dir = cwd if isinstance(cwd, str) and cwd else host_root
-    invocations = find_git_invocations(command, HEAD_CHANGE_SUBCOMMANDS, base_dir=base_dir)
+    # 共用解析把帶重導向的 cd 當成目錄未知；導向 /dev/null 不影響目錄，先拿掉再找
+    invocations = find_git_invocations(
+        _HARMLESS_REDIRECT_RE.sub("", command), HEAD_CHANGE_SUBCOMMANDS, base_dir=base_dir)
     if not invocations:
         return None
     for inv in invocations:
@@ -863,33 +1037,18 @@ def main() -> int:
         )
         return 0
 
-    invocations = _find_write_invocations(command)
-    if invocations is None:
-        # 無法安全 tokenize：既定選擇 fail-open，與既有「cwd 隱含形式無法
-        # 解析目標 repo 即安全放行」同一方向——本 hook 只在確認命中明確的
-        # 外部目標 repo 表達形式（-C / 子 shell cd）後才升級為 fail-closed
-        # 判斷，無法解析結構時連目標 repo 表達形式本身都無法確認，維持
-        # 既有的保守放行方向，不視為新的獨立 fail-closed 訊號（見檔頭
-        # 「解析層收斂至共用 lib」段）。
-        logger.debug("命令無法安全 tokenize（未閉合引號等），fail-open 放行")
-        return 0
-    if not invocations:
-        logger.debug("命令含 git 但無可解析的 write 呼叫（-C 或子 shell cd 形式），允許")
-        return 0
-
     host_root = _resolve_host_root(input_data)
-
-    for inv in invocations:
-        deny_message = _check_invocation(command, inv, host_root, logger)
-        if deny_message:
-            emit_hook_output(
-                "PreToolUse",
-                permission_decision="deny",
-                permission_decision_reason=deny_message,
-            )
-            return 0
-
-    logger.debug("所有偵測到的 git write 呼叫皆通過檢查，允許")
+    cwd = input_data.get("cwd")
+    base_dir = cwd if isinstance(cwd, str) and cwd else host_root
+    deny_message, note = _decide_commits(command, base_dir, host_root, logger)
+    if deny_message:
+        emit_hook_output(
+            "PreToolUse",
+            permission_decision="deny",
+            permission_decision_reason=deny_message,
+        )
+    elif note:
+        emit_hook_output("PreToolUse", note)
     return 0
 
 

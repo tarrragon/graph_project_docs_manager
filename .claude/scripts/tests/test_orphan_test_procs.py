@@ -378,6 +378,17 @@ def test_external_command_failure_is_visible(tmp_path, monkeypatch, capsys, fail
     assert "符合 0" not in cap.out
 
 
+def test_windows_is_rejected_before_querying(tmp_path, monkeypatch, capsys):
+    mod = _load()
+    queried = []
+    monkeypatch.setattr(mod.sys, "platform", "win32")
+    monkeypatch.setattr(mod, "list_processes", lambda: queried.append(1) or [])
+    rc = mod.main(["--root", str(tmp_path)])
+    assert rc == 2
+    assert queried == []
+    assert "Windows" in capsys.readouterr().err
+
+
 def test_root_given_does_not_expand_worktrees(tmp_path):
     mod = _load()
     repo = tmp_path / "repo"

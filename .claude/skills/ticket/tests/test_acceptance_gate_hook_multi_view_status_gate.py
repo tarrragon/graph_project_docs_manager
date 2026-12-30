@@ -81,6 +81,7 @@ class TestIllegalValueWarnsWithoutBlocking:
         assert "0.0.0-W1-999" in result.message
         assert "--value" in result.message
         assert "--reason" in result.message
+        assert result.message.count("ticket track fix-multi-view-status") == 1
 
 
 class TestMissingValueStaysWarningOnly:

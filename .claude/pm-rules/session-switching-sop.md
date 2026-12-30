@@ -4,17 +4,6 @@
 
 ---
 
-## 切換前：確認背景任務狀態
-
-每次切換工作焦點（包括 `/clear` 清除 session）前，執行進度快照：
-
-```bash
-# 一條命令掌握全局（含版本進度、in_progress、pending、git status）
-ticket track snapshot
-```
-
----
-
 ## 切換時：記錄當前進度到 worklog
 
 在 worklog 記錄：
@@ -182,7 +171,8 @@ git status --short                   # 列出未提交變更
 |------|------|
 | Source ANA ID | 衍生這些 IMP 的 ANA Ticket ID |
 | Spawned Ticket ID | 各未完成 spawned ticket（pending / in_progress） |
-| Priority | 該 spawned ticket 的 priority（依 `ticket-lifecycle.md` 繼承規則） |
+| Priority | 該 spawned ticket 的 priority（依 `.claude/pm-rules/work-selection-priority.md` 判定，不繼承來源） |
+| 去向 | 本版、後續版本（寫版本號）或放棄（附理由） |
 | 狀態 | pending / in_progress |
 | 預期責任人 | 下次推進建議派給誰（PM 前台 / 代理人類型） |
 
@@ -191,8 +181,7 @@ git status --short                   # 列出未提交變更
 | 狀態 | 處理 |
 |------|------|
 | 所有 spawned 皆 completed / closed | 豁免，handoff 無需列出本章節 |
-| 任一 spawned 為 pending / in_progress | **強制**列出清單 |
-| 僅 P2 以下 spawned 未完成（且 P1 全 completed） | 可於 Wave 結尾集中清點，不強制每次 handoff 都列；但 worklog 需至少一行備註 |
+| 任一 spawned 為 pending / in_progress | **強制**列出清單，不論 priority。清單用來確認去向，不表示接手後要先做這些票 |
 
 ### 查詢 CLI
 
@@ -206,11 +195,11 @@ ticket track query <spawned-id>          # 單一 spawned 詳情（標題、prio
 ```markdown
 ### Spawned 推進清單
 
-| Source ANA | Spawned Ticket | Priority | 狀態 | 預期責任人 |
-|------------|----------------|----------|------|------------|
-| {parent_id} | {child_id_1} | P1 | in_progress | rosemary（PM 前台） |
-| {parent_id} | {child_id_2} | P1 | pending | rosemary（PM 前台） |
-| {parent_id} | {child_id_3} | P2 | pending | basil-hook-architect |
+| Source ANA | Spawned Ticket | Priority | 去向 | 狀態 | 預期責任人 |
+|------------|----------------|----------|------|------|------------|
+| {parent_id} | {child_id_1} | P1 | 本版 | in_progress | rosemary（PM 前台） |
+| {parent_id} | {child_id_2} | P2 | 本版 | pending | rosemary（PM 前台） |
+| {parent_id} | {child_id_3} | P3 | {後續版本號} | pending | basil-hook-architect |
 ```
 
 ### 來源
@@ -221,26 +210,11 @@ ticket track query <spawned-id>          # 單一 spawned 詳情（標題、prio
 
 ## 新 session 開始時：重建全局視野
 
-**PM 接手流程以 dashboard-first 為主**（見 `.claude/skills/ticket/SKILL.md`〈子命令路由表〉前的接手流程三步驟：dashboard `[LIVE]`/`[RECLAIMABLE]` → fallback 完整 pending/in_progress 清單 → 無待辦則顯示路由表）：
+`session-start-scheduler-hint-hook.py` 在 SessionStart 執行 `ticket track runqueue`，把待接手的票附在 additionalContext；沒有待接手的票時，改附下一張可執行的票。主線程不需要再手動執行狀態命令，直接依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉選一張票，不問用戶先做哪一張。
 
-```bash
-# 快速掌握全局進度（含版本進度、in_progress、pending、git status）
-ticket track snapshot
+提示沒有列出候選，或需要看完整清單時，執行 `ticket track list --status pending in_progress`。`[LIVE]` 的票由其他 session 處理中，不選。
 
-# 接手流程主路徑：dashboard-first
-ticket track dashboard
-```
-
-```bash
-# 除錯／腳本用途（非 PM 接手流程主路徑，見下方自動引導說明）
-ticket track runqueue --context=resume --top 3     # 與 handoff/pending 交集
-ticket track runqueue --wave N --format=list       # 當前 wave 可執行清單（priority 排序）
-ticket track runqueue --wave N --format=dag        # 完整依賴 DAG + 關鍵路徑
-```
-
-**自動引導**：`session-start-scheduler-hint-hook.py` 在 SessionStart 時自動呼叫 `runqueue --context=resume`，結果顯示於 hook additionalContext，作為歷史入口的提示。`ticket track runqueue --context=resume --top 3` 本身保留作除錯／腳本用途，**PM 接手流程不再以此為主路徑呼叫**；若需更多資訊（如 DAG 或其他 wave）再手動執行。
-
-然後依 dashboard 結果（`[LIVE]`／`[RECLAIMABLE]`／fallback 清單）決定從哪個 Ticket 繼續，worklog 與 runqueue 提示作輔助脈絡參考。
+**派發自訂代理人之前**：先比對 Agent 工具的可派清單與 `.claude/agents/` 的定義，每次啟動（含 `/resume` 與重開）都做；不完整時請用戶重開，最多 3 次。步驟見 `.claude/references/pm-role-details.md`〈代理人可派清單比對（每次啟動都做）〉。
 
 **Context 隔離**：一個 session 只做一件事，做完 commit → handoff（宣告方式見下方「Session 起始：宣告 Focus Topic」）。
 
@@ -252,7 +226,7 @@ ticket track runqueue --wave N --format=dag        # 完整依賴 DAG + 關鍵�
 >
 > **Action**：依下方時機、載體、格式宣告，並在主題轉換時同步更新同一行。
 
-**宣告時機**：新 session 啟動、`/resume` 前台 session、或 bg session resume 後，執行上方 `ticket track snapshot` 掌握全局，確定本 session 預計聚焦的主題後宣告。
+**宣告時機**：新 session 啟動、`/resume` 前台 session、或 bg session resume 後，確定本 session 預計聚焦的主題後宣告。
 
 **宣告載體與格式**：寫入當前版本工作日誌（`docs/work-logs/v{version}/v{version}-main.md`）「目前正在進行的 Ticket」段落（見上方「切換時：記錄當前進度到 worklog」），新增固定格式的一行：
 
@@ -339,9 +313,8 @@ find docs/work-logs -name "v{version}-main.md" -exec grep "Session Focus Topic" 
 | 步驟 | 動作 | 與前台 session 差異 |
 |------|------|-------------------|
 | 1. 確認 session 類型 | 觀察 prompt 提示是否含 「resumed from background」標記 | 前台新 session 無此標記 |
-| 2. 重建全局視野 | 自動執行 `ticket track snapshot`（已實證：SessionStart 在 /resume 觸發 source=resume，hint hook 跑） | 與前台 session 一致；無需手動干預 |
-| 3. 查 runqueue 接手建議 | `session-start-scheduler-hint-hook` 自動觸發；hint 在 additionalContext 顯示 | 與前台 session 一致 |
-| 4. 後續執行流程（commit / handoff） | 與前台 session 一致（post-git-commit-hook 在 resume 後變前台後正常觸發） | 無差異 |
+| 2. 查 runqueue 接手建議 | `session-start-scheduler-hint-hook` 自動觸發；hint 在 additionalContext 顯示 | 與前台 session 一致 |
+| 3. 後續執行流程（commit / handoff） | 與前台 session 一致（post-git-commit-hook 在 resume 後變前台後正常觸發） | 無差異 |
 
 ### 禁止行為
 
@@ -370,14 +343,17 @@ find docs/work-logs -name "v{version}-main.md" -exec grep "Session Focus Topic" 
 
 ## 相關文件
 
-- .claude/rules/core/pm-role.md — 核心禁令與情境路由
+- .claude/pm-rules/pm-role.md — 核心禁令與情境路由
 - .claude/pm-rules/decision-tree.md — Re-center Protocol 詳細步驟
 - .claude/skills/strategic-compact/ — 策略性 Context 壓縮工具
 - .claude/pm-rules/parallel-dispatch.md — 「主題聚焦維度」節：session 中途 idle agent 續用/放生判準，消費本檔「Session 起始：宣告 Focus Topic」的宣告值
 
 ---
 
-**Last Updated**: 2026-08-24
+**Last Updated**: 2026-12-27
+**Version**: 1.11.0 — 刪〈切換前：確認背景任務狀態〉；〈新 session 開始時：重建全局視野〉改為依 SessionStart hook 附加的排程提示選票，不再要求手動執行狀態命令；bg session resume 流程表同步刪去手動快照列。
+**Version**: 1.10.0 — 〈Spawned 推進清單〉加「去向」欄、取消 P2 以下豁免；接手時由 PM 依 `work-selection-priority.md` 選票，不問用戶。來源：用戶裁定（2026-12-22）。
+**Version**: 1.9.0 — 〈新 session 開始時：重建全局視野〉補一段路由：派發自訂代理人前先比對可派清單，每次啟動都做，步驟見 `pm-role-details.md`〈代理人可派清單比對（每次啟動都做）〉
 **Version**: 1.8.0 — 修正「查詢方式」的可執行 grep：`docs/work-logs/v{version}/v{version}-main.md` 代入版本號後在本專案巢狀 worklog 目錄（`v0/v0.2/v0.2.1/`）下無法解析（實測 `No such file or directory`），改為 `find -name` 先定位檔案再 `grep`，不依賴目錄層數；散文引用段（宣告載體與格式）維持 `v{version}` 記法不變，並補一段說明兩者處置差異的理由（2026-08-24 巢狀結構實測發現）
 **Version**: 1.7.0 — 新增「Session 起始：宣告 Focus Topic」小節（宣告時機/載體/格式/查詢方式），實例化既有「Context 隔離」主張，並使其可被 `parallel-dispatch.md`「主題聚焦維度」查詢鏈步驟 1 消費；「/clear 前的強制確認」表新增一列 + 新增「收尾主題審視（建議）」小節，收尾時以 `ticket track board --group-by topic` 核對本 session 觸碰票的主題並視需要用 `topic-backfill-assign` 改派
 **Version**: 1.6.0 — /clear 前強制確認新增「peer 關閉訊號清點」規則：確認表增列「跨 session 對話 peer 是否已清點並發關閉訊號」+ 新增子章節（Why/Consequence/Action + 三列動作表）+ 禁止行為增列一條；與 `parallel-dispatch.md`「跨 session 同儕來訊時的脈絡存續判讀」節互引
@@ -386,4 +362,4 @@ find docs/work-logs -name "v{version}-main.md" -exec grep "Session Focus Topic" 
 **Version**: 1.3.0 — 「Worklog 交接與 CLI handoff 同步」章節新增「自動化落地」小節：紀律規則由 stop-worklog-handoff-sync-check-hook + handoff --from-worklog CLI + worklog_parser lib 三層自動防護（全鏈完成）；含 ARCH-020 SOT-mirror 設計與 CI/batch 失效豁免說明
 **Version**: 1.2.0 — 新增「main vs worktree 差別對待」強制條款：main 未提交變更強制 commit 才能 /clear；worktree 僅提示不強制，避免干擾並行 terminal
 **Version**: 1.1.0 — 新增「Worklog 交接與 CLI handoff 同步（雙軌強制一致）」章節，修復 2026-04-24 session 事件根因（worklog 寫了 handoff 但未執行 CLI，scheduler 無候選）
-**Version**: 1.0.0 — 從 rules/core/pm-role.md 拆出（拆分；原檔 v3.7.0 L109-L160）
+**Version**: 1.0.0 — 從 pm-rules/pm-role.md 拆出（拆分；原檔 v3.7.0 L109-L160）

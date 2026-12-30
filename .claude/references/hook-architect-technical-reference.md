@@ -94,7 +94,9 @@
 
 **Consequence**：若未來新增 Stop hook 且啟用 block 決策，需重新評估各 hook 輸出量（8 blocks 非行數限制，而是 tool use block 計數），避免達到上限後 Claude 強制中斷尚未完成的收尾邏輯。
 
-**Action**：新增 Stop hook 前，先清點現有 Stop hook 中**具 block 能力者**（非僅計註冊總數，見上段 2/10 之區分），確認合計不超過 7（保留 1 個緩衝）。輸出量大的 hook（如 evaluate-session）應實測確認在 1 block 內完成。
+**Action**：新增 Stop hook 前，先清點現有 Stop hook 中**具 block 能力者**（非僅計註冊總數，見上段 2/10 之區分），確認合計不超過 7（保留 1 個緩衝）。輸出量大的 hook 應實測確認在 1 block 內完成。
+
+**提醒類 Stop hook 只記訊號**：Stop 的 `additionalContext` 同樣使模型續跑一回合。提醒不屬於「擋下停止」時，Stop 端只寫狀態檔、不輸出，由下一次 UserPromptSubmit 併成一則注入。現行案例：evaluate-session、session-experience-persistence-reminder-hook 與 ticket-md-auto-commit-hook 的提交失敗訊息記訊號，deferred-stop-reminder-inject-hook 併送，狀態檔介面在 `.claude/lib/deferred_stop_reminder.py`（每個寫入者一個檔，不需檔案鎖）。代價是最後一回合之後沒有下一則 prompt 時，該訊號不會送出。
 
 ### SubagentStop
 - **用途**: **代理人（subagent）真正完成時觸發**，提供代理人完成訊號源（清理派發記錄、驗證 commit、廣播完成、handoff 提醒等）
@@ -536,6 +538,7 @@ hook 讀錯 payload 欄位時不會報錯：帶預設值的取值把缺失轉成
 | PostToolUse | `tool_name` `tool_input` `tool_response` `tool_use_id` `duration_ms` `mcp_server` | 官方 hooks 文件〈PostToolUse〉 |
 | PostToolUseFailure | `tool_name` `tool_input` `tool_use_id` `error` `is_interrupt` `duration_ms` `mcp_server` | 官方 hooks 文件〈PostToolUseFailure〉 |
 | Stop | `stop_hook_active` `last_assistant_message` `background_tasks` `session_crons` | 官方 hooks 文件〈Stop〉 |
+| Stop | `context_window` | 實機樣本：拋棄式專案以 `claude -p` 啟動，SessionStart、UserPromptSubmit、Stop 各掛一支把 stdin 寫檔的 hook，只有 Stop 有此欄位，內容為 `{"context_window_size": 1000000}`（Claude Code 2.1.358，2026-12-28 擷取） |
 | SubagentStop | `stop_hook_active` `last_assistant_message` `background_tasks` `session_crons` `agent_transcript_path` | 官方 hooks 文件〈SubagentStop〉 |
 | SubagentStart | `agent_id` `agent_type` | 官方 hooks 文件〈SubagentStart〉 |
 | Notification | `message` `title` `notification_type` | 官方 hooks 文件〈Notification〉 |
@@ -557,10 +560,18 @@ hook 讀錯 payload 欄位時不會報錯：帶預設值的取值把缺失轉成
 | tool_input:TodoWrite | `todos` | 實機樣本：tarrragon/claude#35 留言，TodoWrite payload 為 `tool_input.todos[]`，頂層沒有 content |
 | tool_input:AskUserQuestion | `questions` `answers` | 官方 hooks 文件〈PreToolUse〉AskUserQuestion |
 | tool_input:ExitPlanMode | `plan` `planFilePath` | 官方 hooks 文件〈PreToolUse〉ExitPlanMode |
+| tool_input:mcp__github__issue_write | `owner` `repo` `method` | 工具定義（模型可見的參數 schema，2026-12-25 以 ToolSearch 擷取） |
+| tool_input:mcp__github__add_issue_comment | `owner` `repo` | 工具定義（模型可見的參數 schema，2026-12-25 以 ToolSearch 擷取） |
+| tool_input:mcp__github__update_issue_comment | `owner` `repo` | 工具定義（模型可見的參數 schema，2026-12-25 以 ToolSearch 擷取） |
+| tool_input:mcp__github__sub_issue_write | `owner` `repo` | 工具定義（模型可見的參數 schema，2026-12-25 以 ToolSearch 擷取） |
+| tool_input:mcp__github__update_issue_status | `owner` `repo` | 工具定義（模型可見的參數 schema，2026-12-25 以 ToolSearch 擷取） |
+| tool_input:mcp__github__assign_copilot_to_issue | `owner` `repo` | 工具定義（模型可見的參數 schema，2026-12-25 以 ToolSearch 擷取） |
 | tool_response:Bash | `stdout` `stderr` `interrupted` `isImage` `bashEditDiff` | 官方 hooks 文件〈PostToolUse〉 |
 | tool_response:Write | `filePath` `type` | 官方 hooks 文件〈PostToolUse〉 |
 | tool_response:Agent | `status` `agentId` `content` `resolvedModel` `modelsUsed` `totalTokens` `totalDurationMs` `totalToolUseCount` `usage` | 官方 hooks 文件〈PostToolUse〉 |
 | tool_response:ExitPlanMode | `plan` `filePath` | 官方 hooks 文件〈PostToolUse〉 |
+
+上表的 `tool_input:Glob`、`tool_input:Grep` 兩列只在工具存在時適用。搜尋類攔截掛 Bash matcher：macOS、Linux、WSL 的預設工具集沒有 Grep、Glob，工具不在時以它們為 matcher 的 hook 不會觸發，也沒有訊號。工具被取回的情境見 `.claude/references/agent-authoring-guide.md`〈tools — 搜尋工具的平台前提〉。
 
 ### hookSpecificOutput 格式
 
@@ -626,6 +637,26 @@ Hook JSON output 新增 `terminalSequence` 欄位，讓 hook 在無 controlling 
 
 **識別訊號**：hook 原始碼有 `additionalContext` / `systemMessage` 輸出但 grep 不到 `is_subagent_environment`，即為待評估對象。完整症狀與案例見 `.claude/error-patterns/process-compliance/PC-V1-004-hook-injection-audience-mismatch.md`。
 
+### 開工前探針
+
+新 hook 寫判定邏輯之前，先以探針 hook 觀測三件事：
+
+| 確認項 | 觀測方式 |
+|--------|---------|
+| 觸發條件：目標情境是否觸發所選事件 | 探針每次被呼叫寫一筆日誌，再實際製造該情境 |
+| payload 欄位：判定要讀的欄位是否存在、內容為何 | 探針把 stdin 原文寫檔 |
+| 輸出是否送達：受眾是否看得到，何時看得到 | 探針輸出唯一標記，再請模型複述；時點一併記錄 |
+
+探針腳本、payload 樣本與量測環境（版本、模式、次數）存版控。SessionStart 類 hook 只能在合併後的新 session 驗證，開發中的 session 不會再跑一次啟動事件。
+
+略過探針的三個情境：
+
+| 假設 | 實際情況 |
+|------|---------|
+| 守衛擋下的操作可由 PostToolUseFailure 偵測 | PreToolUse 以 exit 2 擋下的呼叫不觸發該事件，偵測 hook 收不到任何輸入 |
+| AskUserQuestion 的 PreToolUse 提示能影響當次提問 | 對話框在放行後立即呈現給用戶，`additionalContext` 何時進入模型 context 未先觀測 |
+| SessionStart 一定帶 stdin 內容 | stdin 為空時讀取函式回傳 `None`，hook 直接返回，不注入也不寫日誌 |
+
 ### 事件類型與輸出管道的可見性對照表
 
 **Why**：品質基線規則 4 只要求失敗對用戶可見（stderr）。提醒類輸出若受眾是模型，exit 0 的 stderr 不進模型 context，提醒靜默失效（IMP-GPD-004）。
@@ -645,6 +676,7 @@ Hook JSON output 新增 `terminalSequence` 欄位，讓 hook 在無 controlling 
 | PostToolUseFailure | 否 | 否 | 是 | 未測 | 是 | 未測 |
 | Stop | 否 | 否 | 是（模型續跑） | 否 | 是（模型續跑） | 是（模型續跑） |
 | SubagentStop | 未測 | 未測 | 未測 | 未測 | 未測 | 未測 |
+| PermissionDenied | 未測 | 未測 | 否 | 未測 | 未測 | 未測 |
 
 用戶欄位：`-p` 模式無 UI，未實測。專案紀錄（IMP-048）稱非零結束碼的 stderr 顯示為 hook error。
 
@@ -654,6 +686,9 @@ Hook JSON output 新增 `terminalSequence` 欄位，讓 hook 在無 controlling 
 - Bash PostToolUse 的 `tool_response.stderr` 恆為空字串，stderr 併入 stdout；失敗命令走 PostToolUseFailure，payload 改帶 `error` 欄位（內容為結束碼加交錯的 stdout 與 stderr）。
 - Pre／Post 類事件的純文字 stdout 不僅模型不可見，另有 JSON validation 風險（IMP-055）。
 - Stop 上可見管道會使模型續跑，選用前確認是否要讓模型繼續。
+- auto 模式拒絕工具呼叫會觸發 PermissionDenied，settings 的 deny 規則不觸發（實測：Claude Code 2.1.358、auto 模式、opus、拋棄式專案，2026-12-24，每項一次）。官方 hooks 文件〈PermissionDenied decision control〉列出的輸出只有 `hookSpecificOutput.retry`，沒有 `additionalContext`（2026-12-24 核對原文）。
+- PreToolUse 結束碼 1 而 stdout 為合法的 deny JSON 時也會擋下（實測兩次；官方 hooks 文件原文相同。Claude Code 2.1.358、`claude -p`、haiku、拋棄式專案，2026-12-24）。
+- PreToolUse 結束碼 2 又有 deny JSON 時擋下，模型只看到 JSON 的理由，看不到 stderr（實測三次。Claude Code 2.1.358、`claude -p`、haiku、拋棄式專案，2026-12-24）。
 
 **選管道速查**：
 
@@ -754,8 +789,9 @@ fi
 ```bash
 exit 0  # 成功（stdout JSON 作為 additionalContext）
 exit 2  # 阻止操作（Hook 要求 CLI 不執行該動作）
-# exit 1 — 只表示「hook 本身失敗」：runtime 記為 non-blocking error，
-#           stderr 寫進 transcript、不送模型，stdout 不被採用（2026-11 實測）
+# exit 1 — 只表示「hook 本身失敗」：stdout 沒有合法的決策 JSON 時，runtime 記為
+#           non-blocking error，stderr 寫進 transcript、不送模型（2026-11 實測）。
+#           stdout 有合法的 deny JSON 時仍會擋下（見可見性對照表的附帶事實）
 ```
 
 **Hook 錯誤處理原則**（失敗層次與負責層的完整表見 `.claude/references/hook-system-operations.md`〈輸出規範（stderr 與 exit code）〉）：
@@ -769,6 +805,25 @@ exit 2  # 阻止操作（Hook 要求 CLI 不執行該動作）
 
 > **注意**：`__main__` 區塊是 CLI 測試入口，不經過 Hook 系統，exit 1 是正確的 CLI 語義。
 > Hook 執行路徑中不以 `sys.exit(1)` 表達業務結果（提醒走 `additionalContext`，阻擋走 exit 2），exit 1 保留給 hook 本身失敗。
+
+### 提醒與阻擋訊息標明依據的規則路徑
+
+**慣例**：hook 的提醒訊息與阻擋訊息，凡是在執行某條規則，就在訊息內寫出該規則檔的完整路徑（從 `.claude/` 起算）與條款名稱。寫法：`依據：.claude/rules/core/tool-selection.md 規則 1`。同一路徑另寫進模組 docstring 的「對應規則」一行。
+
+**Why**：規則條文改動後，執行它的 hook 訊息與判定可能隨之過期。hook 原始碼含規則檔路徑時，以該路徑字串搜尋 hook 原始碼即可找出受影響的 hook；不含路徑時，這個對照只能靠人記得。
+
+**Consequence**：訊息不標路徑的 hook，規則改了也找不到它。讀者（模型或用戶）看到阻擋時也無法回到條文確認判定是否仍然成立。
+
+**Action**：
+
+| 情況 | 寫法 |
+|------|------|
+| 執行 `rules/`、`pm-rules/` 或某個 SKILL.md 的條文 | 訊息與 docstring 都寫完整路徑加條款名稱 |
+| 依據只在 references、methodologies 或 error-pattern | 寫那份檔的完整路徑；error-pattern 編號可並列，但不取代路徑 |
+| 沒有成文規則（純技術防護，例如環境檢查） | docstring 寫「無規則依據」與防護理由，訊息不必標路徑 |
+| 一支 hook 執行多條規則 | 每種訊息各自標它依據的那一條，不在檔頭一次列全部 |
+
+新寫的 hook 照此撰寫；既有 hook 的補標另以盤點表排序處理，不在修改無關功能時順手補。
 
 ---
 
@@ -931,7 +986,7 @@ if __name__ == "__main__":
 
 ## deny 輸出失敗語意
 
-守衛的失效方向必須在設計期決定：「決定擋下、但輸出 deny 的動作失敗」不得退化為放行。以 PreToolUse 為例，Claude Code 只在 exit 0 且 stdout 含 deny JSON、或 exit 2 時才擋下；輸出失敗（stdout 關閉、BrokenPipe、編碼錯誤）的例外由 `run_hook_safely`（預設 `fail_closed=False`）接住並回 exit 1；exit 1 屬非阻擋錯誤，結果仍是放行。
+守衛的失效方向必須在設計期決定：「決定擋下、但輸出 deny 的動作失敗」不得退化為放行。以 PreToolUse 為例，擋下的條件是 stdout 含合法的 deny JSON（結束碼 1 時同樣生效），或 exit 2。輸出失敗（stdout 關閉、BrokenPipe、編碼錯誤）時 stdout 沒有合法 JSON，例外由 `run_hook_safely`（預設 `fail_closed=False`）接住並回 exit 1；沒有合法 JSON 的 exit 1 屬非阻擋錯誤，結果仍是放行。
 
 ### 必載項目
 
@@ -959,8 +1014,8 @@ if __name__ == "__main__":
 ### 處置順序
 
 1. **先確認守衛的定位**：防誤用層（攔下代理人或主線程在一般工作中誤用寫法，例如被規則禁止但順手用 Bash 改檔）或對抗層（防止有意規避的一方）。靜態解析命令文字的守衛只能是防誤用層；對抗層需要在執行層（檔案系統權限、沙箱）實作，不在本判準範圍。
-2. **防誤用層，且繞過寫法是代理人或主線程實際用過的**（判定日誌、票面或審查回報有實例），**或是該語言的常見慣用寫法**（不需堆疊不自然結構即可自然寫出，例如 python 的 `from sys import argv`、負索引）：補偵測。被擋後換寫法重試的實例優先處理。「尚無實例紀錄」本身不構成記為殘留風險的理由。
-3. **只有刻意構造才會觸發的繞過**（無實際使用紀錄，需要在同一命令中堆疊不自然的結構才能成立）：記為殘留風險，寫入守衛的殘留風險分類，以判定日誌事後稽核，不另開修正票。登記時逐項寫明該失效會出現在判定日誌的哪一欄，並核對該欄確實會記到：守衛自知無法判定的情況（值無法展開、路徑在範圍外）記在跳過原因欄；守衛誤判後靜默得出結論的情況（解析錯判，例如把不必然執行的賦值當成必然執行）不會出現在跳過原因欄，只能從命令文字欄回查。只寫「以判定日誌稽核」而不指明欄位，稽核者會到錯的欄位找而找不到案例。本步驟只適用守衛原本就擋不到的既有差異；某次修改使守衛原本擋得到的寫法改為放行（本次修改自己引入的回歸），不論是否需刻意構造，一律在同一張票修回，不記為殘留風險。判別方式：以修改前的版本執行同一輸入，若修改前擋、修改後放，即屬回歸。比對時必須附一筆兩版都應擋下的基準輸入（例如以字面路徑直接重導向寫入受限目錄）；基準輸入在任一版被放行，代表該版未正確載入（例如舊版副本放在別處而找不到相依模組，例外路徑一律放行），整輪比對作廢。比對工具失效時的輸出（全部放行）與「舊版確實放行」同形，沒有基準輸入就無從區分。回歸在合併閘門進行中才被發現時，可分兩輪處理：第一輪照常合併，同票補修後走第二輪；條件為第二輪合併前不 complete、票面先寫明「main 上有已知回歸、尚未補修」（中斷時接手者據此回報）、第二輪做不成就 revert 第一輪合併提交。
+2. **防誤用層，且符合下列任一項：補偵測。** (a) 繞過寫法在真實命令中出現過（判定日誌、票面或審查回報有實例）；(b) 操作的後果不可復原，而且是一般人會自然寫出的寫法（例如 python 的 `from sys import argv`、負索引）。被擋後換寫法重試的實例優先處理。審查造得出反例，不構成修解析的理由：每補一層解析都可能讓原本擋下的命令變成放行。
+3. **其餘的繞過**（後果可復原而沒有實例，或要在同一命令中堆疊不自然的結構才成立）：記為殘留風險，寫入守衛的殘留風險分類，以判定日誌事後稽核，不另開修正票。登記時逐項寫明該失效會出現在判定日誌的哪一欄，並核對該欄確實會記到：守衛自知無法判定的情況（值無法展開、路徑在範圍外）記在跳過原因欄；守衛誤判後靜默得出結論的情況（解析錯判，例如把不必然執行的賦值當成必然執行）不會出現在跳過原因欄，只能從命令文字欄回查。只寫「以判定日誌稽核」而不指明欄位，稽核者會到錯的欄位找而找不到案例。本步驟只適用守衛原本就擋不到的既有差異；某次修改使守衛原本擋得到的寫法改為放行（本次修改自己引入的回歸），不論是否需刻意構造，一律在同一張票修回，不記為殘留風險。判別方式：以修改前的版本執行同一輸入，若修改前擋、修改後放，即屬回歸。票面明訂的放寬（見〈目標判不出時：三種結果〉）不算回歸，但要逐筆列出由擋變放的輸入，並確認目標不是主 checkout 或它的 worktree。比對時必須附一筆兩版都應擋下的基準輸入（例如以字面路徑直接重導向寫入受限目錄）；基準輸入在任一版被放行，代表該版未正確載入（例如舊版副本放在別處而找不到相依模組，例外路徑一律放行），整輪比對作廢。比對工具失效時的輸出（全部放行）與「舊版確實放行」同形，沒有基準輸入就無從區分。回歸在合併閘門進行中才被發現時，可分兩輪處理：第一輪照常合併，同票補修後走第二輪；條件為第二輪合併前不 complete、票面先寫明「main 上有已知回歸、尚未補修」（中斷時接手者據此回報）、第二輪做不成就 revert 第一輪合併提交。
 
 ### 配套要求
 
@@ -970,6 +1025,71 @@ if __name__ == "__main__":
 | 擴大解析範圍時模擬生效條件 | 新增變數展開、賦值追蹤等解析能力時，同時處理賦值是否必然執行（子殼、管線、條件分支、複合命令）與綁定時點 | 只加展開不模擬生效條件，原本以固定值處理的變數會被不生效的賦值覆寫，產生修前沒有的繞過（回歸） |
 | deny 訊息 | 寫明「不得改用其他 Bash 寫法重試同一寫入；Edit／Write 不可用時停手回報」 | 代理人被擋當下讀到的是 deny 訊息而非規則檔；只寫替代工具時，deny 會被讀成「換寫法」的訊號 |
 | 收緊前反查 | 守衛判準收緊前，在框架文件（SKILL、references、pm-rules）grep 會被新判準擋下的例行範例，同票改為等效 CLI 或註明執行限制 | 守衛收緊後，依賴舊漏洞的文件範例會讓照文件操作的讀者撞上 deny |
+
+### 目標判不出時：三種結果
+
+守衛在命令執行前只看得到文字，不知道變數的值與目標的狀態，所以「判不出」一定會發生。新守衛先回答後果能不能復原，再查下表。
+
+| 讀出的結果 | 後果可復原 | 後果不可復原 |
+|---|---|---|
+| 目標明確，違反規定 | 擋 | 擋 |
+| 目標明確，是系統暫存區內的獨立 repo | 放行 | 放行；有未提交內容時附提醒 |
+| 判不出目標，但看得到危險操作 | 放行並提醒模型 | 擋，訊息附改寫方式 |
+| 看不到危險操作 | 放行 | 放行 |
+
+**Why／Consequence**：可復原的操作若判不出就擋，擋到的幾乎都是正常工作。一份 26 天的紀錄中，提交、加入暫存區與寫票檔這幾支守衛擋對的案例，目標全都寫得明確，沒有一筆是靠「判不出就擋」擋到的。反過來，不可復原的操作判不出就放行，損失補不回來。
+
+**後果能不能復原**：
+
+| 可復原 | 不可復原 |
+|---|---|
+| 提交、加入暫存區、切換分支 | 推送、公開 issue、終止程序 |
+| 覆寫或修改已提交的檔案 | 清空工作區、移除工作樹、刪除或截斷檔案 |
+
+**同一支守衛內的例外**：
+
+- 同一命令含 `git push` 時，整條命令視為不可復原：提交判不出目標也擋。
+- 寫入類守衛看得到刪除或截斷（rm、unlink、truncate、dd、mv）而判不出目標時擋；`>` 覆寫判不出時改提醒，這是接受的殘留。
+
+**拋棄式 repo 的判定**：以 git 的 common-dir 判斷是不是獨立 repo，不看路徑字串。主 repo 的 linked worktree 放在暫存區也不算；命令出現 `--git-dir`、`--work-tree`、`GIT_DIR`、`GIT_WORK_TREE` 就不算。一條命令有多個危險操作時逐個判定，全部安全才放行。
+
+**Action**：用 `.claude/lib/command_target.py` 的函式取得目標，不自行解析；提醒經 `emit_hook_output` 的 additionalContext 輸出，因為 exit 0 的 stderr 模型看不到。測試至少含：判得出且違規、判不出、判不出加 push、暫存區獨立 repo、主 repo 的 linked worktree 放在暫存區各一例。
+
+### 涵蓋的工具與射程
+
+| 執行途徑 | 是否經過 matcher 為 `Bash` 的 PreToolUse 守衛 | 處置 |
+|---|---|---|
+| Bash | 是 | |
+| Monitor | 是，Claude Code 2.1.314 起平台以 Bash 呼叫的形狀送入；更早的版本不經過 | matcher 維持 `Bash`，不可改成含 `Monitor`：守衛會改收到 `tool_name` 為 Monitor 的輸入，檢查 `tool_name` 的守衛會直接放行 |
+| serena 的 `execute_shell_command` | 否 | 不在射程，接受 |
+| PowerShell | 否，且守衛只看得懂 POSIX 語法 | 不在射程，接受 |
+| 腳本檔內的操作（`bash x.sh`、`./x.sh`） | 守衛會執行，但命令文字只有腳本檔名 | 不在射程，接受 |
+
+腳本檔一列為實測（2026-12-29，macOS）：保護分支、廣域加入、裸提交、提交階段補掃、清空工作區、合併前 index 檢查、行程終止、寫入邊界這幾支，對直接寫出的操作都擋下，同一操作放進 shell 腳本再執行都放行。會寫 ref 的操作仍由裝在 repo 內的 reference-transaction 檢查內容；清空工作區、移除工作樹與加入暫存區沒有 git 層的攔截點。
+
+不在射程的途徑出現真實使用時，依〈處置順序〉第 2 步重新評估。
+
+### 命令意圖以 token 判定
+
+判定「這個命令要做什麼」時，先切出命令 token，再比對子命令與參數位置。引號內與 heredoc 內文不參與意圖判定。使用下列既有函式，不自行寫 regex：
+
+| 模組 | 函式 | 用途 |
+|------|------|------|
+| `.claude/lib/git_command_parse.py` | `parse_command_statements` | 把任意命令切成語句與 token |
+| `.claude/lib/git_command_parse.py` | `find_git_invocations` | 找出指定子命令的 git 呼叫 |
+| `.claude/lib/command_target.py` | `git_targets` | 逐次列出指定的 git 呼叫、作用的目錄與判不出的原因 |
+| `.claude/lib/command_target.py` | `command_targets` | 同上，供 ticket、gh 等 git 以外的命令使用 |
+| `.claude/lib/ticket_command_parse.py` | `has_complete_command` | 判定是否含完成類 ticket 命令 |
+
+以上函式在命令無法解析時回傳 `None`。呼叫端自行決定放行或阻擋，不與「沒有找到」混為一談，也不退回對原文做 regex 比對。
+
+以命令字串比對判定意圖的三個反例：
+
+| 輸入 | 字串比對的誤判 |
+|------|---------------|
+| 引號內的說明文字提到 push 命令 | 守衛把參數值當成要執行的推送，誤擋 |
+| `append-log` 的內文含 `complete` | 被當成完成命令，誤擋 |
+| 迴圈中的票號後接 `.$i`（子票序號由變數展開） | 票號 regex 在 `.$` 前結束，比對到父票，判錯對象 |
 
 ---
 
@@ -1010,7 +1130,10 @@ if __name__ == "__main__":
 
 ---
 
-**Last Updated**: 2026-11-12
+**Last Updated**: 2026-12-30
+**Version**: 〈靜態解析命令的守衛〉新增〈目標判不出時：三種結果〉〈涵蓋的工具與射程〉兩節；〈處置順序〉第 2、3 步改為「真實命令出現過，或不可復原且一般人會寫」才補偵測，並寫明票面明訂的放寬不算回歸。
+**Version**: 〈Hook payload 欄位對照表〉補 GitHub MCP issue 寫入工具的 `tool_input` 欄位列，供 blog issue 寫入守衛讀取。
+**Version**: 「錯誤處理」新增「提醒與阻擋訊息標明依據的規則路徑」小節：hook 執行某條規則時，訊息與 docstring 寫出規則檔完整路徑與條款名稱，使規則改動後能以路徑字串反查受影響的 hook；無成文規則者在 docstring 寫「無規則依據」；既有 hook 依盤點表排序補標，不在無關修改時順手補。
 **Version**: 「deny 輸出失敗語意」的「fail_closed 只用於不可逆守衛」一列補判準邊界：能用 git 回復、只是移動成本高的不算不可逆；放行的變更落在多 session 共用主 checkout、可能被他 session 提交吸入而需跨 session 追查者，視同不可逆；經 dispatcher 分派或每次都執行的 hook 不整支宣告 fail_closed，改為確認高風險情境後只在該分支內判定失敗時阻擋（來源：具 DENY 能力 hook 的 fail-open 可逆性逐支盤點，主控裁定 2026-11-12）。
 **Version**: 新增「靜態解析命令的守衛：parser differential 的處置判準」章節：先確認守衛定位（防誤用層或對抗層），防誤用層對實際用過的繞過補偵測、僅刻意構造才觸發者記為殘留風險並以判定日誌稽核；配套要求判定日誌、擴大解析時模擬賦值生效條件、deny 訊息禁止換寫法重試、收緊前反查文件範例（來源：用戶裁定，2026-10-20）。
 **Version**: 「deny 輸出失敗語意」必載表補一列：經 hook-dispatcher 分派的 hook 增刪 `fail_closed=True` 時，同一 commit 同步 `FALLBACK_FAIL_CLOSED_GUARDS`，並於本機提交前執行 `tests/test_hook_dispatcher_fail_closed.py`（漏同步原本要到合併閘門才發現）；小節標題改為不寫死數量的「必載項目」。

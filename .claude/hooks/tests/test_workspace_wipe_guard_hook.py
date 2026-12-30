@@ -20,6 +20,7 @@ clean -f / checkout 帶 ref 前綴形式）
 import io
 import json
 import logging
+import os
 import sys
 import importlib.util
 from pathlib import Path
@@ -29,6 +30,8 @@ import pytest
 HOOKS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HOOKS_DIR))
 sys.path.insert(0, str(HOOKS_DIR.parent))
+
+from lib.dispatch_tracker import get_active_dispatches
 
 _spec = importlib.util.spec_from_file_location(
     "workspace_wipe_guard_hook",
@@ -412,7 +415,7 @@ class TestGetActiveDispatchCountReadFailure:
         def _raise(root):
             raise json.JSONDecodeError("bad json", "doc", 0)
 
-        monkeypatch.setattr(hook_module, "get_active_dispatches", _raise)
+        monkeypatch.setattr(hook_module, "_read_dispatches_strict", _raise)
         logger = logging.getLogger("test-workspace-wipe-guard-read-failure")
 
         result = hook_module._get_active_dispatch_count(Path("/fake/project"), logger)
@@ -425,7 +428,7 @@ class TestGetActiveDispatchCountReadFailure:
         def _raise(root):
             raise OSError("cannot read dispatch-active.json")
 
-        monkeypatch.setattr(hook_module, "get_active_dispatches", _raise)
+        monkeypatch.setattr(hook_module, "_read_dispatches_strict", _raise)
         logger_name = "test-workspace-wipe-guard-log-warning"
         logger = logging.getLogger(logger_name)
 
@@ -436,7 +439,7 @@ class TestGetActiveDispatchCountReadFailure:
 
     def test_success_path_still_returns_int(self, monkeypatch):
         """讀取成功時仍回傳實際計數（int），非受影響路徑不改變行為。"""
-        monkeypatch.setattr(hook_module, "get_active_dispatches", lambda root: [1, 2, 3])
+        monkeypatch.setattr(hook_module, "_read_dispatches_strict", lambda root: [1, 2, 3])
         logger = logging.getLogger("test-workspace-wipe-guard-success")
 
         result = hook_module._get_active_dispatch_count(Path("/fake/project"), logger)
@@ -459,7 +462,7 @@ class TestMainConservativeOnDispatchReadFailure:
         def _raise(root):
             raise OSError("disk error")
 
-        monkeypatch.setattr(hook_module, "get_active_dispatches", _raise)
+        monkeypatch.setattr(hook_module, "_read_dispatches_strict", _raise)
 
         exit_code = main()
 
@@ -474,13 +477,48 @@ class TestMainConservativeOnDispatchReadFailure:
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
         monkeypatch.setattr(hook_module, "get_project_root", lambda: Path("/fake/project"))
         monkeypatch.setattr(
-            hook_module, "get_active_dispatches", lambda root: (_ for _ in ()).throw(OSError("x"))
+            hook_module, "_read_dispatches_strict", lambda root: (_ for _ in ()).throw(OSError("x"))
         )
 
         main()
 
         err = capsys.readouterr().err
         assert "保守視為並行期阻擋" in err
+
+
+class TestCorruptDispatchRecordDenied:
+    """各 checkout 都乾淨時，記錄損毀不得與沒有派發同樣放行。"""
+
+    @staticmethod
+    def _run(monkeypatch, tmp_path, content):
+        main_repo = _init_repo(tmp_path / "main")
+        if content is not None:
+            state = main_repo / ".claude" / "dispatch-active.json"
+            state.parent.mkdir()
+            state.write_text(content, encoding="utf-8")
+        payload = {"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}, "cwd": str(main_repo)}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        monkeypatch.setattr(hook_module, "get_project_root", lambda: main_repo)
+        return main()
+
+    @pytest.mark.parametrize("content", ["{not json", "", "[]", '{"other": []}', '{"dispatches": "x"}'])
+    def test_corrupt_record_denied_with_reason(self, monkeypatch, capsys, tmp_path, content):
+        assert self._run(monkeypatch, tmp_path, content) == 2
+        assert "無法讀取並行派發記錄" in capsys.readouterr().err
+
+    def test_unreachable_record_denied(self, monkeypatch, capsys, tmp_path):
+        """路徑中段不是目錄：讀不到，不得當成檔案不存在。"""
+        main_repo = _init_repo(tmp_path / "main")
+        (main_repo / ".claude").write_text("x", encoding="utf-8")
+        payload = {"tool_name": "Bash", "tool_input": {"command": "git reset --hard"}, "cwd": str(main_repo)}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        monkeypatch.setattr(hook_module, "get_project_root", lambda: main_repo)
+        assert main() == 2
+        assert "無法讀取並行派發記錄" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("content", [None, '{"dispatches": []}'])
+    def test_absent_or_empty_record_allowed(self, monkeypatch, tmp_path, content):
+        assert self._run(monkeypatch, tmp_path, content) == 0
 
 
 # ============================================================================
@@ -843,7 +881,7 @@ class TestTargetRepoResolution:
 
     def test_e1_subshell_cd_other_repo_allowed(self, monkeypatch, capsys, two_repos):
         main_repo, other = two_repos
-        command = f"(cd {other} && git stash create)"
+        command = f"(cd {other} && git stash)"
         assert _run_target_hook(monkeypatch, command, main_repo, str(main_repo)) == 0
 
     def test_unresolvable_dash_c_variable_denied(self, monkeypatch, capsys, two_repos):
@@ -944,7 +982,7 @@ class TestTargetRepoResolution:
         state = main_repo / ".claude" / "dispatch-active.json"
         state.parent.mkdir(parents=True, exist_ok=True)
         state.write_text(content, encoding="utf-8")
-        assert hook_module.get_active_dispatches(main_repo) == lenient  # 對照：寬鬆讀取不拋例外
+        assert get_active_dispatches(main_repo) == lenient  # 對照：寬鬆讀取不拋例外
         payload = {"tool_name": "Bash", "tool_input": {"command": f"git -C {wt} stash"}, "cwd": str(main_repo)}
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
         monkeypatch.setattr(hook_module, "get_project_root", lambda: main_repo)
@@ -1094,7 +1132,7 @@ class TestTargetRepoResolution:
 
     def test_e1_plain_cd_chain_other_repo_allowed(self, monkeypatch, capsys, two_repos):
         main_repo, other = two_repos
-        command = f"cd {other} && git stash create"
+        command = f"cd {other} && git stash"
         assert _run_target_hook(monkeypatch, command, main_repo, str(main_repo)) == 0
 
     def test_resolution_result_logged(self, monkeypatch, caplog, two_repos):
@@ -1108,6 +1146,81 @@ class TestTargetRepoResolution:
             )
         assert code == 0
         assert any("目標 repo 解析" in r.getMessage() for r in caplog.records)
+
+
+class TestResolveRevParsePathsOldGit:
+    """3.6.0-W1-259：目標 repo 解析不依賴 --path-format=absolute（git 2.31+）。"""
+
+    @staticmethod
+    def _fake_old_git(outputs: dict, seen: list):
+        """模擬 git 2.30：不認得的 --xxx 選項原樣印成一行（rc=0）。"""
+        import subprocess
+
+        def fake_run(cmd, *a, **kw):
+            seen.append(cmd)
+            base = cmd[cmd.index("-C") + 1]
+            args = cmd[cmd.index("rev-parse") + 1:]
+            lines = [outputs[base].get(arg, arg) for arg in args]
+            return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(lines) + "\n", stderr="")
+
+        return fake_run
+
+    def test_old_git_option_literal_line_not_misaligned(self, monkeypatch, tmp_path):
+        seen: list = []
+        outputs = {
+            "/r": {"--show-toplevel": "/r", "--git-common-dir": ".git"},
+            "/w": {"--show-toplevel": "/w", "--git-common-dir": "/r/.git"},
+        }
+        monkeypatch.setattr(hook_module.subprocess, "run", self._fake_old_git(outputs, seen))
+        logger = logging.getLogger("t")
+        assert hook_module._classify_target("/r", Path("/r"), "/", logger) == ("main", None)
+        # linked worktree：舊實作在此被判為主 repo（兩邊第 0 行同為選項字面）
+        assert hook_module._classify_target("/w", Path("/r"), "/", logger) == ("linked", "/w")
+        assert all("--path-format=absolute" not in c for c in seen)
+
+    def test_relative_common_dir_resolved_against_dash_c_dir(self, tmp_path):
+        repo = _init_repo(tmp_path / "repo")
+        paths = hook_module._resolve_rev_parse_paths(
+            str(repo), "--show-toplevel", "--git-common-dir"
+        )
+        assert [os.path.realpath(p) for p in paths] == [
+            os.path.realpath(repo), os.path.realpath(repo / ".git")
+        ]
+
+    def test_wrong_line_count_is_failure(self, monkeypatch, tmp_path):
+        import subprocess
+
+        def fake_run(cmd, *a, **kw):
+            return subprocess.CompletedProcess(cmd, 0, stdout="x\ny\nz\n", stderr="")
+
+        monkeypatch.setattr(hook_module.subprocess, "run", fake_run)
+        assert hook_module._resolve_rev_parse_paths(
+            str(tmp_path), "--show-toplevel", "--git-common-dir"
+        ) is None
+
+    @pytest.mark.parametrize("failure", ["timeout", "rc"])
+    def test_resolution_failure_fails_closed_and_still_denies(
+        self, monkeypatch, capsys, two_repos, failure
+    ):
+        """E2 正向對照：判定失敗（git 逾時、rc 非 0）時落在阻擋一側，
+        且主 repo 的 git stash 仍被擋、其他 repo 在解析成功時仍放行。"""
+        import subprocess
+
+        main_repo, other = two_repos
+        # 對照：解析正常時，其他 repo 放行、主 repo 阻擋
+        assert _run_target_hook(monkeypatch, f"git -C {other} stash", main_repo, str(main_repo)) == 0
+        assert _run_target_hook(monkeypatch, f"git -C {main_repo} stash", main_repo, "/") == 2
+
+        def fake_run(cmd, *a, **kw):
+            if "rev-parse" in cmd:
+                if failure == "timeout":
+                    raise subprocess.TimeoutExpired(cmd="git", timeout=5)
+                return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="boom")
+            return real_run(cmd, *a, **kw)
+
+        real_run = subprocess.run
+        monkeypatch.setattr(hook_module.subprocess, "run", fake_run)
+        assert _run_target_hook(monkeypatch, f"git -C {other} stash", main_repo, str(main_repo)) == 2
 
 
 class TestRunRevParseTimeoutLogging:
@@ -1288,3 +1401,110 @@ class TestGitStatusFailureFailClosed:
             hook_module, "get_uncommitted_files_strict", lambda cwd=None: []
         )
         assert main() == 0
+
+
+# ============================================================================
+# 3.12.0-W1-895：未提交變更依命令目標 checkout 判定，不只看 session 所在 checkout
+# ============================================================================
+
+
+_OTHER_CHECKOUT_FORMS = {
+    "dash_c": "git -C {target} reset --hard",
+    "dash_c_quoted": 'git -C "{target}" reset --hard',
+    "dash_c_relative": "git -C {relative} reset --hard",
+    "subshell": "(cd {target} && git reset --hard)",
+    "cd_and": "cd {target} && git reset --hard",
+    "cd_semicolon": "cd {target}; git reset --hard",
+}
+
+
+def _checkout_pair(tmp_path, dirty: str):
+    """主 repo 與它的 linked worktree；dirty 指定哪些 checkout 有未提交變更。"""
+    main_repo = _init_repo(tmp_path / "main")
+    wt = TestTargetRepoResolution._add_worktree(main_repo, tmp_path / "wt")
+    for name, root in (("main", main_repo), ("wt", wt)):
+        if name in dirty.split("+"):
+            (root / "f.txt").write_text("dirty\n")
+    return main_repo, wt
+
+
+def _checked_line(root: Path) -> str:
+    return f"被檢查的 checkout：{os.path.realpath(root)}"
+
+
+class TestDirtyCheckFollowsCommandTarget:
+    @pytest.mark.parametrize("form", _OTHER_CHECKOUT_FORMS)
+    @pytest.mark.parametrize("session, target", [("wt", "main"), ("main", "wt")])
+    def test_wipe_of_dirty_other_checkout_denied(
+        self, monkeypatch, capsys, tmp_path, form, session, target
+    ):
+        main_repo, wt = _checkout_pair(tmp_path, dirty=target)
+        roots = {"main": main_repo, "wt": wt}
+        command = _OTHER_CHECKOUT_FORMS[form].format(
+            target=roots[target], relative=os.path.relpath(roots[target], roots[session])
+        )
+        assert _run_target_hook(monkeypatch, command, main_repo, str(roots[session])) == 2
+        assert _checked_line(roots[target]) in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "git -C {main} stash",
+            "git -C {main} checkout -- .",
+            "git -C {main} clean -fd",
+            "git -C {main} restore .",
+            "git -C {wt} reset --hard && git -C {main} reset --hard",
+        ],
+    )
+    def test_other_operations_and_both_checkouts_denied(
+        self, monkeypatch, capsys, tmp_path, template
+    ):
+        main_repo, wt = _checkout_pair(tmp_path, dirty="main")
+        command = template.format(main=main_repo, wt=wt)
+        assert _run_target_hook(monkeypatch, command, main_repo, str(wt)) == 2
+        assert _checked_line(main_repo) in capsys.readouterr().err
+
+    @pytest.mark.parametrize("form", _OTHER_CHECKOUT_FORMS)
+    def test_both_clean_other_checkout_allowed_silently(
+        self, monkeypatch, capsys, tmp_path, form
+    ):
+        """目標是另一個乾淨且無派發綁定的 checkout：走既有的提前放行分支，不印訊息。"""
+        main_repo, wt = _checkout_pair(tmp_path, dirty="")
+        command = _OTHER_CHECKOUT_FORMS[form].format(
+            target=main_repo, relative=os.path.relpath(main_repo, wt)
+        )
+        assert _run_target_hook(monkeypatch, command, main_repo, str(wt)) == 0
+        assert capsys.readouterr().err == ""
+
+    def test_both_clean_own_checkout_warns_with_checked_checkout(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        main_repo, wt = _checkout_pair(tmp_path, dirty="")
+        assert _run_target_hook(monkeypatch, "git reset --hard", main_repo, str(wt)) == 0
+        err = capsys.readouterr().err
+        assert "[提醒]" in err
+        assert _checked_line(wt) in err
+
+    def test_target_status_failure_denied_with_reason(self, monkeypatch, capsys, tmp_path):
+        main_repo, wt = _checkout_pair(tmp_path, dirty="")
+        (main_repo / ".git" / "index").write_bytes(b"corrupt")
+        command = f"git -C {main_repo} reset --hard"
+        assert _run_target_hook(monkeypatch, command, main_repo, str(wt)) == 2
+        err = capsys.readouterr().err
+        assert "git status 執行失敗（原因：" in err
+        assert _checked_line(main_repo) in err
+
+    @pytest.mark.parametrize("dirty, expected", [("", 0), ("wt", 2)])
+    def test_nonexistent_target_follows_session_checkout(
+        self, monkeypatch, capsys, tmp_path, dirty, expected
+    ):
+        main_repo, wt = _checkout_pair(tmp_path, dirty=dirty)
+        command = f"git -C {tmp_path / 'nope'} reset --hard"
+        assert _run_target_hook(monkeypatch, command, main_repo, str(wt)) == expected
+
+    def test_undecided_target_noted(self, monkeypatch, capsys, tmp_path):
+        main_repo, wt = _checkout_pair(tmp_path, dirty="wt")
+        assert _run_target_hook(monkeypatch, 'git -C "$R" reset --hard', main_repo, str(wt)) == 2
+        err = capsys.readouterr().err
+        assert _checked_line(wt) in err
+        assert "判不出命令的目標目錄" in err

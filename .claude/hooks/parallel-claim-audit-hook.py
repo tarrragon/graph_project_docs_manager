@@ -50,6 +50,7 @@ from lib import (
     extract_version_from_ticket_id,
     extract_wave_from_ticket_id,
 )
+from lib.hook_ticket import wave_from_frontmatter
 
 # 匹配 `ticket track claim <id>`（容許前後管線、選項）
 _CLAIM_RE = re.compile(r"\bticket\s+track\s+claim\s+(\S+)")
@@ -97,6 +98,13 @@ def _claim_transition_verdict(tool_result, command: str, logger) -> Optional[boo
     )
 
 
+def _strip_reminder_lines(text: str) -> str:
+    """移除 claim 提醒行（[提醒] 開頭）；其列出的路徑可能含 error 等失敗字樣。"""
+    return "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("[提醒]")
+    )
+
+
 def is_claim_successful(tool_result, command: Optional[str] = None, logger=None) -> bool:
     """判斷 claim 是否成功。
 
@@ -120,9 +128,9 @@ def is_claim_successful(tool_result, command: Optional[str] = None, logger=None)
         return True
     if AUTO_COMMIT_WARNING_MARK in str(tool_result.get("stderr", "")):
         return True
-    combined = "{}\n{}".format(
+    combined = _strip_reminder_lines("{}\n{}".format(
         tool_result.get("stdout", ""), tool_result.get("stderr", "")
-    ).lower()
+    )).lower()
     failure_markers = (
         "already claimed",
         "not found",
@@ -153,8 +161,8 @@ def build_same_wave_snapshot(ticket_id: str, project_root: Path, logger):
         if frontmatter.get("status") != "in_progress":
             continue
         fid = frontmatter.get("id", ticket_file.stem)
-        # wave 比對：以 ticket_id 推導的 wave 為準
-        if wave is not None and extract_wave_from_ticket_id(str(fid)) != wave:
+        # wave 比對：讀票的 wave 欄位，缺席時退回舊格式票號
+        if wave is not None and wave_from_frontmatter(frontmatter, str(fid)) != wave:
             continue
         who = frontmatter.get("who")
         current_owner = who.get("current") if isinstance(who, dict) else who

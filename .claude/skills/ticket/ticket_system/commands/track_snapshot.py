@@ -35,6 +35,7 @@ from ticket_system.lib.constants import (
 )
 from ticket_system.lib.paths import get_ticket_state_root
 from ticket_system.lib.ticket_loader import list_tickets
+from ticket_system.lib.ticket_validator import wave_from_frontmatter
 
 VERSION_PATTERN = re.compile(r"^v(\d+\.\d+\.\d+)$")
 
@@ -223,8 +224,8 @@ def _print_pending_summary(versions: List[str]) -> None:
         found = True
         wave_counts = {}
         for t in pending:
-            parts = t.get("id", "").split("-")
-            wave = parts[1] if len(parts) >= 2 else "?"
+            number = wave_from_frontmatter(t, t.get("id") or "")
+            wave = f"W{number}" if number is not None else "?"
             wave_counts[wave] = wave_counts.get(wave, 0) + 1
         summary = " | ".join(f"{w}: {c}" for w, c in sorted(wave_counts.items()))
         print(f"  v{version}: {summary}")

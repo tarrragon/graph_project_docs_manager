@@ -16,7 +16,7 @@ import re
 import sys
 import tomllib
 from pathlib import Path
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 
 from lib.skill_case_guard import warn_skill_md_case_mismatch
 from lib.sync_exclude_manifest import load_sync_skills_config
@@ -40,6 +40,8 @@ _METADATA_VERSION_RE = re.compile(r"^[ \t]+version:\s*(\S+)", re.MULTILINE)
 # 部分第三方 skill 的 frontmatter schema 與本專案慣例不同，仍以此欄位表示
 # 版本（如 `impeccable` skill）。
 _TOPLEVEL_VERSION_RE = re.compile(r"^version:\s*(\S+)", re.MULTILINE)
+# frontmatter 頂層的 metadata 鍵（不論寫法能否讀出 version），外部格式判定用。
+_METADATA_KEY_RE = re.compile(r"^metadata[ \t]*:", re.MULTILINE)
 
 
 def _extract_changelog_version(skill_dir: Path) -> str | None:
@@ -125,6 +127,36 @@ def replace_frontmatter_metadata_version(text: str, new_version: str) -> str:
     return "---" + new_front + text[end:]
 
 
+def read_skill_version_authority(text: str) -> tuple[str | None, bool]:
+    """讀 SKILL.md 的權威版號，回傳 (版號, 是否為外部格式)。
+
+    - 有 frontmatter `metadata.version`：本專案格式，權威即此欄位
+    - 無 `metadata.version`、有 frontmatter 頂層 `version:`：外部格式（發佈庫中
+      第三方來源的 skill，如 impeccable），頂層欄位即權威；衍生住址不屬該格式
+      的契約，檢查端不比對、也不要求 CHANGELOG
+    - 兩者皆無：(None, False)，由檢查端列為缺權威
+
+    extract_skill_versions 與 check_skill_versions 共用本函式，兩者對同一份
+    SKILL.md 讀到的權威一致。
+    """
+    version = extract_frontmatter_metadata_version(text)
+    if version:
+        return version, False
+    if not text.startswith("---"):
+        return None, False
+    end = text.find("\n---", 3)
+    if end == -1:
+        return None, False
+    front = text[3:end]
+    # 外部格式須有正面訊號：frontmatter 完全沒有 metadata 鍵。有 metadata 鍵卻
+    # 讀不出 version（CRLF、行內寫法、註解、區塊內空行）屬本專案格式的讀取失敗，
+    # 回報缺權威（紅燈），不得當成外部格式而整個跳過檢查。
+    if _METADATA_KEY_RE.search(front):
+        return None, False
+    m = _TOPLEVEL_VERSION_RE.search(front)
+    return (m.group(1), True) if m else (None, False)
+
+
 def extract_skill_versions(skills_dir: Path) -> dict[str, str]:
     """掃描 skills/*/ 提取各 skill 的版本號。
 
@@ -133,16 +165,15 @@ def extract_skill_versions(skills_dir: Path) -> dict[str, str]:
     版本無關的 `os.scandir` 判準告警大小寫不符項——即使該版本的 glob 折疊
     命中，仍讓維護者知道檔名不精確、日後換掃描實作可能再度漏收。
 
-    四層優先序：
-      1. SKILL.md frontmatter 巢狀的 `metadata.version`——skill 版號的唯一
-         權威來源。skill-sync 的版號讀取與 sync-claude-pull 的版號衝突解決
-         都以它為準；此處若改讀其他住址，住址之間一旦分歧，同一個 skill
-         在兩邊會顯示不同版號
+    三層優先序：
+      1. 權威版號（read_skill_version_authority，與 check_skill_versions 共用）：
+         frontmatter 巢狀的 `metadata.version`；缺漏時為外部格式的 frontmatter
+         頂層 `version:`。skill-sync 的版號讀取與 sync-claude-pull 的版號衝突
+         解決都以 `metadata.version` 為準；此處若改讀其他住址，住址之間一旦
+         分歧，同一個 skill 在兩邊會顯示不同版號
       2. 同目錄 CHANGELOG.md 最上方 **Version** 條目（衍生住址；只在權威
          欄位缺漏時退回，值應與權威相等，見 find_version_mismatches）
       3. SKILL.md body 內的 **Version**: 行（舊格式，向後相容尚未遷移者）
-      4. SKILL.md frontmatter 頂層 `version:` 欄位（既有 fallback，涵蓋
-         frontmatter schema 與本專案慣例不同的第三方 skill）
 
     參數:
         skills_dir: skills 目錄路徑（如 .claude/skills/ 或 temp_dir/skills/）
@@ -162,14 +193,11 @@ def extract_skill_versions(skills_dir: Path) -> dict[str, str]:
         except (OSError, UnicodeDecodeError):
             continue
 
-        version = extract_frontmatter_metadata_version(text)
+        version, _ = read_skill_version_authority(text)
         if not version:
             version = _extract_changelog_version(skill_md.parent)
         if not version:
             m = _VERSION_LINE_RE.search(text)
-            version = m.group(1) if m else None
-        if not version:
-            m = _TOPLEVEL_VERSION_RE.search(text)
             version = m.group(1) if m else None
 
         if version:
@@ -278,17 +306,21 @@ def _probe_plugin_json(skill_dir: Path) -> _Probe:
     return (version, None) if isinstance(version, str) else (None, "version 欄位缺漏或不是字串")
 
 
+def iter_package_inits(skill_dir: Path) -> Iterator[Path]:
+    """skill 目錄內（略過測試與安裝產物）每個 `__init__.py`，依路徑順序。"""
+    for root, dirs, files in os.walk(skill_dir):
+        dirs[:] = sorted(d for d in dirs if d not in _DUNDER_SKIP_DIRS)
+        if "__init__.py" in files:
+            yield Path(root) / "__init__.py"
+
+
 def _probe_dunders(skill_dir: Path) -> list[tuple[str, _Probe]]:
     """skill 目錄內（略過測試與安裝產物）每個 `__init__.py` 的 (住址名, 擷取結果)。
 
     沒有 `__version__` 的 `__init__.py` 不是版號住址，不列入。
     """
     probes: list[tuple[str, _Probe]] = []
-    for root, dirs, files in os.walk(skill_dir):
-        dirs[:] = sorted(d for d in dirs if d not in _DUNDER_SKIP_DIRS)
-        if "__init__.py" not in files:
-            continue
-        init = Path(root) / "__init__.py"
+    for init in iter_package_inits(skill_dir):
         location = f"{LOC_DUNDER}（{init.relative_to(skill_dir).as_posix()}）"
         text, err = _read_text(init)
         if err:
@@ -336,7 +368,9 @@ def check_skill_versions(skills_dir: Path) -> VersionCheck:
         if err:
             result.skipped.append(SkippedLocation(skill, "SKILL.md", err))
             continue
-        authority = extract_frontmatter_metadata_version(text)
+        authority, external = read_skill_version_authority(text)
+        if external:
+            continue  # 外部格式：頂層 version 即權威，衍生住址不屬其契約
         if authority is None:
             result.missing_authority.append(skill)
         for location, (value, reason) in _probe_all(skill_dir, text):
@@ -365,7 +399,7 @@ def format_version_check_failure(check: VersionCheck) -> str:
         "處置：以 metadata.version 為準，補齊衍生住址——CHANGELOG 首條 **Version**、"  # i18n-exempt
         "pyproject.toml [project].version、__version__、.claude-plugin/plugin.json version。",  # i18n-exempt
         "sync-pull 自動解版號衝突後只改 metadata.version，也會出現這種分歧，處置相同。",  # i18n-exempt
-        "規則見 .claude/skills/skill-design-guide/references/writing-the-body.md〈版號規則：合併時才取號〉。",  # i18n-exempt
+        "規則見 .claude/skills/skill-design-guide/references/writing-the-body.md〈版號規則：發版時一次取號〉。",  # i18n-exempt
     ]
     return "\n".join(lines)
 

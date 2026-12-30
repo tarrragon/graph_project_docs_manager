@@ -731,6 +731,9 @@ def _resolve_content_file(args: argparse.Namespace) -> bool:
         if content is None:
             _sys.stderr.write("[ERROR] 需提供 content 位置參數或 --content-file 擇一\n")
             return False
+        if not content.strip():
+            _sys.stderr.write("[ERROR] content 為空或僅空白，拒絕寫入\n")
+            return False
         return True
     if content is not None:
         _sys.stderr.write("[ERROR] content 位置參數與 --content-file 不可同時使用\n")
@@ -745,6 +748,37 @@ def _resolve_content_file(args: argparse.Namespace) -> bool:
         _sys.stderr.write(f"[ERROR] --content-file {content_file} 內容為空或僅空白，拒絕寫入\n")
         return False
     return True
+
+
+NOW_PLACEHOLDER = "@now@"
+
+# 反引號片段排在前面：先整段吃掉，片段內的佔位符就不會被第二個分支比中
+_CODE_SPAN_OR_NOW = re.compile(rf"`[^`\n]*`|{re.escape(NOW_PLACEHOLDER)}")
+
+
+def _substitute_now(content: str, timestamp: str) -> tuple[str, int, int]:
+    """把程式碼標記外的 @now@ 換成 timestamp。
+
+    Returns:
+        (新內容, 代入數, 保留數)；保留數是結果中仍存在的佔位符個數。
+    """
+    from ticket_system.lib.section_locator import fenced_line_flags
+
+    replaced = 0
+
+    def _swap(match: re.Match) -> str:
+        nonlocal replaced
+        if match.group(0) != NOW_PLACEHOLDER:
+            return match.group(0)
+        replaced += 1
+        return timestamp
+
+    lines = content.split("\n")
+    result = "\n".join(
+        line if fenced else _CODE_SPAN_OR_NOW.sub(_swap, line)
+        for line, fenced in zip(lines, fenced_line_flags(lines))
+    )
+    return result, replaced, result.count(NOW_PLACEHOLDER)
 
 
 def _execute_append_log_locked(args: argparse.Namespace, version: str) -> int:
@@ -801,8 +835,15 @@ def _execute_append_log_locked(args: argparse.Namespace, version: str) -> int:
     if not status_ok or not section_valid:
         return 2 if not status_ok else 1
 
-    # 取得內容
-    content = args.content
+    # 取得內容。佔位符須在 H2 降級與 --replace 的覆寫比對之前代入，
+    # 之後的每一步看到的都是實際寫入的文字；timestamp 同時供結尾確認訊息使用
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    content, replaced_count, kept_count = _substitute_now(args.content, timestamp)
+    if replaced_count or kept_count:
+        print(
+            f"[append-log] 時刻佔位符 {NOW_PLACEHOLDER}：代入 {replaced_count} 處為 "
+            f"{timestamp}，保留 {kept_count} 處（在程式碼標記內）"
+        )
 
     # 偵測寫入 Schema 章節時內容含 ## H2 標題
     # (stderr warning) + 方案 B（自動降級 H2 → H3 源頭阻斷）
@@ -832,10 +873,9 @@ def _execute_append_log_locked(args: argparse.Namespace, version: str) -> int:
         print(format_error(ErrorMessages.BODY_CONTENT_NOT_FOUND, ticket_id=args.ticket_id))
         return 1
 
-    # 生成時間戳（供下方確認訊息使用）
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-
     new_entry = f"\n{content}"
+    # --replace 移除人寫 H3 且已帶理由時的 (命令標籤, 理由, 被刪項目)
+    confirmed_drop = None
 
     if match is None or not match.found:
         # 白名單合法但 body 缺失的 Schema 章節 → 於 canonical 順序位置
@@ -870,6 +910,17 @@ def _execute_append_log_locked(args: argparse.Namespace, version: str) -> int:
             # 只覆寫人寫部分：CLI 自動產生的內容（Context Bundle 抽取區塊、
             # 派發日誌、Commit 規範、查重紀錄）一律保留
             auto_block, managed_texts, human_titles = _split_generated_content(section_content)
+            # fixed_schema（set-exit-status / set-completion-info）每次都是整章重寫，不檢查
+            if not getattr(args, "fixed_schema", False):
+                from ticket_system.lib import overwrite_guard
+
+                items = overwrite_guard.dropped_h3_titles(section_content, human_titles, content)
+                reason = overwrite_guard.normalize_reason(getattr(args, "confirm_drop", None))
+                command = f"append-log --replace（{section}）"
+                if overwrite_guard.refuse_unconfirmed_drop(args.ticket_id, command, items, reason):
+                    return 1
+                if items:
+                    confirmed_drop = (command, reason, items)
             updated_section = header_line
             if auto_block:
                 updated_section += auto_block.rstrip() + "\n\n"
@@ -907,6 +958,11 @@ def _execute_append_log_locked(args: argparse.Namespace, version: str) -> int:
         updated_section = _trim_before_separator(updated_section, body[section_end:])
         new_body = body[:section_start] + updated_section + body[section_end:]
 
+    if confirmed_drop:
+        from ticket_system.lib import overwrite_guard
+
+        new_body = overwrite_guard.append_contract_record(new_body, *confirmed_drop)
+
     # Layer 2：寫回前 idempotent dedupe 重複 Schema H2，避免歷史殘留 placeholder
     # 與當前內容並存造成 acceptance-auditor 誤報（PC-110 同源防護）
     try:
@@ -923,6 +979,9 @@ def _execute_append_log_locked(args: argparse.Namespace, version: str) -> int:
     # 保存
     ticket_path = resolve_ticket_path(ticket, version, args.ticket_id)
     save_ticket(ticket, ticket_path)
+    if confirmed_drop:
+        command, _, items = confirmed_drop
+        overwrite_guard.write_overwrite_log(args.ticket_id, command, len(items), confirmed=True)
 
     # append-log 寫入後 auto-commit ticket md（根因解）。
     # body 即時進 commit 歷史，使三種 git 還原（checkout -- / reset --hard / stash）

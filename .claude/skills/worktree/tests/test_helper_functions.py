@@ -290,6 +290,14 @@ class TestMergeValidatePreconditions:
 class TestCleanupVerifyAllGates:
     """測試 _cleanup_verify_all_gates"""
 
+    @pytest.fixture(autouse=True)
+    def _removal_checks_pass(self, monkeypatch):
+        """假路徑沒有實體 worktree：派發紀錄與被忽略檔檢查回報通過，各案例只受三級閘門左右。"""
+        from ignored_loss import RemovalFindings
+
+        monkeypatch.setattr("cleanup_command._find_losses", lambda path: RemovalFindings([], []))
+        monkeypatch.setattr("cleanup_command._dispatch_not_removable_reason", lambda *args: None)
+
     @patch('cleanup_command._cleanup_check_level2_and_3')
     @patch('cleanup_command._cleanup_check_level1')
     def test_all_gates_pass(self, mock_level1, mock_level2_3, capsys):
@@ -320,7 +328,8 @@ class TestCleanupVerifyAllGates:
 
         assert result == 1
         captured = capsys.readouterr()
-        assert "拒絕" in captured.out or "2" in captured.out
+        assert CleanupMessages.LEVEL1_REJECTED.format(count=2) in captured.out
+        mock_level2_3.assert_not_called()
 
     @patch('cleanup_command._cleanup_check_level2_and_3')
     @patch('cleanup_command._cleanup_check_level1')
@@ -336,3 +345,4 @@ class TestCleanupVerifyAllGates:
         )
 
         assert result == 1
+        mock_level2_3.assert_called_once()

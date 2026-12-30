@@ -16,13 +16,17 @@ git_command_parse 模組單元測試（0.2.1-W3-708）
    - heredoc 內文與引號內容不誤判為真實呼叫
 """
 
+import logging
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from lib.git_command_parse import (
     contains_git_word,
+    find_commit_push_break,
     strip_heredoc_bodies,
     normalize_newlines_to_separators,
     is_literal_pathspec_token,
@@ -1094,3 +1098,105 @@ def test_explain_parse_cause_distinguishes():
     assert "引號" in _gcp.explain_parse_cause(_gcp.PARSE_CAUSE_SCAN_ONLY)
     assert "未閉合引號" in _gcp.explain_parse_cause(_gcp.PARSE_CAUSE_TOKENIZE)
     assert "非命令位置" not in _gcp.explain_parse_cause(_gcp.PARSE_CAUSE_TOKENIZE)
+
+
+class TestMsysDirNormalization:
+    """-C 目錄的 MSYS 形式（/d/x）在 Windows 轉為 X:/x（3.9.0-W1-446）。"""
+
+    @staticmethod
+    def _first(command):
+        return _subs(command, wanted=("status",))[0]
+
+    def test_windows_msys_drive_converted(self, monkeypatch):
+        monkeypatch.setattr(_gcp, "_is_windows", lambda: True)
+        inv = self._first("git -C /d/side/x status")
+        assert inv.dash_c_path == "D:/side/x"
+        assert inv.dash_c_paths == ("D:/side/x",)
+        assert inv.effective_dir == "D:/side/x"
+
+    def test_windows_bare_drive_converted(self, monkeypatch):
+        monkeypatch.setattr(_gcp, "_is_windows", lambda: True)
+        assert self._first("git -C /c status").dash_c_path == "C:/"
+
+    def test_windows_multichar_first_segment_unchanged(self, monkeypatch):
+        # 正向對照：/tmp 首段多字元，不是磁碟機
+        monkeypatch.setattr(_gcp, "_is_windows", lambda: True)
+        assert self._first("git -C /tmp/x status").dash_c_path == "/tmp/x"
+
+    def test_non_windows_unchanged(self, monkeypatch):
+        monkeypatch.setattr(_gcp, "_is_windows", lambda: False)
+        inv = self._first("git -C /d/side/x status")
+        assert inv.dash_c_path == "/d/side/x"
+        assert inv.effective_dir == "/d/side/x"
+
+
+# ===== find_commit_push_break（commit 以分號或換行接 push） =====
+
+
+class TestFindCommitPushBreak:
+    @pytest.mark.parametrize("command", [
+        "git commit -m x; git push",
+        "git commit -m x\ngit push",
+        "git commit -m x; echo rc=$?; git push",
+        "git commit -m x && echo ok; git push",
+        "(git -C /p commit -m x; git push)",
+        "(git commit -m x); git push",
+        "(git commit -m x)\ngit push",
+        "{ git commit -m x; git push; }",
+        'bash -c "git commit -m x; git push"',
+        'bash -c "git commit -m x"; git push',
+        "git commit -m x || exit 1\ngit push",
+        "if git commit -m x; then git push; fi",
+        "env A=1 git -c user.name=a commit -m x; nohup git push",
+        "git commit -m x; git commit -m y && git push",
+        "git commit -m \"$(cat <<'EOF'\nsubject\nEOF\n)\"\ngit push",
+        "git commit -F - <<EOF\nbody\nEOF\ngit push",
+        "echo `git commit -m x; git push`",
+    ])
+    def test_break_detected(self, command):
+        assert find_commit_push_break(command) == ";"
+
+    def test_parse_failure_logged_to_given_logger(self, caplog):
+        """守衛傳入自己的 logger 時，切分失敗的日誌寫到該 logger，不寫到本模組的。"""
+        command = 'git commit -m "x && git push'
+        with caplog.at_level("INFO"):
+            assert find_commit_push_break(command, logging.getLogger("guard-under-test")) is None
+            assert find_commit_push_break(command) is None
+        names = [r.name for r in caplog.records if "commit_push_break check skipped" in r.getMessage()]
+        assert len(names) == 2
+        assert names[0] == "guard-under-test"
+        assert names[1] != "guard-under-test"
+
+    @pytest.mark.parametrize("command", [
+        "git commit -m x && git push",
+        "git commit -m x && echo ok && git push",
+        "git commit -m x && git push; echo done",
+        "git commit -m x && git push; git push",
+        "git commit -m x &&\ngit push",
+        "git commit -m x && \\\ngit push",
+        "git commit -m x && (\ngit push\n)",
+        "git commit -m x && (git push)",
+        "git commit -m x && echo $(git push)",
+        "(git commit -m x\n) && git push",
+        "{ git commit -m x; } && git push",
+        "git commit -m x 2>&1 | tail -3 && git push",
+        "git commit -m x & git push",
+        'bash -c "git commit -m x && git push"',
+        'git commit -m "a; git push"',
+        "git commit -F - <<'EOF'\nnote; git push\nEOF",
+        "git commit -m `date` && git push",
+        "git push; git commit -m x",
+        "git push",
+        "git add a && git commit -m x",
+        "git merge f; git push",
+        "ticket track commit T -m x -- a; git push",
+        "git commit -m x # ; git push",
+        "",
+    ])
+    def test_no_break(self, command):
+        assert find_commit_push_break(command) is None
+
+    def test_unparseable_returns_none_and_logs(self, caplog):
+        with caplog.at_level("INFO", logger="git_command_parse"):
+            assert find_commit_push_break('git commit -m "x; git push') is None
+        assert "commit_push_break" in caplog.text

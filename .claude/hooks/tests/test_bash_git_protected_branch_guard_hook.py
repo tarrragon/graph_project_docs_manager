@@ -920,8 +920,19 @@ class TestParseCommitPathspec:
 # 語法」（fail-closed）與「純粹無法解析的字面路徑」（維持 fail-open）。
 
 
+def _assert_reminds_and_push_denied(monkeypatch, capsys, command):
+    """看不出目標：放行並提醒；同一命令接 git push 時擋下。"""
+    for text, denied in ((command, False), (command + " && git push", True)):
+        exit_code, out = _run_main(
+            monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": text}})
+        assert exit_code == 0
+        hso = json.loads(out)["hookSpecificOutput"]
+        assert (hso.get("permissionDecision") == "deny") is denied
+        assert ("看不出 git commit" in hso.get("additionalContext", "")) is not denied
+
+
 class TestShellExpansionFailClosed:
-    def test_dollar_variable_c_target_denied(self, monkeypatch, capsys, tmp_path):
+    def test_dollar_variable_c_target_reminds(self, monkeypatch, capsys, tmp_path):
         """PM 實測案例：git -C $T add x && git -C $T commit 應被攔截。"""
         host = tmp_path / "host"
         host.mkdir()
@@ -929,43 +940,39 @@ class TestShellExpansionFailClosed:
         monkeypatch.setattr(hook_module, "get_project_root", lambda: host)
 
         command = 'git -C $T add x && git -C $T commit -m "msg"'
-        exit_code, out = _run_main(
-            monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": command}}
-        )
-        assert exit_code == 0
-        payload = json.loads(out)
-        hso = payload["hookSpecificOutput"]
-        assert hso["permissionDecision"] == "deny"
-        assert "$T" in hso["permissionDecisionReason"]
-        assert "無法" in hso["permissionDecisionReason"]
+        _assert_reminds_and_push_denied(monkeypatch, capsys, command)
 
-    def test_backtick_command_substitution_denied(self, monkeypatch, capsys, tmp_path):
+    def test_backtick_command_substitution_reminds(self, monkeypatch, capsys, tmp_path):
         host = tmp_path / "host"
         host.mkdir()
         _init_git_repo(host)
         monkeypatch.setattr(hook_module, "get_project_root", lambda: host)
 
         command = 'git -C `pwd`/repo commit -m "msg"'
-        exit_code, out = _run_main(
-            monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": command}}
-        )
-        assert exit_code == 0
-        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        _assert_reminds_and_push_denied(monkeypatch, capsys, command)
 
-    def test_tilde_expansion_denied(self, monkeypatch, capsys, tmp_path):
+    def test_tilde_target_judged_after_home_expansion(self, monkeypatch, capsys, tmp_path):
         host = tmp_path / "host"
         host.mkdir()
         _init_git_repo(host)
         monkeypatch.setattr(hook_module, "get_project_root", lambda: host)
 
-        command = 'git -C ~/project/blog commit -m "msg"'
-        exit_code, out = _run_main(
-            monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": command}}
-        )
-        assert exit_code == 0
-        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        repo = tmp_path / "home" / "repo"
+        repo.mkdir(parents=True)
+        _init_git_repo(repo, branch="main")
+        _stage_file(repo, "a.py")
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        command = 'git -C ~/repo commit -m "msg"'
+        _, out = _run_main(
+            monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": command}})
+        hso = json.loads(out)["hookSpecificOutput"]
+        assert hso["permissionDecision"] == "deny"
+        assert "a.py" in hso["permissionDecisionReason"]
+        # 展開後沒有違規不算證明安全：照看不出目標處理
+        subprocess.run(["git", "-C", str(repo), "switch", "-q", "-c", "feat"], check=True)
+        _assert_reminds_and_push_denied(monkeypatch, capsys, command)
 
-    def test_subshell_cd_dollar_variable_denied(self, monkeypatch, capsys, tmp_path):
+    def test_subshell_cd_dollar_variable_reminds(self, monkeypatch, capsys, tmp_path):
         """子 shell cd 形式的變數目標同樣受偵測。"""
         host = tmp_path / "host"
         host.mkdir()
@@ -973,11 +980,7 @@ class TestShellExpansionFailClosed:
         monkeypatch.setattr(hook_module, "get_project_root", lambda: host)
 
         command = '(cd $T && git commit -m "msg")'
-        exit_code, out = _run_main(
-            monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": command}}
-        )
-        assert exit_code == 0
-        assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+        _assert_reminds_and_push_denied(monkeypatch, capsys, command)
 
     def test_nonexistent_literal_absolute_path_still_allowed(self, monkeypatch, capsys, tmp_path):
         """acceptance 3：不存在的字面絕對路徑（不含展開語法）維持放行。"""
@@ -996,20 +999,20 @@ class TestShellExpansionFailClosed:
     def test_host_repo_shell_expansion_target_documented_residual(
         self, monkeypatch, capsys, tmp_path
     ):
-        """已知殘留限制（非 bug）：即使變數實際展開後等於本專案路徑，hook
-        無法在 PreToolUse 時機得知這件事（os.environ 不含 Bash 工具持久 shell
-        的變數賦值），仍會 fail-closed。此測試記錄該限制存在，而非驗證
-        「不受影響」——見 ticket Solution「殘留清單」。
+        """同命令以字面值賦值一次的變數目標依賦值結果判定（3.11.0-W1-812）。
+
+        指向本專案時放行；跨 Bash 呼叫的變數（命令內無賦值）仍 fail-closed。
         """
-        host_root = str(hook_module.get_project_root())
-        command = f'T={host_root}; git -C $T commit -m "msg"'
+        host = tmp_path / "host"
+        host.mkdir()
+        _init_git_repo(host)
+        monkeypatch.setattr(hook_module, "get_project_root", lambda: host)
+        command = f'T={host}; git -C $T commit -m "msg"'
         exit_code, out = _run_main(
             monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": command}}
         )
         assert exit_code == 0
-        # 即使 $T 語意上等於 host_root，字面字串仍含 '$'，一律 fail-closed。
-        payload = json.loads(out)
-        assert payload["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert out.strip() == ""
 
     def test_variable_in_commit_message_not_c_target_unaffected(
         self, monkeypatch, capsys, tmp_path
@@ -1024,6 +1027,197 @@ class TestShellExpansionFailClosed:
         )
         assert exit_code == 0
         assert out.strip() == ""
+
+
+# ============================================================================
+# 3.11.0-W1-812：同命令字面賦值解析目標 repo
+# ============================================================================
+
+
+class TestLiteralAssignmentTarget:
+    @pytest.fixture
+    def repos(self, monkeypatch, tmp_path):
+        made = {}
+        for name, branch in (("host", "main"), ("feat", "feat/x"), ("other", "main")):
+            repo = tmp_path / name
+            repo.mkdir()
+            _init_git_repo(repo, branch=branch)
+            made[name] = repo
+        monkeypatch.setattr(hook_module, "get_project_root", lambda: made["host"])
+        made["tmp"] = tmp_path
+        return made
+
+    def _reason(self, monkeypatch, capsys, command: str, repos):
+        """回傳 deny 理由；放行時回傳 None。"""
+        command = command.format(**{k: str(v) for k, v in repos.items()})
+        exit_code, out = _run_main(
+            monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": command}}
+        )
+        assert exit_code == 0
+        if not out.strip():
+            return None
+        hso = json.loads(out)["hookSpecificOutput"]
+        assert hso["permissionDecision"] == "deny"
+        return hso["permissionDecisionReason"]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "W={feat}; git -C $W commit -m x",
+            "W={feat}; git -C ${{W}} commit -m x",
+            'W="{feat}"; git -C "$W" commit -m x',
+            "W={feat}; (cd $W && git commit -m x)",
+            'W={feat}; (cd "$W" && git commit -m x)',
+            "M={tmp}; W=$M/feat; git -C $W commit -m x",
+            "W={feat}; git -C $W add a.py && git -C $W commit -m x",
+        ],
+    )
+    def test_feature_branch_target_allowed(self, monkeypatch, capsys, repos, command):
+        assert self._reason(monkeypatch, capsys, command, repos) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "W={other}; git -C $W commit -m x",
+            "W={other}; (cd $W && git commit -m x)",
+        ],
+    )
+    def test_protected_branch_target_denied_as_protected(
+        self, monkeypatch, capsys, repos, command
+    ):
+        _stage_file(repos["other"], "a.py")
+        reason = self._reason(monkeypatch, capsys, command, repos)
+        assert "保護分支寫入被阻止（跨專案" in reason
+        assert "a.py" in reason
+        assert "無法靜態解析" not in reason
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "W={other}; git -C $W add a.py && git -C $W commit -m x",
+            "W={other}; git -C ${{W}} add a.py && git -C $W commit -m x",
+            "W={other}; git -C {other} add a.py && git -C $W commit -m x",
+        ],
+    )
+    def test_add_in_same_command_still_counted(self, monkeypatch, capsys, repos, command):
+        reason = self._reason(monkeypatch, capsys, command, repos)
+        assert "a.py" in reason
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git -C $W commit -m x",
+            "W={feat}; W={other}; git -C $W commit -m x",
+            "W=$(echo {feat}); git -C $W commit -m x",
+            "git -C $W commit -m x; W={feat}",
+            "false || W={feat}; git -C $W commit -m x",
+            "for W in {feat}; do git -C $W commit -m x; done",
+            "export W={feat}; git -C $W commit -m x",
+            "W={feat} git -C $W commit -m x",
+            "W={feat}; bash -c 'git -C $W commit -m x'",
+            "W={tmp}/absent; git -C $W commit -m x",
+            "W=feat; git -C $W commit -m x",
+            "W={feat}; git -C $W -C {other} commit -m x",
+            "W={feat}; git -C $W --git-dir={other}/.git commit -m x",
+            "W={feat}; (cd $W && git --work-tree {other} --git-dir {other}/.git commit -m x)",
+            "ln -s {other} {tmp}/late; W={tmp}/late; git -C $W commit -m x",
+        ],
+    )
+    def test_uncertain_value_reminds(self, monkeypatch, capsys, repos, command):
+        command = command.format(**{k: str(v) for k, v in repos.items()})
+        _assert_reminds_and_push_denied(monkeypatch, capsys, command)
+
+    @pytest.mark.parametrize("quote", ["'", '"'])
+    @pytest.mark.parametrize("name", ["other", "a b"])
+    def test_quoted_subshell_cd_target_denied(self, monkeypatch, capsys, repos, quote, name):
+        repo = repos["tmp"] / name
+        if not repo.exists():
+            repo.mkdir()
+            _init_git_repo(repo, branch="main")
+        _stage_file(repo, "a.py")
+        command = f"(cd {quote}{repo}{quote} && git commit -m x)"
+        assert "a.py" in self._reason(monkeypatch, capsys, command, {})
+
+    @pytest.mark.parametrize("result", [None, []])
+    def test_literal_target_denied_without_proof(self, monkeypatch, capsys, repos, result):
+        """證明不負責偵測：共用函式看不到這次提交時，字面目標照樣擋下。"""
+        _stage_file(repos["other"], "a.py")
+        monkeypatch.setattr(hook_module, "git_targets", lambda *args: result)
+        for command in ("git -C {other} commit -m x", "(cd {other} && git commit -m x)"):
+            assert "a.py" in self._reason(monkeypatch, capsys, command, repos)
+
+    def test_existing_symlink_to_protected_repo_denied(self, monkeypatch, capsys, repos):
+        (repos["tmp"] / "link").symlink_to(repos["other"])
+        _stage_file(repos["other"], "a.py")
+        reason = self._reason(
+            monkeypatch, capsys, "W={tmp}/link; git -C $W commit -m x", repos
+        )
+        assert "a.py" in reason
+
+    def test_expansion_is_logged(self, monkeypatch, capsys, repos, caplog):
+        import logging
+
+        monkeypatch.setattr(
+            hook_module, "setup_hook_logging", lambda name: logging.getLogger("test-w812")
+        )
+        with caplog.at_level(logging.INFO, logger="test-w812"):
+            self._reason(monkeypatch, capsys, "W={feat}; git -C $W commit -m x", repos)
+        assert f"repo_hint_expanded raw=$W value={repos['feat']}" in caplog.text
+
+
+class TestCommitDecisionTable:
+    """host 為 session 所在 repo；other 與 temp 停在 main，feat 停在功能分支，都有 staged 檔。"""
+
+    @pytest.fixture
+    def places(self, monkeypatch, tmp_path):
+        found = {}
+        for name, branch in (("host", "main"), ("other", "main"), ("a b", "main"), ("feat", "feat/x"),
+                             ("area/temp", "main")):
+            repo = tmp_path / name
+            (repo / "sub").mkdir(parents=True)
+            _init_git_repo(repo, branch=branch)
+            _stage_file(repo, "a.py")
+            subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, check=True)
+            _stage_file(repo, "b.py")
+            found[name.rsplit("/", 1)[-1].replace(" ", "_")] = repo
+        subprocess.run(["git", "branch", "topic"], cwd=found["host"], check=True)
+        monkeypatch.setattr(hook_module, "get_project_root", lambda: found["host"])
+        monkeypatch.setenv("HOOK_TEST_TEMP_ROOT", str(tmp_path / "area"))
+        return found
+
+    @pytest.mark.parametrize("command,expected", [
+        ("cd {other} && git commit -m x", "deny"),
+        ("cd '{a_b}' && git commit -m x", "deny"),
+        ("git -C {feat} commit -m y; git -C {other} commit -m x", "deny"),
+        ("W={other}; git -C ${{W}} add c.py && git -C $W commit -m x; ls", "deny"),
+        ("git -C $W commit -m x; ./push_all.sh", "deny"),
+        ("git -C $W commit -m x; version-release finish", "deny"),
+        ("(cd {host}/sub 2>/dev/null; git checkout -b new)", "deny"),
+        ("cd {host}/sub 2>/dev/null && git checkout -b new", "deny"),
+        ("git checkout topic 2>/dev/null", "deny"),
+        ("git checkout topic 2>&1 | tail -1", "deny"),
+        ("git switch topic 2>&1", "deny"),
+        ("git -C $W commit -m a; git commit -m b", "remind"),
+        ("W={feat}; git -C $W -C {host} commit -m x", "remind"),
+        ("git checkout a.py 2>/dev/null", "allow"),
+        ("git checkout main 2>&1", "allow"),
+        ("cd {feat} && git commit -m x", "allow"),
+        ("cd {feat} || exit 1; git commit -m x", "allow"),
+        ("cd {host}/sub && git commit -m x", "allow"),
+        ("cd {host}/none && git commit -m x", "allow"),
+        ("cd {other}; git commit -m x", "allow"),
+        ("pushd {other} && git commit -m x", "allow"),
+        ("false && W={feat}; git -C $W commit -m x", "allow"),
+        ("git -C {temp} commit -m x", "allow"),
+        ("W={temp}; git -C $W commit -m x", "allow"),
+    ])
+    def test_decision(self, monkeypatch, capsys, places, command, expected):
+        _, out = _run_main(monkeypatch, capsys, {
+            "tool_name": "Bash", "cwd": str(places["host"]),
+            "tool_input": {"command": command.format(**places)}})
+        hso = json.loads(out)["hookSpecificOutput"] if out.strip() else {}
+        got = hso.get("permissionDecision") or ("remind" if "看不出 git commit" in str(hso) else "allow")
+        assert got == expected
 
 
 class TestRedirectionTokenFiltering:
@@ -1345,3 +1539,30 @@ class TestMainCheckoutHeadChange:
         """E1：同一命令，cwd 在主 checkout deny、在 linked worktree allow"""
         assert self._run(monkeypatch, capsys, "git switch -c e1", repos["main"])[0] == "deny"
         assert self._run(monkeypatch, capsys, "git switch -c e1", repos["wt"])[0] == "allow"
+
+    @pytest.fixture
+    def old_git(self, monkeypatch):
+        """模擬 git 2.30：--path-format=absolute 不報錯，把選項原樣印成第一行（rc=0）"""
+        real = hook_module.run_git_command
+
+        def fake(args, cwd=None, timeout=10):
+            ok, out = real([a for a in args if not a.startswith("--path-format")], cwd=cwd, timeout=timeout)
+            if ok and any(a.startswith("--path-format") for a in args):
+                out = "--path-format=absolute\n" + out
+            return ok, out
+
+        monkeypatch.setattr(hook_module, "run_git_command", fake)
+
+    def test_old_git_main_checkout_head_change_still_denied(self, repos, old_git, monkeypatch, capsys):
+        """E2 正向對照：舊版 git 行為下，主 checkout 改 HEAD 仍 deny；linked worktree 仍 allow"""
+        for command in ("git checkout -b feat/new", "git switch --detach", "git checkout feat/x"):
+            assert self._run(monkeypatch, capsys, command, repos["main"])[0] == "deny", command
+        assert self._run(monkeypatch, capsys, "git switch -c e2", repos["wt"])[0] == "allow"
+
+    def test_git_dirs_resolves_relative_output(self, repos):
+        """相對輸出（主 checkout 頂層回 .git）以目錄為基準 resolve，且不傳 --path-format"""
+        main = repos["main"]
+        git_dir, common = hook_module._git_dirs(str(main))
+        assert git_dir == common == str((main / ".git").resolve())
+        wt_dir, wt_common = hook_module._git_dirs(str(repos["wt"]))
+        assert wt_dir != wt_common and wt_common == common

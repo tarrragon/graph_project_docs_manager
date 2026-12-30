@@ -191,6 +191,15 @@ class TestConservativeFallback:
         assert calls[0][-1] == FULL_SKILL_TAIL
         assert "測試子集：套件 skill:demo 退回全套件（子集 0 檔）" in gate_log(repo)
 
+    def test_hooks_zero_selected_files_falls_back_to_full_suite(self, repo):
+        """rules 改動選中 hooks 套件而子集 0 檔：hook 測試會間接讀取這些檔，仍跑全套件。"""
+        branch_with(repo, "rule", ".claude/rules/core/zz-note.md", "n\n")
+        calls = []
+        out = merge(repo, "rule", red_when_collected("hooks/tests/test_h.py", calls))
+        assert not out.ok
+        assert calls[0][:3] == ["uv", "--directory", ".claude/hooks"] and not listed_tests(calls[0])
+        assert "測試子集：套件 hooks 退回全套件（子集 0 檔）" in gate_log(repo)
+
 
 class StubPeriodic:
     """定期全套件替身：blocked 為暫停中套件；error 非 None 時模擬讀不到暫停狀態。"""
@@ -258,6 +267,74 @@ class TestPeriodicDisabledRunsFull:
         assert cmd[-1] == FULL_SKILL_TAIL and not listed_tests(cmd)
 
 
+class TestLibNarrowingFollowsPeriodic:
+    """lib 加選收窄以定期全套件為補償：啟用時不選沒用到被改模組的 skill，停用時全選（對照）。"""
+
+    USER = ".claude/skills/libuser/mod.py"
+
+    @pytest.fixture
+    def lib_repo(self, repo):
+        """libuser 匯入別的 lib 模組，沒有提到 x；回傳 (repo, 改 libuser 的 commit, 再改 x 的 commit)。"""
+        write(repo, self.USER, "from lib.z import w\n")
+        write(repo, ".claude/skills/libuser/tests/test_u.py", "def test_u():\n    pass\n")
+        git(repo, "add", self.USER, ".claude/skills/libuser/tests/test_u.py")
+        git(repo, "commit", "-q", "-m", "libuser")
+        git(repo, "checkout", "-q", "-b", "libch")
+        commits = []
+        for rel, text in ((self.USER, "from lib.z import w, v\n"), (".claude/lib/x.py", "y = 2\n")):
+            write(repo, rel, text)
+            git(repo, "add", rel)
+            git(repo, "commit", "-q", "-m", rel)
+            commits.append(git(repo, "rev-parse", "HEAD"))
+        git(repo, "checkout", "-q", "main")
+        return repo, *commits
+
+    def _libuser_runs(self, repo, base, commits, periodic):
+        """以同一個 gate 依序驗 commits，回傳 libuser 套件實跑次數。"""
+        calls = []
+
+        def run(argv, cwd):
+            calls.append(any("skills/libuser" in a for a in argv))
+            return 0, "1 passed"
+
+        gate = mg.MergeGate(str(repo), run, periodic=periodic)
+        for commit in commits:
+            assert gate(commit, "refs/heads/main", base, 1).passed
+        return sum(calls)
+
+    @pytest.mark.parametrize("periodic, runs", [(StubPeriodic(), 0), (None, 1)], ids=["enabled", "disabled"])
+    def test_selection(self, lib_repo, periodic, runs):
+        repo, user_commit, lib_commit = lib_repo
+        assert self._libuser_runs(repo, user_commit, [lib_commit], periodic) == runs
+
+    @pytest.mark.parametrize("periodic, runs", [(StubPeriodic(), 1), (None, 2)], ids=["enabled", "disabled"])
+    def test_reuse(self, lib_repo, periodic, runs):
+        """重試沿用與首次選擇用同一個判定：停用時，差異只含 x 仍重跑 libuser。"""
+        repo, user_commit, lib_commit = lib_repo
+        assert self._libuser_runs(repo, "main", [user_commit, lib_commit], periodic) == runs
+
+    @pytest.mark.parametrize("periodic", [
+        StubPeriodic({"skill:libuser": {"culprit": "a" * 40}}),
+        StubPeriodic(error=mg.PeriodicStateError("壞檔")),
+    ], ids=["paused", "unknown-state"])
+    def test_paused_suite_is_not_narrowed_away(self, lib_repo, periodic):
+        """暫停中的套件只有被選中才會強制實跑；收窄把它排除，合併就繞過暫停。"""
+        repo, user_commit, lib_commit = lib_repo
+        assert self._libuser_runs(repo, user_commit, [lib_commit], periodic) == 1
+
+    def test_periodic_removed_after_construction_stops_narrowing(self, lib_repo):
+        repo, user_commit, lib_commit = lib_repo
+        gate = mg.MergeGate(str(repo), lambda argv, cwd: (0, "1 passed"), periodic=StubPeriodic())
+        assert gate.narrow_lib
+        gate.periodic = None
+        assert not gate.narrow_lib
+
+    def test_env_disabled_selects_all(self, lib_repo, monkeypatch):
+        repo, user_commit, lib_commit = lib_repo
+        monkeypatch.setenv(mg.PERIODIC_ENV, "0")
+        assert self._libuser_runs(repo, user_commit, [lib_commit], mg._PERIODIC_DEFAULT) == 1
+
+
 class TestSuitePartition:
     def test_hooks_subset_follows_pyproject_testpaths(self, repo):
         """lib 改動：hooks 套件的子集取自 testpaths（含 ../lib/tests），路徑相對 uv --directory。"""
@@ -290,3 +367,110 @@ class TestSuitePartition:
             ".claude/hooks/tests/test_h.py",
         ])
         assert picked == [".claude/skills/withpy/tests/test_a.py"]
+
+
+# ---------- 子集 0 檔且套件因匯入關係加選：只跑耦合測試檔 ----------
+
+ISOLATED = f"{PKG}/lib/isolated.py"  # 沒有任何檔匯入：選檔結果為 0 檔
+CONSUMER = ".claude/skills/consumer"
+CONSUMER_TESTS = f"{CONSUMER}/tests"
+T_COUPLED = f"{CONSUMER_TESTS}/test_coupled.py"
+T_FAR = f"{CONSUMER_TESTS}/test_far.py"
+CONSUMER_FULL = "../skills/consumer/tests"
+COUPLED_ARG = "../skills/consumer/tests/test_coupled.py"
+BASE_CONSUMER = {
+    T_COUPLED: "def test_coupled():\n    import demo_sys.lib.other as other\n    assert other\n",
+    T_FAR: "def test_far():\n    pass\n",
+}
+
+
+def recording(calls, red_target=None):
+    """只在 argv 明列 red_target 時回紅燈；其餘綠燈。"""
+    def run(argv, cwd):
+        cmd = argv[argv.index("--") + 1:]
+        calls.append(cmd)
+        if red_target and any(a.endswith(red_target) for a in cmd):
+            return 1, f"FAILED {red_target}::test_x - assert False\n"
+        return 0, "1 passed in 0.1s"
+    return run
+
+
+class TestCoupledTestsForImportAddedSuite:
+    """改動只在 demo 的套件，consumer 因匯入 demo_sys 被加選、子集 0 檔。"""
+
+    def _merge(self, repo, consumer_files, changed=None, red=None, **gate_kwargs):
+        for rel, text in consumer_files.items():
+            write(repo, rel, text)
+            git(repo, "add", rel)
+        git(repo, "commit", "-q", "-m", "consumer")
+        git(repo, "checkout", "-q", "-b", "iso", "main")
+        for rel, text in (changed or {ISOLATED: "z = 1\n"}).items():
+            write(repo, rel, text)
+            git(repo, "add", rel)
+        git(repo, "commit", "-q", "-m", "iso")
+        git(repo, "checkout", "-q", "main")
+        calls = []
+        out = merge(repo, "iso", recording(calls, red), **gate_kwargs)
+        return out, [c for c in calls if any("consumer" in a for a in c)], calls
+
+    def _assert_full(self, consumer):
+        assert consumer[0][-1] == CONSUMER_FULL and not listed_tests(consumer[0])
+
+    def test_runs_only_coupled_test_file(self, repo):
+        out, consumer, _ = self._merge(repo, BASE_CONSUMER)
+        assert out.ok, out.error
+        assert [listed_tests(c) for c in consumer] == [[COUPLED_ARG]]
+        assert "套件 skill:consumer 選中 1 檔（子集 0 檔，改跑耦合測試檔）" in gate_log(repo)
+
+    def test_red_in_coupled_file_blocks_merge(self, repo):
+        out, consumer, _ = self._merge(repo, BASE_CONSUMER, red="tests/test_coupled.py")
+        assert not out.ok and listed_tests(consumer[0]) == [COUPLED_ARG]
+
+    @pytest.mark.parametrize("files", [
+        {f"{CONSUMER}/mod.py": "import demo_sys\n", T_FAR: "def test_far():\n    pass\n"},
+        {**BASE_CONSUMER, f"{CONSUMER_TESTS}/conftest.py": "import demo_sys\n"},
+        {**BASE_CONSUMER, f"{CONSUMER_TESTS}/helper.py": "from demo_sys.lib import other\n"},
+    ], ids=["no_coupled_test", "conftest_imports", "helper_imports"])
+    def test_cannot_narrow_runs_full_suite(self, repo, files):
+        out, consumer, _ = self._merge(repo, files)
+        assert out.ok, out.error
+        self._assert_full(consumer)
+        assert "套件 skill:consumer 退回全套件（子集 0 檔）" in gate_log(repo)
+
+    def test_directly_changed_suite_runs_full_suite(self, repo):
+        changed = {ISOLATED: "z = 1\n", f"{CONSUMER}/notes.md": "n\n"}
+        self._assert_full(self._merge(repo, BASE_CONSUMER, changed)[1])
+
+    @pytest.mark.parametrize("periodic", [
+        None,
+        StubPeriodic({"skill:consumer": {"culprit": "a" * 40}}),
+        StubPeriodic(error=mg.PeriodicStateError("壞檔")),
+    ], ids=["disabled", "paused", "unknown_state"])
+    def test_without_compensation_runs_full_suite(self, repo, periodic):
+        self._assert_full(self._merge(repo, BASE_CONSUMER, periodic=periodic)[1])
+
+    @pytest.mark.parametrize("method", ["undetermined_suites", "not_executed_suites"])
+    def test_undetermined_or_not_executed_runs_full_suite(self, repo, method):
+        periodic = StubPeriodic()
+        setattr(periodic, method, lambda: {"skill:consumer": {"count": 1}})
+        self._assert_full(self._merge(repo, BASE_CONSUMER, periodic=periodic)[1])
+
+    def test_lib_added_suite_runs_lib_importing_tests(self, repo):
+        files = {T_COUPLED: "from lib.x import y\n\n\ndef test_coupled():\n    pass\n",
+                 T_FAR: "def test_far():\n    pass\n"}
+        _, consumer, _ = self._merge(repo, files, {".claude/lib/data.json": "{}\n"})
+        assert [listed_tests(c) for c in consumer] == [[COUPLED_ARG]]
+
+    def test_scripts_suite_runs_only_coupled_test_file(self, repo):
+        files = {".claude/scripts/tool.py": "import demo_sys\n",
+                 ".claude/scripts/tests/test_tool_import.py": "import demo_sys\n\n\ndef test_t():\n    pass\n",
+                 ".claude/scripts/tests/test_other_tool.py": "def test_o():\n    pass\n"}
+        _, _, calls = self._merge(repo, files)
+        scripts = [c for c in calls if ".claude/scripts" in c]
+        assert [listed_tests(c) for c in scripts] == [["tests/test_tool_import.py"]]
+
+    def test_hooks_suite_stays_full(self, repo):
+        files = {".claude/hooks/tests/test_uses_demo.py": "import demo_sys\n\n\ndef test_u():\n    pass\n"}
+        _, _, calls = self._merge(repo, files)
+        hooks = [c for c in calls if c[:3] == ["uv", "--directory", ".claude/hooks"]]
+        assert hooks and not listed_tests(hooks[0])

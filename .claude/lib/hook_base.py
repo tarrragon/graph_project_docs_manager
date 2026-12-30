@@ -49,6 +49,35 @@ _MAIN_REPO_ROOT_CACHE: dict = {}
 # 內部輔助函式
 # ============================================================================
 
+def _in_main_checkout() -> bool:
+    """自 cwd 向上第一個 .git 是完整的 git 目錄時回 True（必非 linked worktree，不需 git 子行程）。
+
+    完整指有 HEAD 檔與 objects、refs 兩個目錄。.git 是檔案（linked worktree、子模組）、
+    目錄不完整、向上找不到、cwd 讀不到，或設了 GIT_DIR／GIT_COMMON_DIR 時回 False，
+    由呼叫端照舊以 git 判定。
+    已知限制：不檢查 HEAD 的內容。worktree 內另有一個三者齊全而 HEAD 內容損壞的 .git
+    目錄時，git 會略過它往上找到 worktree，本函式則回 True。
+    """
+    if os.environ.get("GIT_DIR") or os.environ.get("GIT_COMMON_DIR"):
+        return False
+    try:
+        current = os.getcwd()
+    except OSError:
+        return False  # cwd 已被刪除：交給 git 判定，行為同改前
+    while True:
+        dot_git = os.path.join(current, ".git")
+        if os.path.lexists(dot_git):
+            return (
+                os.path.isfile(os.path.join(dot_git, "HEAD"))
+                and os.path.isdir(os.path.join(dot_git, "objects"))
+                and os.path.isdir(os.path.join(dot_git, "refs"))
+            )
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+
+
 def _linked_worktree_root() -> Path | None:
     """偵測當前 cwd 是否位於 git 的「linked worktree」（git worktree add 建立），
     若是則回傳該 worktree 的根目錄；否則回傳 None。
@@ -63,6 +92,9 @@ def _linked_worktree_root() -> Path | None:
     Returns:
         Path | None: linked worktree 根目錄；非 worktree / git 不可用時回傳 None
     """
+    if _in_main_checkout():
+        return None
+
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--git-dir", "--git-common-dir"],
@@ -286,7 +318,7 @@ def _main_repo_root_of_linked_worktree() -> Optional[Path]:
     if _linked_worktree_root() is not None:
         try:
             proc = subprocess.run(
-                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                ["git", "rev-parse", "--git-common-dir"],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -295,7 +327,8 @@ def _main_repo_root_of_linked_worktree() -> Optional[Path]:
             )
             out = proc.stdout.strip()
             if proc.returncode == 0 and out:
-                result_root = Path(out).parent
+                # 不用 --path-format=absolute（需 git 2.31）；相對輸出以行程 cwd 為基準
+                result_root = Path(os.path.normpath(os.path.join(cwd, out))).parent
             else:
                 _report_shared_root_failure("git-common-dir 查詢失敗 rc={}".format(proc.returncode))
         except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
@@ -347,6 +380,42 @@ def get_main_checkout_root(start) -> Optional[Path]:
     if common is None or os.path.basename(common) != ".git":
         return None
     return Path(os.path.dirname(common))
+
+
+def get_target_root(file_path: Optional[str]) -> Path:
+    """取得 file_path 所屬 checkout 的根；不適用時回 get_project_root()。
+
+    file_path 為絕對路徑且所屬 checkout 與 get_project_root() 同 repo 時，回該
+    checkout 根（例：session 在主 checkout、file_path 在 linked worktree 內）。
+    他 repo、相對路徑、不在任何 repo、解析失敗一律回 get_project_root() 並寫 log；
+    解析拋 OSError／ValueError 另寫 stderr（quality-baseline 規則 4）。
+    絕對路徑先 normpath，使 .. 不跨 checkout 誤判。
+    判定委由 checkout_identity 的 owning_checkout_root 與 same_repo。
+    """
+    from .checkout_identity import is_absolute_path, owning_checkout_root, same_repo
+
+    logger = logging.getLogger("hook_base")
+    project_root = get_project_root()
+    path = str(file_path) if file_path is not None else ""
+    if not path or not is_absolute_path(path):
+        logger.info("get_target_root 回退 get_project_root: 非絕對路徑 %r", path)
+        return project_root
+    path = os.path.normpath(path)
+    try:
+        owner = owning_checkout_root(path)
+        if owner is None:
+            # 檔案不在任何 repo（scratchpad、/tmp）屬正常回退，不寫 stderr
+            logger.debug("get_target_root 回退 get_project_root: 不在任何 repo %r", path)
+            return project_root
+        if not same_repo(owner, str(project_root)):
+            logger.info("get_target_root 回退 get_project_root: 他 repo 或無法比對 %r", path)
+            return project_root
+    except (OSError, ValueError) as e:
+        msg = "get_target_root 回退 get_project_root: 解析所屬 checkout 失敗 {!r}: {}".format(path, e)
+        logger.warning(msg)
+        sys.stderr.write(msg + "\n")
+        return project_root
+    return Path(owner)
 
 
 def get_code_root() -> Path:

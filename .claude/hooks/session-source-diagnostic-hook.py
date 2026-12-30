@@ -7,6 +7,10 @@
 
 Records SessionStart event source field for /resume bg session verification.
 Pure observer: never blocks session startup, dual-channel failure logging.
+
+為何需要: 多 session 接續判讀與看板要知道每個 session 最近一次啟動是 startup、resume、clear 或 compact，沒有這份日誌就無從分辨。
+來源: CHANGELOG 1.35.0
+對應規則: .claude/skills/multi-session-orchestration/references/line-continuity.md〈1. 資料來源〉
 """
 import json
 import sys

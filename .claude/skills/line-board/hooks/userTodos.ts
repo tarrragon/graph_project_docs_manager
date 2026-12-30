@@ -50,6 +50,23 @@ function shortTicket(id: string, prefix: string): string {
   return prefix !== '' && id.startsWith(prefix) ? id.slice(prefix.length) : id
 }
 
+/** 操作類待辦的欄位（line-continuity.md〈用戶待辦〉）：前面是行首、空白或句號，且緊接全形冒號才算。 */
+const TODO_FIELD = /(?:^|[\s。])(?=(?:在哪裡|命令|時機|做完)：)/
+
+/** 顯示列的事項與來源（鍵或線號）分隔符。 */
+const SOURCE_SEPARATOR = '｜'
+
+/**
+ * 看板上一項待辦的各行：第一行為事項接 `｜<來源>`，其後每個欄位一行；沒有欄位的舊寫法只有一行，與原文相同。
+ * text 為 userTodoRows 的顯示文字；來源取最後一個 `｜` 之後。
+ */
+export function userTodoDisplayLines(text: string): string[] {
+  const at = text.lastIndexOf(SOURCE_SEPARATOR)
+  const [head = '', ...fields] = text.slice(0, at).split(TODO_FIELD)
+  if (fields.length === 0) return [text]
+  return [`${head}${text.slice(at)}`, ...fields.map(field => field.trim())]
+}
+
 /**
  * 「用戶待辦」群組的各行：U1 在前（`事項｜鍵`，不帶鍵寫「主控」），U2 在後（`事項｜L<n> 短票號（S#）`，沒有票號時只有線號）。
  * U2 中只有 S2（session 停下來等用戶，用戶要到該 session 處理）標為要人處理。

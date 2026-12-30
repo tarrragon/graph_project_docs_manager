@@ -56,11 +56,12 @@ staged 等）計入，未追蹤新檔案（`??`）不計入——後者本就不
 涵蓋範圍
 ============================================================
 1. git stash（建立形式：裸 stash / push / save，含 -u｜--include-untracked；
-   排除 pop / apply / list / show / drop / clear / branch 等不清空工作區
+   排除 pop / apply / list / show / drop / clear / branch / create 等不清空工作區
    的子命令）
 2. git checkout 丟棄整個工作區：`git checkout -- .`、`git checkout .`，
-   含帶 ref 前綴形式（如 `git checkout HEAD -- .`、`git checkout main -- .`）
-3. git reset --hard（--hard 不支援 pathspec，任一形式一律視為破壞全工作區）
+   含帶 ref 前綴形式（如 `git checkout HEAD -- .`、`git checkout main -- .`），
+   `./`、`:/` 同義；另含 `git checkout -f`、`git switch -f`／`--discard-changes`
+3. git reset --hard、--merge（不支援 pathspec，任一形式一律視為破壞全工作區）
 4. git clean -f（含 -fd 等任意 force 旗標組合，不要求同時有 -d——單獨
    -f 已足以刪除未追蹤檔案，仍屬全工作區破壞性操作）
 5. git restore 丟棄整個工作區：`git restore .`（預設即動 working tree）、
@@ -68,10 +69,14 @@ staged 等）計入，未追蹤新檔案（`??`）不計入——後者本就不
    --staged .`（僅 `--staged`，未同時帶 `--worktree`）只動 index、不動
    working tree——與其餘四種操作的風險模型不同（unstage 是可逆操作，
    `git add` 即可復原，不會遺失任何檔案內容），故不列入偵測範圍。
+6. git submodule foreach 執行上列任一操作
+
+重導向（`2>&1`、`> 檔`、`&>/dev/null` 等）不是引數：帶與不帶都判一次，任一成立即算；
+寫在 git 與子命令之間的先拿掉再判。
 
 豁免：帶 `--` pathspec 的 stash / clean 形式（判準與 bare-commit-guard-hook
 的 `_PATHSPEC_RE` 一致：`--` 前後皆為空白或字串邊界）；checkout / restore
-僅在目標為獨立 `.` token（整個工作區）時觸發，指定特定檔案的形式（如
+僅在目標為獨立的 `.`、`./`、`:/`（整個工作區）時觸發，指定特定檔案的形式（如
 `git checkout -- src/foo.py`、`git restore -- src/foo.py`）從不匹配偵測
 規則，不需額外豁免判斷。
 
@@ -88,7 +93,8 @@ staged 等）計入，未追蹤新檔案（`??`）不計入——後者本就不
 stash`、`(cd <他 repo> && git stash create)`）時前提不成立，主 repo 的髒污／
 派發狀態與該命令無關卻被擋。故判定前先解析目標：`-C <dir>` 或先前語句的
 `cd <dir>` → `git -C <dir> rev-parse --show-toplevel` 與專案根比對，目標不是
-主 repo（toplevel 與 git common dir 皆不同）時放行並寫日誌。
+主 repo（toplevel 與 git common dir 皆不同）時放行並寫日誌，那個 repo 有未提交或
+未追蹤內容時另附提醒。
 
 取捨（fail-closed，維持保守原意）：任何無法確認的情形一律視為主 repo 並照舊
 判定——`-C` 含 `$VAR`／命令替換／`~`、目錄不存在、git 執行失敗、cwd 隱含
@@ -106,6 +112,11 @@ work_checkout 指向該根、也沒有 work_checkout 不明的條目，而且該
 的檔案。有綁定、位置不明、派發記錄讀不到、有刪除以外的變更、status 讀取失敗、
 或 `git clean` 帶 -x／-X（會刪 ignored 檔，status 不列）時，維持主 repo 判定。
 計入全部條目，不排除孤兒。
+
+目標判不出時一律擋（2026-12）：目錄含變數或萬用字元、前面的 cd 不一定執行、以 GIT_DIR、
+--git-dir、--work-tree、core.worktree 或 env -C 改寫目標，以及含清空類子命令字樣而
+無法切分的命令。過去改查 session 所在 checkout，它乾淨時就放行，實際被清空的是另一
+個有未提交內容的 checkout。目錄現在不存在時 git 會失敗，仍查 session 所在 checkout。
 
 ============================================================
 背景（2026-09：偵測改為命令位置 token 比對，修復引號內參數誤判）
@@ -171,13 +182,15 @@ from typing import List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin
+from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin, emit_hook_output
+from lib.checkout_identity import common_dir
+from lib.command_target import checked_checkout_note, invocation_checkout, is_undecided
 from lib.dispatch_tracker import (
     filter_dispatches_for_checkout,
-    get_active_dispatches,
     get_state_file_path,
 )
 from lib.git_command_parse import (
+    GitInvocation,
     classify_parse_cause,
     contains_git_word,
     explain_parse_cause,
@@ -195,7 +208,7 @@ from lib.git_utils import (
 
 # 建立形式 git stash 的安全子命令（不清空工作區）
 _STASH_SAFE_SUBCOMMANDS = frozenset(
-    {"pop", "apply", "list", "show", "drop", "clear", "branch"}
+    {"pop", "apply", "list", "show", "drop", "clear", "branch", "create"}
 )
 
 # force 旗標（--force 或含 f 的單破折號組合，如 -f／-fd／-df）—— clean 用
@@ -209,6 +222,26 @@ _CLEAN_IGNORED_FLAG_TOKEN_RE = re.compile(r"^-[a-zA-Z]*[xX][a-zA-Z]*$")
 # linked worktree 放寬只允許的 status --porcelain 狀態碼：tracked 檔的刪除
 _DELETION_ONLY_STATUS = frozenset({" D", "D "})
 _STATUS_TIMEOUT_SECONDS = 5
+_INDEPENDENT_DIRTY_NOTE = (
+    "清空操作的目標是與本專案無關的獨立 repo，已放行；下列目錄有未提交內容，執行後可能無法還原：\n{}"
+)
+# 代表整個工作區的 pathspec
+_WHOLE_TREE_PATHSPECS = frozenset({".", "./", ":/"})
+# checkout、switch 的強制旗標；`-bf` 是名為 f 的分支，故 f 之前只收不帶值的短旗標
+_FORCE_SWITCH_FLAG_TOKEN_RE = re.compile(r"^(?:--force|--discard-changes|-[dlmqt]*f[a-zA-Z]*)$")
+# env 切換目錄的選項；解析端不套用，目標會誤算成目前目錄
+_ENV_CHDIR_TOKEN_RE = re.compile(r"^(?:-[a-zA-Z0-9]*C.*|--chdir(?:=.*)?)$")
+_EXPORTED_GIT_DIR_RE = re.compile(r"\bexport\s[^;&|\n]*\bGIT_(?:DIR|WORK_TREE|COMMON_DIR)\b")
+# 切詞後的重導向符號（其後一個 token 是目標），與切詞時已合併的 2>&1
+_REDIRECT_TOKEN_RE = re.compile(r"^(?:&>>?|>>|>\||>&|<>|<&|[<>])$")
+_FD_COPY_TOKEN_RE = re.compile(r"^\d+[<>]&\d+$")
+# git 與子命令之間的重導向；目標只認不含引號的字，避免破壞外層引號
+_REDIRECT_BEFORE_SUBCOMMAND_RE = re.compile(
+    r"(\bgit(?:\s+(?:-C|-c)\s+\S+|\s+(?!-[Cc]\s)-[\w-]+(?:=\S*)?)*)"
+    r"(?:\s+\d*(?:&>>?|>>|>\||[<>]&|[<>])[ \t]*[\w./$&{}~-]+)+(?=\s)")
+# 由 shell 或 xargs、find 展開的字元；展開前的路徑通常不存在，不可當成「目錄不存在」
+_EXPANDED_PATH_CHARS = frozenset("*?[{")
+_WIPE_WORD_RE = re.compile(r"\b(?:stash|checkout|switch|reset|clean|restore|submodule)\b")
 
 
 def _invocations_or_conservative_default(command: str, subcommand: str):
@@ -226,88 +259,137 @@ def _invocations_or_conservative_default(command: str, subcommand: str):
     if invocations and all(inv.via_scan for inv in invocations):
         # 僅任意位置掃描命中（無位置命中）：辨識不確定，比照無法解析
         return [], True
-    return [inv for inv in invocations if not inv.via_scan], False
+    # 任意位置掃描命中的呼叫一併交給判定，不因同命令另有一般位置的呼叫就略過
+    return invocations, False
 
 
 def _has_whole_tree_arg_target(args: List[str]) -> bool:
-    """判斷子命令引數清單最後一個 token 是否為獨立的 `.`（整個工作區）。
+    """判斷子命令引數清單最後一個 token 是否代表整個工作區（`.`、`./`、`:/`）。
 
     checkout / restore 共用：兩者的破壞範圍判準相同——目標是否為整個工作區
-    （末端獨立 `.` token），只差在旗標語意（restore 另需判斷
+    （見 _WHOLE_TREE_PATHSPECS），只差在旗標語意（restore 另需判斷
     `--staged`/`--worktree`，見 `_is_restore_wipe`）。
     """
-    return bool(args) and args[-1] == "."
+    return bool(args) and args[-1] in _WHOLE_TREE_PATHSPECS
+
+
+def _stash_discards(args: List[str]) -> bool:
+    return not (args and args[0] in _STASH_SAFE_SUBCOMMANDS) and "--" not in args
+
+
+def _limits_paths(args: List[str]) -> bool:
+    """`--` 後面還有引數才是指定範圍；結尾的 `--` 不限制任何路徑。"""
+    return "--" in args[:-1]
+
+
+def _forces_switch(args: List[str]) -> bool:
+    return not _limits_paths(args) and any(_FORCE_SWITCH_FLAG_TOKEN_RE.match(tok) for tok in args)
+
+
+def _checkout_discards(args: List[str]) -> bool:
+    return _has_whole_tree_arg_target(args) or _forces_switch(args)
+
+
+def _reset_discards(args: List[str]) -> bool:
+    return "--hard" in args or "--merge" in args
+
+
+def _clean_discards(args: List[str]) -> bool:
+    return not _limits_paths(args) and any(_FORCE_FLAG_TOKEN_RE.match(tok) for tok in args)
+
+
+def _restore_discards(args: List[str]) -> bool:
+    """`--staged` 而未同時帶 `--worktree` 時只動 index，不算。"""
+    staged_only = any(_STAGED_FLAG_TOKEN_RE.match(tok) for tok in args) and not any(
+        _WORKTREE_FLAG_TOKEN_RE.match(tok) for tok in args)
+    return _has_whole_tree_arg_target(args) and not staged_only
+
+
+def _submodule_discards(args: List[str]) -> bool:
+    """`git submodule foreach <命令>`：命令本身是清空操作。"""
+    script = [tok for tok in args if tok not in ("--recursive", "--quiet", "-q")]
+    return script[:1] == ["foreach"] and _detect_operation(" ".join(script[1:])) is not None
+
+
+_DISCARDS = {
+    "stash": _stash_discards,
+    "checkout": _checkout_discards,
+    "switch": _forces_switch,
+    "reset": _reset_discards,
+    "clean": _clean_discards,
+    "restore": _restore_discards,
+    "submodule": _submodule_discards,
+}
+
+
+def _without_redirects(args: List[str]) -> List[str]:
+    """去掉重導向符號、它的目標與前面的 fd 數字。
+
+    切詞後分不出引號內的 `>`，所以以 `-` 開頭的下一個字不當成目標，旗標與 `--` 不會被吃掉。
+    """
+    kept: List[str] = []
+    index = 0
+    while index < len(args):
+        token, following = args[index], args[index + 1:index + 2]
+        index += 1
+        if _FD_COPY_TOKEN_RE.match(token):
+            continue
+        if not _REDIRECT_TOKEN_RE.match(token):
+            kept.append(token)
+            continue
+        if kept and kept[-1].isdigit():
+            kept.pop()
+        if following == ["-"] or following and not following[0].startswith("-"):
+            index += 1
+    return kept
+
+
+def _discards(subcommand: str, args: List[str]) -> bool:
+    """這次呼叫是否清空工作區；帶與不帶重導向各判一次，任一成立即算，不會因此放寬。"""
+    return _DISCARDS[subcommand](args) or _DISCARDS[subcommand](_without_redirects(args))
+
+
+def _command_discards(command: str, subcommand: str) -> bool:
+    invocations, parse_failed = _invocations_or_conservative_default(command, subcommand)
+    return parse_failed or any(_discards(subcommand, inv.args) for inv in invocations)
 
 
 def _is_stash_wipe(command: str) -> bool:
-    """偵測建立形式 git stash（清空工作區），排除 pop/apply/list/show/drop/clear/branch。"""
-    invocations, parse_failed = _invocations_or_conservative_default(command, "stash")
-    if parse_failed:
-        return True
-    for inv in invocations:
-        args = inv.args
-        if args and args[0] in _STASH_SAFE_SUBCOMMANDS:
-            continue
-        if "--" in args:
-            continue
-        return True
-    return False
+    """偵測建立形式 git stash（清空工作區），排除 pop/apply/list/show/drop/clear/branch/create。"""
+    return _command_discards(command, "stash")
 
 
 def _is_checkout_wipe(command: str) -> bool:
-    """偵測 `git checkout -- .`（含帶 ref 前綴形式）（丟棄整個工作區未 commit 變更）。"""
-    invocations, parse_failed = _invocations_or_conservative_default(command, "checkout")
-    if parse_failed:
-        return True
-    return any(_has_whole_tree_arg_target(inv.args) for inv in invocations)
+    """偵測 `git checkout -- .`（含帶 ref 前綴、`:/`、`./`）與 `git checkout -f`。"""
+    return _command_discards(command, "checkout")
 
 
 def _is_reset_hard(command: str) -> bool:
-    """偵測 `git reset --hard`。--hard 不支援 pathspec，任一形式皆視為破壞全工作區。"""
-    invocations, parse_failed = _invocations_or_conservative_default(command, "reset")
-    if parse_failed:
-        return True
-    return any("--hard" in inv.args for inv in invocations)
+    """偵測 `git reset --hard` 與 `--merge`（丟棄已暫存內容）；兩者不支援 pathspec。"""
+    return _command_discards(command, "reset")
 
 
 def _is_clean_force(command: str) -> bool:
     """偵測 `git clean -f`（force 旗標任意組合，含 -fd；不要求同時有 -d）。"""
-    invocations, parse_failed = _invocations_or_conservative_default(command, "clean")
-    if parse_failed:
-        return True
-    for inv in invocations:
-        args = inv.args
-        if not any(_FORCE_FLAG_TOKEN_RE.match(tok) for tok in args):
-            continue
-        if "--" in args:
-            continue
-        return True
-    return False
+    return _command_discards(command, "clean")
 
 
 def _is_restore_wipe(command: str) -> bool:
-    """偵測 `git restore .`（丟棄整個工作區）。
-
-    `--staged` 且未同時帶 `--worktree` 時排除：該形式只動 index，working
-    tree 內容不受影響，風險模型與其餘四種操作不同（見檔案頂端「涵蓋範圍」
-    第 5 項）。
-    """
-    invocations, parse_failed = _invocations_or_conservative_default(command, "restore")
-    if parse_failed:
-        return True
-    for inv in invocations:
-        args = inv.args
-        if not _has_whole_tree_arg_target(args):
-            continue
-        has_staged = any(_STAGED_FLAG_TOKEN_RE.match(tok) for tok in args)
-        has_worktree = any(_WORKTREE_FLAG_TOKEN_RE.match(tok) for tok in args)
-        if has_staged and not has_worktree:
-            continue
-        return True
-    return False
+    """偵測 `git restore .`（含 `./`、`:/`）；只動 index 的 --staged 不算。"""
+    return _command_discards(command, "restore")
 
 
-_WIPE_SUBCOMMANDS = frozenset({"stash", "checkout", "reset", "clean", "restore"})
+def _is_switch_wipe(command: str) -> bool:
+    """偵測 `git switch -f`／`--discard-changes`。"""
+    return _command_discards(command, "switch")
+
+
+def _is_submodule_wipe(command: str) -> bool:
+    """偵測 `git submodule foreach` 執行清空操作。"""
+    return _command_discards(command, "submodule")
+
+
+_WIPE_SUBCOMMANDS = frozenset(_DISCARDS)
 
 # 命令含 git 字樣但無法切詞（未閉合引號等）時的操作名稱：不冠具體子命令
 UNPARSEABLE_OPERATION = "無法判定子命令的 git 命令"
@@ -324,11 +406,42 @@ _OPERATIONS = [
         'git restore -- <file>      # 只還原指定檔案\n'
         'git restore --staged .     # 僅動 index，不動 working tree，風險不同',
     ),
+    ("git switch -f", _is_switch_wipe, None),
+    ("git submodule foreach", _is_submodule_wipe, None),
 ]
 
 
+def _wipe_invocations(command: str, cwd: str) -> Optional[List[GitInvocation]]:
+    """會清空工作區的 git 呼叫；命令無法切分回 None。僅任意位置命中者一律列入。"""
+    invocations = find_git_invocations(command, _WIPE_SUBCOMMANDS, base_dir=cwd, scan=True)
+    if invocations is None:
+        return None
+    return [inv for inv in invocations if inv.via_scan or _discards(inv.subcommand, inv.args)]
+
+
+def _undecided_target(command: str, wipes: Optional[List[GitInvocation]]) -> Optional[str]:
+    """判不出清空操作作用在哪個 checkout 時回傳原因，判得出回 None。
+
+    無法切分的命令只在出現清空類子命令的字樣時算判不出；其餘沿用既有的狀態判定。
+    """
+    if wipes is None:
+        return "命令無法切分" if _WIPE_WORD_RE.search(command) else None
+    if _EXPORTED_GIT_DIR_RE.search(command):
+        return "以 export 改寫 GIT_DIR 類變數"
+    for inv in wipes:
+        if inv.dir_unknown or _EXPANDED_PATH_CHARS.intersection(inv.effective_dir or ""):
+            return "目錄含變數、萬用字元、折返，或前面的 cd 不一定執行"
+        prefix = inv.statement[:inv.subcommand_index]
+        if is_undecided(inv) or any("core.worktree" in tok for tok in prefix):
+            return "以 GIT_DIR、--git-dir、--work-tree 或 core.worktree 指定目標"
+        wrapper = prefix[:next((i for i, tok in enumerate(prefix) if os.path.basename(tok) == "git"), 0)]
+        if "env" in map(os.path.basename, wrapper) and any(map(_ENV_CHDIR_TOKEN_RE.match, wrapper)):
+            return "以 env -C 切換目錄"
+    return None
+
+
 def _detect_operation(command: str) -> Optional[Tuple[str, Optional[str]]]:
-    """依序檢查五種全工作區破壞性操作，回傳 (操作名稱, 安全形式提示) 或 None。
+    """依序檢查各種全工作區破壞性操作，回傳 (操作名稱, 安全形式提示) 或 None。
 
     偵測改以 `find_git_invocations`（lib.git_command_parse）取得結構化 git
     呼叫，只在「命令位置 token」（實際要執行的子命令與其旗標）上比對，不再
@@ -383,14 +496,40 @@ def _run_rev_parse(target_dir: str, *flags: str) -> Optional[List[str]]:
     return result.stdout.splitlines()
 
 
+def _resolve_rev_parse_paths(base_dir: str, *flags: str) -> Optional[List[str]]:
+    """`git -C base_dir rev-parse <flags>`，每行以 base_dir 為基準 resolve 成絕對路徑。
+
+    輸出行數與 flags 不符（含舊版 git 多印選項字面）視為失敗回傳 None。
+    """
+    lines = _run_rev_parse(base_dir, *flags)
+    if not lines or len(lines) != len(flags):
+        return None
+    return [os.path.normpath(os.path.join(base_dir, line)) for line in lines]
+
+
 # 目標歸屬（_classify_target 的回傳值第一欄）
 TARGET_OTHER_REPO = "other"
 TARGET_LINKED_WORKTREE = "linked"
 TARGET_MAIN_REPO = "main"
 
 
+def _same_path(a: str, b: str) -> bool:
+    """同一個檔案或目錄；samefile 另認得大小寫不同的同一路徑。"""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.realpath(a) == os.path.realpath(b)
+
+
+def _belongs_to(git_common_dir: Optional[str], checkout_root: Optional[Path]) -> bool:
+    """git_common_dir 是否就是 checkout_root 所屬 repo 的 common dir；任一方查不到回 False。"""
+    common = None if checkout_root is None else common_dir(str(checkout_root))
+    return bool(git_common_dir and common) and _same_path(git_common_dir, common)
+
+
 def _classify_target(
-    target_dir: str, project_root: Path, cwd: str, logger: logging.Logger
+    target_dir: str, project_root: Path, cwd: str, logger: logging.Logger,
+    host_root: Optional[Path] = None,
 ) -> Tuple[str, Optional[str]]:
     """判斷 target_dir 的歸屬：(歸屬, linked worktree 的根)。
 
@@ -400,6 +539,8 @@ def _classify_target(
       第二欄為該 worktree 的根），是否放行由呼叫端依派發綁定判定
     - 其餘：主 repo（TARGET_MAIN_REPO）
 
+    host_root 為專案主 repo。session 位於另一個 repo 時，目標屬於專案 repo 也不算其他 repo。
+
     任何無法解析的情形（含 shell 變數／命令替換／`~`、目錄不存在、git 執行
     失敗、專案根本身無法解析）一律歸為主 repo（fail-closed）。
     """
@@ -407,14 +548,16 @@ def _classify_target(
         logger.info("目標 repo 解析: dir=%s 含 shell 展開語法，無法解析，視為主 repo", target_dir)
         return TARGET_MAIN_REPO, None
     base = target_dir if os.path.isabs(target_dir) else os.path.join(cwd, target_dir)
-    flags = ("--path-format=absolute", "--show-toplevel", "--git-common-dir")
-    target = _run_rev_parse(base, *flags)
-    main = _run_rev_parse(str(project_root), *flags)
-    if not target or len(target) < 2 or not main or len(main) < 2:
+    # 不用 --path-format=absolute：需 git 2.31，舊版把選項原樣印成第一行（rc=0）使欄位錯位。
+    # --show-toplevel 恆為絕對；--git-common-dir 可能相對，以 -C 目錄為基準 resolve。
+    flags = ("--show-toplevel", "--git-common-dir")
+    target = _resolve_rev_parse_paths(base, *flags)
+    main = _resolve_rev_parse_paths(str(project_root), *flags)
+    if not target or not main:
         logger.info("目標 repo 解析: dir=%s 解析失敗，視為主 repo（fail-closed）", target_dir)
         return TARGET_MAIN_REPO, None
-    same_top = os.path.realpath(target[0]) == os.path.realpath(main[0])
-    same_common = os.path.realpath(target[1]) == os.path.realpath(main[1])
+    same_top = _same_path(target[0], main[0])
+    same_common = _same_path(target[1], main[1]) or _belongs_to(target[1], host_root)
     if not same_top and not same_common:
         kind, label = TARGET_OTHER_REPO, "其他 repo（放行）"
     elif not same_top:
@@ -435,13 +578,15 @@ def _resolve_target_is_other_repo(
 def _read_dispatches_strict(project_root: Path) -> List[dict]:
     """讀派發條目；狀態檔存在但讀不到、不是合法 JSON 或缺 dispatches 清單時拋例外。
 
-    不用 get_active_dispatches：它在這些情形回傳空清單（與「沒有派發」同形），
-    放寬路徑若採用，記錄損毀就會放行。狀態檔不存在才視為沒有派發。
+    不用 dispatch_tracker 的寬鬆讀取：它在這些情形回傳空清單（與「沒有派發」同形），
+    記錄損毀就會放行。讀取時確定檔案不存在才視為沒有派發；不先問 exists()，它在
+    目錄沒有權限或路徑中段不是目錄時也可能回 False。
     """
-    state_file = get_state_file_path(project_root)
-    if not state_file.exists():
-        return []
-    data = json.loads(state_file.read_text(encoding="utf-8"))
+    try:
+        content = get_state_file_path(project_root).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []  # 沒有派發過
+    data = json.loads(content)
     dispatches = data.get("dispatches") if isinstance(data, dict) else None
     if not isinstance(dispatches, list):
         raise ValueError("dispatch-active.json 缺 dispatches 清單")
@@ -520,7 +665,8 @@ def _worktree_has_only_deletions(root: str, logger: logging.Logger) -> bool:
 
 
 def _command_targets_outside_main_tree(
-    command: str, project_root: Path, cwd: str, logger: logging.Logger
+    command: str, project_root: Path, cwd: str, logger: logging.Logger,
+    host_root: Optional[Path] = None,
 ) -> Optional[List[str]]:
     """命令中所有清空工作區類 git 呼叫的目標都不是主 repo 本身時，回傳其中 linked
     worktree 的根（去重，可為空清單）；否則回傳 None。
@@ -533,7 +679,9 @@ def _command_targets_outside_main_tree(
     repo 上的命令，也不放行無法確認的目標。
     """
     statements = parse_command_statements(command)
-    invocations = find_git_invocations(command, _WIPE_SUBCOMMANDS)
+    invocations = _wipe_invocations(command, cwd)
+    if invocations and any(inv.via_scan for inv in invocations):
+        return None  # 命令位置找不到，辨識不確定
     if not statements or not invocations:
         return None
     # cd 作用域：tokenizer 會丟括號，無法得知子 shell 何時結束，故含括號時
@@ -563,7 +711,7 @@ def _command_targets_outside_main_tree(
             return None
         if inv.dash_c_path and cd_by_statement.get(tuple(inv.statement)):
             return None  # -C 與 cd 併用：相對路徑組合語意不處理，視為主 repo
-        kind, root = _classify_target(target_dir, project_root, cwd, logger)
+        kind, root = _classify_target(target_dir, project_root, cwd, logger, host_root)
         if kind == TARGET_MAIN_REPO:
             return None
         if kind == TARGET_LINKED_WORKTREE and inv.subcommand == "clean" and any(
@@ -577,6 +725,23 @@ def _command_targets_outside_main_tree(
     return linked_roots
 
 
+def _has_uncommitted_or_untracked(directory: str, logger: logging.Logger) -> bool:
+    """有未提交或未追蹤內容；查不到視為有（clean 會刪未追蹤檔）。"""
+    try:
+        return bool(get_uncommitted_files_strict(cwd=directory))
+    except (GitStatusError, OSError) as exc:
+        logger.warning("獨立 repo status 讀取失敗，視為有未提交內容: %s: %s", directory, exc)
+        return True
+
+
+def _remind_uncommitted(directories: List[str], logger: logging.Logger) -> None:
+    """放行的獨立 repo 有未提交內容（或查不到）時提醒模型；都乾淨時不輸出。"""
+    dirty = [d for d in dict.fromkeys(directories) if _has_uncommitted_or_untracked(d, logger)]
+    if dirty:
+        logger.info("decision=remind reason=independent_repo_dirty targets=%s", dirty)
+        emit_hook_output("PreToolUse", _INDEPENDENT_DIRTY_NOTE.format("\n".join(f"  {d}" for d in dirty)))
+
+
 def _get_active_dispatch_count(
     project_root: Path, logger: logging.Logger
 ) -> Optional[int]:
@@ -588,7 +753,7 @@ def _get_active_dispatch_count(
     後者，等同讀檔失敗即靜默降級為不設防，與本守衛防止資料遺失的目的
     相悖。
 
-    存活語意：`len(get_active_dispatches(...))` 計入陣列中所有 entry，
+    存活語意：計入陣列中所有 entry，
     不檢視個別 entry 的 `turn_ended_at` 欄位。SubagentStop 只標記回合
     結束、不刪除 entry（代理人 idle 期間仍可能存活並繼續工作），entry
     存在本身即代表「未被確認終止」，是刻意保守的判斷（見
@@ -596,7 +761,7 @@ def _get_active_dispatch_count(
     段）。
     """
     try:
-        return len(get_active_dispatches(project_root))
+        return len(_read_dispatches_strict(project_root))
     except Exception:
         logger.warning(
             "讀取 dispatch-active.json 失敗，無法判定並行狀態，保守視為並行期",
@@ -633,6 +798,36 @@ def _has_main_repo_uncommitted_tracked_changes(
     return any(not f.is_untracked for f in files)
 
 
+def _roots_to_check(
+    wipes: Optional[List[GitInvocation]], action_root: Path, project_root: Path
+) -> List[str]:
+    """要檢查的 checkout 根：清空操作作用的 checkout，最後一律加上 session 所在 checkout。
+
+    其他 repo 與判不出、不存在的目錄不列入。只看真正清空的呼叫，同命令的 `stash list` 等不影響判定。
+    一律加上 session 的理由：未追蹤檔不算未提交變更，但 clean 會刪、`reset --hard <ref>` 等會以 ref 的
+    同名檔覆寫，目標看起來乾淨也會遺失。
+    """
+    roots = [root for root in map(invocation_checkout, wipes or []) if root is not None and any(
+        _belongs_to(common_dir(root), owner) for owner in (action_root, project_root))]
+    return list(dict.fromkeys([*roots, os.path.realpath(action_root)]))
+
+
+def _cd_target_missing(inv: GitInvocation) -> bool:
+    """目錄來自 cd 且不存在：cd 失敗後 git 可能仍在原目錄執行（-C 則是 git 本身失敗）。"""
+    return bool(inv.effective_dir) and not inv.dash_c_paths and not os.path.isdir(inv.effective_dir)
+
+
+def _dirty_checkout(
+    roots: List[str], logger: logging.Logger, failure_sink: List[str]
+) -> Tuple[Optional[bool], str]:
+    """依序檢查，回傳第一個有未提交變更（True）或讀不到狀態（None）的 checkout；都沒有回 (False, 首個)。"""
+    for root in roots:
+        state = _has_main_repo_uncommitted_tracked_changes(Path(root), logger, failure_sink)
+        if state is None or state:
+            return state, root
+    return False, roots[0]
+
+
 def _build_deny_message(
     op_name: str,
     safe_hint: Optional[str],
@@ -640,6 +835,8 @@ def _build_deny_message(
     main_repo_dirty: Optional[bool],
     parse_cause: Optional[str] = None,
     status_error: Optional[str] = None,
+    undecided: Optional[str] = None,
+    checked: str = "主 repo",
 ) -> str:
     """組出 DENY 訊息：操作名稱 + 觸發理由（可多條）+ 安全替代。
 
@@ -661,14 +858,19 @@ def _build_deny_message(
         )
     if main_repo_dirty is None:
         reasons.append(
-            "主 repo 有未提交變更：git status 執行失敗"
+            f"{checked} 有未提交變更：git status 執行失敗"
             + (f"（原因：{status_error}）" if status_error else "")
             + "，無法確認有無未提交變更，保守視為有未提交變更；"
             "排除失敗原因（git 可用、路徑為 git repo、index 未損壞）後請重試"
         )
     elif main_repo_dirty:
         reasons.append(
-            "主 repo 有未提交變更：主 repo 存在未提交的 tracked 檔案變更"
+            f"{checked} 有未提交變更：{checked} 存在未提交的 tracked 檔案變更"
+        )
+    if undecided is not None:
+        reasons.append(
+            f"判不出這個操作作用在哪個 checkout（{undecided}），那裡可能有未提交內容；"
+            "改以字面絕對路徑指定：git -C <abs> <操作>"
         )
     if parse_cause is not None:
         reasons.append(
@@ -693,7 +895,7 @@ def _build_deny_message(
         "  git worktree add ../baseline-check <ref>   # 獨立工作區跑基線對照\n"
         "  git diff -- <file>                          # 單檔 diff 對照，免動工作區\n\n"
         "確需執行本操作（刻意行為，且已確認不影響其他代理人）時，先確認"
-        "主 repo 已無未提交變更（git status 乾淨），且 dispatch-active.json"
+        f"{checked} 已無未提交變更（git status 乾淨），且 dispatch-active.json"
         "目前無活躍記錄或已等待其他代理人完成後再執行。\n"
     )
 
@@ -702,7 +904,7 @@ def _build_warn_message(op_name: str) -> str:
     """組出「非並行期且主 repo 乾淨」時的 WARN 提醒訊息（exit 0，不阻擋）。"""
     return (
         f"[提醒] 偵測到全工作區破壞性操作：{op_name}。"
-        "目前無並行派發活躍記錄且主 repo 無未提交變更，本次放行；建議並行"
+        "目前無並行派發活躍記錄且被檢查的 checkout 無未提交變更，本次放行；建議並行"
         "派發期間改用 git worktree 或單檔 diff 對照，避免誤動他人未 commit "
         "的變更。\n"
     )
@@ -726,7 +928,7 @@ def main() -> int:
         return 0
 
     tool_input = input_data.get("tool_input") or {}
-    command = tool_input.get("command", "") or ""
+    command = _REDIRECT_BEFORE_SUBCOMMAND_RE.sub(r"\1", tool_input.get("command", "") or "")
 
     detected = _detect_operation(command)
     if detected is None:
@@ -740,9 +942,13 @@ def main() -> int:
         get_action_root(input_data, project_root) if input_data.get("cwd") else project_root
     )  # 本 repo 歸屬與未提交檔（AR）
     cwd = str(input_data.get("cwd") or os.getcwd())
-    linked_roots = _command_targets_outside_main_tree(command, action_root, cwd, logger)
+    wipes = _wipe_invocations(command, cwd)
+    undecided = _undecided_target(command, wipes)
+    linked_roots = None if undecided else _command_targets_outside_main_tree(
+        command, action_root, cwd, logger, project_root)
     if linked_roots is not None and not linked_roots:
         logger.info("命令目標為非主 repo，不套用主 repo 狀態條件，放行（操作=%s）", op_name)
+        _remind_uncommitted([inv.effective_dir for inv in wipes if inv.effective_dir], logger)
         return 0
     if linked_roots and _linked_worktrees_unbound(linked_roots, project_root, logger):
         logger.info(
@@ -754,17 +960,21 @@ def main() -> int:
     logger.info("命令目標為主 repo、有綁定的 linked worktree 或無法解析，維持既有判定（操作=%s）", op_name)
     dispatch_count = _get_active_dispatch_count(project_root, logger)
     status_failures: List[str] = []
-    main_repo_dirty = _has_main_repo_uncommitted_tracked_changes(
-        action_root, logger, status_failures
-    )
+    roots = _roots_to_check(wipes, action_root, project_root)
+    main_repo_dirty, checked_root = _dirty_checkout(roots, logger, status_failures)
+    note = checked_checkout_note(checked_root, undecided is not None or wipes is None)
+
+    if any(map(_cd_target_missing, wipes or [])):
+        note = checked_checkout_note(checked_root, undecided=True)
 
     is_parallel = dispatch_count is None or dispatch_count > 0
     is_main_repo_dirty = main_repo_dirty is None or main_repo_dirty
 
-    if is_parallel or is_main_repo_dirty:
+    if undecided or is_parallel or is_main_repo_dirty:
         logger.warning(
-            "全工作區破壞性操作被阻擋（操作=%s，活躍派發數=%s，主 repo 未提交變更=%s）",
+            "全工作區破壞性操作被阻擋（操作=%s，判不出目標=%s，活躍派發數=%s，主 repo 未提交變更=%s）",
             op_name,
+            undecided or "否",
             "未知(讀取失敗，保守阻擋)" if dispatch_count is None else dispatch_count,
             "未知(讀取失敗，保守阻擋)" if main_repo_dirty is None else main_repo_dirty,
         )
@@ -779,13 +989,15 @@ def main() -> int:
                 main_repo_dirty,
                 parse_cause,
                 status_failures[0] if status_failures else None,
-            ),
+                undecided,
+                "主 repo" if _same_path(checked_root, str(project_root)) else "被檢查的 checkout",
+            ) + note,
             file=sys.stderr,
         )
         return 2
 
     logger.info("非並行期且主 repo 乾淨，全工作區破壞性操作 WARN 放行（操作=%s）", op_name)
-    print(_build_warn_message(op_name), file=sys.stderr)
+    print(_build_warn_message(op_name) + note, file=sys.stderr)
     return 0
 
 

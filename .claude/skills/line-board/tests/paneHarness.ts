@@ -59,6 +59,8 @@ export type Stub = {
   files: Record<string, string>
   /** 主 checkout `/repo` 的協調票解析 CLI stdout；未給時為以 COORDINATION_TICKET 為協調票的 ok，null 表示 0 張。session root `/wt` 一律 0 張。 */
   projectConfig?: string | null
+  /** 解析 CLI `--locate` 找得到的票檔（票號到相對 repo root 的路徑）；未列的票號回 null。 */
+  located?: Record<string, string>
   /** 給定時取代解析 CLI 的回應（CLI 不可用等情形）。 */
   cliFailure?: CliFailure
   /** `~/.claude/sessions/` 內的檔名；undefined 表示該目錄無法列出。 */
@@ -88,6 +90,7 @@ function stubRepo(on: On, stub: Stub) {
   const logs: { text: string; to: string }[] = []
   const callOrder: string[] = []
   const cliCwds: string[] = []
+  const locateCalls: string[][] = []
   const coordinationStdout = (cwd: string | undefined): string => {
     if (cwd !== '/repo' || stub.projectConfig === null) return cliNone()
     return stub.projectConfig ?? cliOk(COORDINATION_TICKET)
@@ -101,6 +104,12 @@ function stubRepo(on: On, stub: Stub) {
       if (stub.cliFailure !== undefined) {
         if ('throws' in stub.cliFailure) return { deny: stub.cliFailure.throws }
         return { value: { ...stub.cliFailure, isStdoutTruncated: false, isStderrTruncated: false } }
+      }
+      if (e.argv[2] === '--locate') {
+        const ids = e.argv.slice(3, e.argv.indexOf('--project-dir'))
+        locateCalls.push(ids)
+        const paths = Object.fromEntries(ids.map(id => [id, stub.located?.[id] ?? null]))
+        return { value: { exitCode: 0, stdout: JSON.stringify({ paths }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
       }
       const stdout = coordinationStdout(e.init?.cwd)
       return { value: { exitCode: stdout.includes('"kind":"error"') ? 1 : 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -142,7 +151,7 @@ function stubRepo(on: On, stub: Stub) {
     logs.push({ text: e.text, to: e.to })
     return { value: undefined }
   })
-  return { readPaths, psCalls, opened, registered, logs, callOrder, cliCwds }
+  return { readPaths, psCalls, opened, registered, logs, callOrder, cliCwds, locateCalls }
 }
 
 const PANE = {
@@ -161,7 +170,7 @@ const PANE = {
 /** bodyColumns：面板內容寬（欄），預設 100；停靠在側邊的窄面板以 60 測。 */
 export async function startBoard($: Engine, on: On, stub: Stub, bodyColumns: number = PANE.props.bodyColumns) {
   const clock = mock.clock(on, { now: NOW_MS })
-  const { readPaths, psCalls, opened, registered, logs, callOrder, cliCwds } = stubRepo(on, stub)
+  const { readPaths, psCalls, opened, registered, logs, callOrder, cliCwds, locateCalls } = stubRepo(on, stub)
   await $.session.start({ cwd: stub.sessionRoot ?? '/wt', surface: 'terminal', isInteractive: true })
   await clock.advance(1)
   const ui = await $.ui.mount({
@@ -170,7 +179,7 @@ export async function startBoard($: Engine, on: On, stub: Stub, bodyColumns: num
     ...PANE,
     props: { ...PANE.props, bodyColumns },
   })
-  return { ui, readPaths, psCalls, opened, registered, logs, callOrder, cliCwds, clock }
+  return { ui, readPaths, psCalls, opened, registered, logs, callOrder, cliCwds, locateCalls, clock }
 }
 
 /** 掛上的 Pane。 */

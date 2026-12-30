@@ -18,9 +18,6 @@ import yaml
 
 from ticket_system.lib.ticket_builder import (
     TicketConfig,
-    format_ticket_id,
-    get_next_seq,
-    resolve_available_seq,
     create_ticket_frontmatter,
     create_ticket_body,
     validate_create_checklist,
@@ -33,6 +30,7 @@ from ticket_system.lib.ticket_loader import (
 )
 from ticket_system.lib import git_utils
 from ticket_system.lib.file_lock import create_id_allocation_lock
+from ticket_system.lib.ticket_id_allocator import iter_root_ticket_ids
 from ticket_system.lib.messages import (
     ErrorMessages,
     InfoMessages,
@@ -175,8 +173,8 @@ def execute(args: argparse.Namespace) -> int:
     dry_run = args.dry_run if hasattr(args, "dry_run") else False
     parent_id = args.parent if hasattr(args, "parent") else None
 
-    # IMP-072 方案 A：批次配號（get_next_seq / resolve_available_seq）+ 落盤與
-    # ticket create 共用同一目錄級 lock，防止跨 process 並行 create / bulk 撞號。
+    # IMP-072 方案 A：批次配號（iter_root_ticket_ids）+ 落盤與
+    # ticket create 共用全 repo 一把的 lock，防止跨 process 並行 create / bulk 撞號。
     # dry_run 不寫檔（無 race 標的），不持鎖。
     if dry_run:
         result = _create_batch_tickets(
@@ -241,8 +239,10 @@ def _create_batch_tickets(
     """
     result = BulkCreateResult(total=len(targets), dry_run=dry_run)
 
-    # 初始化 wave_seq_map
-    wave_seq_map: Dict[int, int] = {}
+    ticket_ids = iter_root_ticket_ids("batch-create")
+    if ticket_ids is None:
+        result.failed = [(t, BulkCreateMessages.TAG_UNAVAILABLE) for t in targets]
+        return result
 
     # 建立票目錄
     if not dry_run:
@@ -252,17 +252,8 @@ def _create_batch_tickets(
     # 迴圈建立各 Ticket
     for i, target in enumerate(targets, 1):
         try:
-            # 分配序號（使用 wave_seq_map 維持批次內遞增起點，避免競態）。
-            # 每個配號都經 resolve_available_seq 保證可用，消除稀疏佔用
-            # 撞號（例：起始 051 可用但 052 已被既有票佔用，批次 += 1 會撞）與
-            # 降級連鎖覆寫。dry_run 不寫檔，仍走 guard 使預演號與正式一致。
-            if wave not in wave_seq_map:
-                start = get_next_seq(version, wave)
-            else:
-                start = wave_seq_map[wave] + 1
-            seq = resolve_available_seq(version, wave, start)
-            wave_seq_map[wave] = seq
-            ticket_id = format_ticket_id(version, wave, seq)
+            # 起點是全部版本的最大號加 1，之後逐一遞增，不會撞到既有票
+            ticket_id = next(ticket_ids)
 
             # 建立 TicketConfig
             config = _create_ticket_config(

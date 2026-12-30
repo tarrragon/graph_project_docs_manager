@@ -43,7 +43,7 @@ git add .claude
 git commit -m "feat: 更新 .claude 配置"
 
 # 2. 推送到獨立 repo
-python3 ./.claude/scripts/sync-claude-push.py "更新說明"
+uv run --no-project ./.claude/scripts/sync-claude-push.py "更新說明"
 ```
 
 ### 從獨立 Repo 拉取更新
@@ -52,7 +52,7 @@ python3 ./.claude/scripts/sync-claude-push.py "更新說明"
 
 ```bash
 # 拉取最新配置
-python3 ./.claude/scripts/sync-claude-pull.py
+uv run ./.claude/scripts/sync-claude-pull.py
 ```
 
 **注意**：拉取會自動備份當前配置，如有問題可輕鬆還原。

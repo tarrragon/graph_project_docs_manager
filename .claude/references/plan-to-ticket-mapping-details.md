@@ -153,7 +153,7 @@ Plan 檔案通常包含以下結構：
 
 | 必填欄位 | 來源 | 說明 |
 |---------|------|------|
-| id | 自動產生 | `{版本}-W{wave}-{序號}` 格式 |
+| id | 自動產生 | 由 CLI 配發，格式見 ticket-id-conventions.md |
 | title | Plan 步驟標題 | 「動詞 + 目標」格式 |
 | type | Step 2 分類 | IMP/ADJ/ANA/DOC |
 | status | 固定 | pending |
@@ -234,5 +234,5 @@ Plan 檔案通常包含以下結構：
 
 ---
 
-**Last Updated**: 2026-02-06
-**Version**: 1.0.0
+**Last Updated**: 2026-12-30
+**Version**: 1.0.1

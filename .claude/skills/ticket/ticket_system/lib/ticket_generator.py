@@ -12,15 +12,11 @@ from pathlib import Path
 from ticket_system.lib.plan_parser import PlanParseResult, PlanTask
 from ticket_system.lib.ticket_builder import (
     TicketConfig,
-    format_ticket_id,
-    format_child_ticket_id,
-    get_next_seq,
-    get_next_child_seq,
-    resolve_available_seq,
     create_ticket_frontmatter,
     create_ticket_body,
     validate_create_checklist,
 )
+from ticket_system.lib.ticket_id_allocator import iter_root_ticket_ids
 
 
 @dataclass
@@ -209,7 +205,9 @@ def generate(
     task_waves = _assign_wave(parse_result, base_wave)
 
     generated_tickets: List[GeneratedTicket] = []
-    wave_seq_map: Dict[int, int] = {}  # 內部計數器：記錄每個 Wave 已使用的序號
+    ticket_ids = iter_root_ticket_ids("generate")
+    if ticket_ids is None:
+        return GenerationResult(success=False, error_message="取不到票號標籤（原因見上方錯誤）", dry_run=dry_run)
 
     try:
         for task in parse_result.tasks:
@@ -220,20 +218,8 @@ def generate(
             wave = task_waves.get(task_order_str, base_wave)
 
             # 產生 Ticket ID
-            # 首次遇到此 Wave 時，從磁碟初始化起始序號；後續以前一配號 + 1 為起點。
-            #每個配號都經 resolve_available_seq 探測檔案系統，保證可用，
-            # 消除稀疏佔用撞號（起始可用但後續 seq 已被既有票佔用，純 += 1 會撞）與
-            # 降級連鎖覆寫（R1）。存解析後值——下一項起點 = 實配值 + 1。
-            # ticket_generator 是 per-task 多 wave 呼叫端（wave_seq_map 多 key 並存），
-            # 故 guard 對每個 wave key 獨立生效。
-            if wave not in wave_seq_map:
-                start = get_next_seq(version, wave)
-            else:
-                start = wave_seq_map[wave] + 1
-            seq = resolve_available_seq(version, wave, start)
-            wave_seq_map[wave] = seq
-
-            ticket_id = format_ticket_id(version, wave, seq)
+            # 起點是全部版本的最大號加 1，之後逐一遞增，不分 Wave
+            ticket_id = next(ticket_ids)
 
             # 建立 TicketConfig
             config: TicketConfig = {

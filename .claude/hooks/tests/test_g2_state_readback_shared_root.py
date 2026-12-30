@@ -78,8 +78,19 @@ def _run_cdw(cwd, tmp_path, session, tokens):
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("HOOK_TEST_ISOLATION", "CLAUDE_PROJECT_DIR")
+        if k not in (
+            "HOOK_TEST_ISOLATION",
+            "CLAUDE_PROJECT_DIR",
+            "CLAUDE_PID",
+            "CONTEXT_DEPTH_WARNING_THRESHOLD",
+        )
     }
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    (home / ".claude" / "settings.json").write_text(
+        json.dumps({"autoCompactEnabled": False}), encoding="utf-8"
+    )
+    env["HOME"] = str(home)
     proc = subprocess.run(
         [sys.executable, str(CDW_PATH)],
         input=json.dumps({"session_id": session, "transcript_path": str(t)}),
@@ -105,7 +116,7 @@ def test_cdw_main_checkout_writes_main_hook_logs(repos, tmp_path):
     rc, out = _run_cdw(main, tmp_path, "s1", DEEP)
     assert rc == 0
     assert "context-depth-warning" in out
-    assert _state(main) == {"s1": DEEP // 50_000}
+    assert _state(main) == {"s1": True}
     assert (_hook_logs(main) / CDW_LOG).is_file()
 
 
@@ -114,7 +125,7 @@ def test_cdw_linked_worktree_state_and_log_land_in_main(repos, tmp_path):
     rc, out = _run_cdw(wt, tmp_path, "s1", DEEP)
     assert rc == 0
     assert "context-depth-warning" in out
-    assert _state(main) == {"s1": DEEP // 50_000}
+    assert _state(main) == {"s1": True}
     assert (_hook_logs(main) / CDW_LOG).is_file()
     assert not (_hook_logs(wt) / CDW_STATE).exists()
     assert not list(wt.rglob("context-depth-warning-state.json"))
@@ -136,7 +147,7 @@ def test_cdw_different_sessions_do_not_overwrite_each_other(repos, tmp_path):
     _run_cdw(main, tmp_path, "sA", DEEP)
     _run_cdw(wt, tmp_path, "sB", DEEP + 100_000)
     state = _state(main)
-    assert state == {"sA": DEEP // 50_000, "sB": (DEEP + 100_000) // 50_000}
+    assert state == {"sA": True, "sB": True}
 
 
 def test_cdw_below_threshold_clears_only_own_session(repos, tmp_path):
@@ -144,7 +155,7 @@ def test_cdw_below_threshold_clears_only_own_session(repos, tmp_path):
     _run_cdw(main, tmp_path, "sA", DEEP)
     _run_cdw(main, tmp_path, "sB", DEEP)
     _run_cdw(wt, tmp_path, "sA", SHALLOW)
-    assert _state(main) == {"sB": DEEP // 50_000}
+    assert _state(main) == {"sB": True}
 
 
 def _load_audit():

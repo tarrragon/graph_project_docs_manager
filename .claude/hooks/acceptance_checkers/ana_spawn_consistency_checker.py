@@ -78,6 +78,12 @@ import sys
 from pathlib import Path
 from typing import Callable, Optional
 
+_claude_dir = Path(__file__).parent.parent.parent
+if str(_claude_dir) not in sys.path:
+    sys.path.insert(0, str(_claude_dir))
+
+from lib.markdown_sections import extract_h2_section
+
 from acceptance_checkers.spawn_request_checker import iter_spawn_request_entries
 
 # 套用本檢查的票型（2026-11-12 由 ANA 擴及 DOC）
@@ -215,11 +221,9 @@ def _strip_excluded_tables(section: str) -> str:
 
 def _extract_solution_section(content: str) -> str | None:
     """擷取 ## Solution 區段（到下一個 ## 或檔尾為止）。"""
-    pattern = r"^## Solution\s*\n(.*?)(?=^## |\Z)"
-    match = re.search(pattern, content, re.MULTILINE | re.DOTALL)
-    if not match:
+    section = extract_h2_section(content, "Solution")
+    if section is None:
         return None
-    section = match.group(1)
     # 移除 HTML 註解（模板 placeholder）
     section = re.sub(r"<!--.*?-->", "", section, flags=re.DOTALL)
     # 移除來源票對照類表格（不影響其他計數邏輯）
@@ -685,10 +689,13 @@ def _format_block_message(
         f"未落地: {n_planned - n_actual} 項\n"
         f"\n"
         f"修復方式（擇一）：\n"
-        f"  1. 直接建票：`ticket create --source-ticket {ticket_id} --action <動詞> "
-        f"--target <對象> --type <IMP|ADJ|ANA|DOC> --why <依據>`\n"
-        f"     （CLI 建立當下即回填 source_ticket / spawned_tickets 雙向欄位；\n"
-        f"      子任務形態改用 `--parent {ticket_id}`）\n"
+        f"  1. 直接建票，依落地票所屬版本選路線"
+        f"（見 ticket-lifecycle.md〈ANA Ticket 落地下游血緣選擇〉）：\n"
+        f"     - 本版範圍：`ticket create --parent {ticket_id} --action <動詞> "
+        f"--target <對象> --type <IMP|ADJ|ANA|DOC> --why <依據>` 建 children\n"
+        f"     - 依〈兩期〉排入後續版本：`ticket create --version <目標版本> "
+        f"--source-ticket {ticket_id} --action <動詞> "
+        f"--target <對象> --type <IMP|ADJ|ANA|DOC> --why <依據>` 建根票\n"
         f"  2. 成票與否需 PM 裁決：先 `ticket track add-spawn-request {ticket_id} "
         f"--what ... --why ... --type ... --priority ...`，\n"
         f"     再以 `ticket track resolve-spawn-request {ticket_id} SR-N "

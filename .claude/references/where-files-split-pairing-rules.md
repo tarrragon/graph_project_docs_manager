@@ -10,7 +10,7 @@
 
 本專案 `.claude/` 規則目錄採「骨架（索引）+ 實質內容（詳版）」雙檔拆分架構：
 
-- **骨架**（auto-load）：`rules/core/X.md`、`pm-rules/X.md` — 每次 session 自動載入，只含觸發指標、摘要、索引表。
+- **骨架**（auto-load）：`rules/core/X.md`、`pm-rules/X.md` — 前者 session 自動載入（檔頭有 `paths` 的碰到符合的檔才載入），後者按需讀取；只含觸發指標、摘要、索引表。
 - **實質內容**（按需讀取）：`references/X.md`、`references/X-details.md` — 詳細規則、範例、深度說明。
 
 骨架第一行通常含「完整規則：references/X.md（按需讀取）」明示引用。

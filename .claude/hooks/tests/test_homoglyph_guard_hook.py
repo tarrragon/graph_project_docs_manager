@@ -316,3 +316,145 @@ def test_mutation_without_scan_flips_to_allow(monkeypatch, tmp_path):
     )
     repo = _make_repo_with_staged_change(tmp_path, "這是汙染的說明", "這是汲染的說明")
     assert _run_hook(monkeypatch, 'setsid git commit -m "x"', project_root=repo) == 0
+
+
+# ============================================================================
+# 依 commit 目標 checkout 判定（真實 git repo 與 linked worktree，兩個方向）
+# ============================================================================
+
+import pytest  # noqa: E402
+
+_BOTH = ["main", "linked"]
+_LEAVING = "cd {t} && git commit -m x"
+_TO_TARGET = {"dash_c": "git -C {t} commit -m x", "subshell": "(cd {t} && git commit -m x)",
+              "cd": _LEAVING}
+_KEEP_HOST = {"dash_c": "git -C {t} commit -m x", "subshell": "(cd {t} && git commit -m x)",
+              "cd_semicolon": "cd {t}; git commit -m x"}
+
+
+def _other(name: str) -> str:
+    return "linked" if name == "main" else "main"
+
+
+@pytest.fixture
+def xco(tmp_path):
+    """主 checkout 與其 linked worktree，兩者皆乾淨。"""
+    main_root, linked = tmp_path.resolve() / "co" / "main", tmp_path.resolve() / "co" / "linked"
+    _init_repo(main_root)
+    (main_root / "notes.md").write_text("這是汙染的說明", encoding="utf-8")
+    _git(main_root, "add", "-A")
+    _git(main_root, "commit", "-q", "-m", "base")
+    _git(main_root, "worktree", "add", "-q", "-b", "linked-branch", str(linked))
+    return {"main": main_root, "linked": linked}
+
+
+def _violate(root: Path) -> None:
+    (root / "notes.md").write_text("這是汲染的說明", encoding="utf-8")
+    _git(root, "add", "notes.md")
+
+
+def _xrun(monkeypatch, session: Path, command: str) -> int:
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(session)}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(session))
+    monkeypatch.setenv("HOOK_TEST_ISOLATION", "1")
+    return main()
+
+
+def _xlog(session: Path) -> str:
+    files = (session / ".claude" / "hook-logs" / "homoglyph-guard-hook").glob("*.log")
+    return "".join(f.read_text(encoding="utf-8") for f in files)
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+@pytest.mark.parametrize("form", _TO_TARGET)
+def test_target_checkout_violation_denied(monkeypatch, capsys, xco, bad, form):
+    _violate(xco[bad])
+    command = _TO_TARGET[form].format(t=xco[bad])
+    assert _xrun(monkeypatch, xco[_other(bad)], command) == 2
+    assert f"被檢查的 checkout：{xco[bad]}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+@pytest.mark.parametrize("form", _KEEP_HOST)
+def test_session_violation_still_denied(monkeypatch, xco, bad, form):
+    _violate(xco[bad])
+    command = _KEEP_HOST[form].format(t=xco[_other(bad)])
+    assert _xrun(monkeypatch, xco[bad], command) == 2
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+def test_proven_leaving_command_allowed(monkeypatch, xco, bad):
+    """唯一放寬：cd <絕對路徑> && git commit 不查 session checkout。"""
+    _violate(xco[bad])
+    assert _xrun(monkeypatch, xco[bad], _LEAVING.format(t=xco[_other(bad)])) == 0
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+def test_plain_commit_in_violating_session_denied(monkeypatch, xco, bad):
+    _violate(xco[bad])
+    assert _xrun(monkeypatch, xco[bad], "git commit -m x") == 2
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+def test_undecided_target_judged_by_session(monkeypatch, capsys, xco, bad):
+    _violate(xco[bad])
+    assert _xrun(monkeypatch, xco[bad], 'git -C "$R" commit -m x') == 2
+    assert "判不出命令的目標目錄" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+def test_unreadable_target_staged_content_allows_and_logs(monkeypatch, xco, bad):
+    git_dir = subprocess.run(
+        ["git", "-C", str(xco[bad]), "rev-parse", "--absolute-git-dir"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    (Path(git_dir) / "index").write_bytes(b"broken")
+    session = xco[_other(bad)]
+    assert _xrun(monkeypatch, session, f"git -C {xco[bad]} commit -m x") == 0
+    assert "git diff --cached 失敗" in _xlog(session)
+
+
+def test_both_checkouts_violating_denied(monkeypatch, xco):
+    """兩處都有違規時，命令指向另一處仍擋下。"""
+    _violate(xco["main"])
+    _violate(xco["linked"])
+    assert _xrun(monkeypatch, xco["main"], f"git -C {xco['linked']} commit -m x") == 2
+
+
+def _base_repo(root: Path, *init_args: str) -> Path:
+    _init_repo(root)
+    if init_args:
+        _git(root, "init", "-q", *init_args)
+    (root / "notes.md").write_text("這是汙染的說明", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    return root
+
+
+@pytest.mark.parametrize("bad", _BOTH)
+def test_leaving_to_other_repo_still_checks_session(monkeypatch, tmp_path, xco, bad):
+    """目標不屬於同 repo 時沒有可查的目標，退回 session checkout。"""
+    other = _base_repo(tmp_path.resolve() / "other")
+    _violate(xco[bad])
+    assert _xrun(monkeypatch, xco[bad], _LEAVING.format(t=other)) == 2
+
+
+def test_separate_git_dir_session_still_checked(monkeypatch, tmp_path):
+    base = tmp_path.resolve()
+    main_root = _base_repo(base / "sep", f"--separate-git-dir={base / 'gitdir'}")
+    _git(main_root, "worktree", "add", "-q", "-b", "sep-linked", str(base / "sep-linked"))
+    _violate(main_root)
+    assert _xrun(monkeypatch, main_root, _LEAVING.format(t=base / "sep-linked")) == 2
+
+
+def test_relative_dash_c_resolves_from_payload_cwd(monkeypatch, xco):
+    """cwd 與 CLAUDE_PROJECT_DIR 不同時，相對路徑以 cwd 為起點。"""
+    _violate(xco["linked"])
+    (xco["linked"] / "sub").mkdir()
+    payload = {"tool_name": "Bash", "cwd": str(xco["linked"] / "sub"),
+               "tool_input": {"command": "git -C .. commit -m x"}}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(xco["main"]))
+    monkeypatch.setenv("HOOK_TEST_ISOLATION", "1")
+    assert main() == 2

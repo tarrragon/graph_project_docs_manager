@@ -1,6 +1,16 @@
 # requirement-protocol 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 0.10.1（2026-12-28）— 本版變更：
+
+- **使用者沒有判斷依據的題目不拿去問**：`requirement-protocol` 的「visible 三問」加例外，領域專業問題能低成本改回時自行決定並說明；涉及不可逆、費用、安全、法律或個人資料時先給結論再請使用者同意。新功能需求最多先問一題使用經驗。`power-asymmetry-rules` 把「不懂該領域，你決定」視為有效委託。提案範本的〈討論記錄〉加決策來源欄（tarrragon/claude#218）。
+
+**Version**: 0.10.0 — Core Principles 新增〈0. 先判答案形狀，再展開〉：可行性／量測／建置三種答案形狀分流，可行性只做能力探針；完整元素引用前置階段方法論（portability-allow 專案落地指標），本 skill 不另寫。觸發路由加「能不能做 X」一列。
+
+**Version**: 0.9.1 — 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
+
+**Version**: 0.9.0 — 內文的優化、在線、補丁依所指換成台灣用語（最佳化、強化、改善；線上、在線上、同時執行；修補、修補檔、更新檔）。
 
 **Version**: 0.8.5 — 正文與 principle 卡的否定起手句（「不是 X、是 Y」）改成重點先行，核心概念移到句首、被否定的一半留作句尾對照；同步 blog 對應 report 卡的同一批改寫，語意不變
 

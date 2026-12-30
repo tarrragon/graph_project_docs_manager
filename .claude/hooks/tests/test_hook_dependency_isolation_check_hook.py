@@ -705,3 +705,38 @@ class TestIsRelevantEditTarget:
 
     def test_empty_path_does_not_match(self, hook_mod):
         assert not hook_mod.is_relevant_edit_target("")
+
+
+# ---------------------------------------------------------------------------
+# 走訪排除與註冊事件
+# ---------------------------------------------------------------------------
+
+
+def test_local_index_skips_state_directories(hook_mod, tmp_path):
+    claude = tmp_path / ".claude"
+    for rel in (
+        "migration-backups/backup_mod.py",
+        "worktrees/w/worktree_mod.py",
+        "hook-logs/log_mod.py",
+        "lib/lib_mod.py",
+    ):
+        path = claude / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+
+    assert hook_mod.build_local_module_index(claude) == {"lib_mod"}
+
+
+def test_registered_only_for_edit_events():
+    settings = json.loads(
+        (HOOK_PATH.parent.parent / "settings.json").read_text(encoding="utf-8")
+    )
+    registered = [
+        (event, group.get("matcher"))
+        for event, groups in settings["hooks"].items()
+        for group in groups
+        for hook in group["hooks"]
+        if HOOK_PATH.name in hook.get("command", "")
+    ]
+
+    assert registered == [("PostToolUse", "Edit"), ("PostToolUse", "Write")]

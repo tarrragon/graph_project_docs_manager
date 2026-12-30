@@ -53,7 +53,7 @@ import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Tuple, Union
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 _GIT_TIMEOUT = 10
 # 哨兵：呼叫端未指定 timeout 時，於呼叫當下讀取模組層 _GIT_TIMEOUT（而非定義當下綁定
@@ -70,6 +70,12 @@ _RETRY_WAIT_SECONDS = 1
 # ``fatal: Unable to create '/repo/.git/index.lock': File exists.`` 與
 # ``error: cannot lock ref 'HEAD': Unable to create '/repo/.git/refs/heads/main.lock'``。
 _LOCK_PATH_RE = re.compile(r"'([^']*\.lock)'")
+
+# reference-transaction hook 中止交易時 git 自身輸出的字面
+_HOOK_REJECTION_TEXT = "ref updates aborted by hook"
+
+# 自動提交路徑轉印守衛輸出的標頭；track commit 用自己的標頭
+AUTO_COMMIT_RELAY_HEADER = "[ticket auto-commit] reference-transaction 輸出："
 
 # 鎖存在超過此秒數即判為崩潰殘骸而非並行活鎖。判準來源：活鎖由持鎖行程在
 # 單一 git 操作內建立與釋放，實測約十秒內消失；殘骸的 mtime 停在崩潰時刻，
@@ -139,8 +145,13 @@ def _run_git(
     env: Optional[dict] = None,
     timeout=_DEFAULT_TIMEOUT,
     input_text: Optional[str] = None,
+    keep_stderr: bool = False,
 ) -> Tuple[bool, str, str]:
-    """執行單次 git 命令，回傳 (success, stdout, stderr)。"""
+    """執行單次 git 命令，回傳 (success, stdout, stderr)。
+
+    成功時 stderr 固定回傳空字串；``keep_stderr`` 為 True 時原樣回傳。
+    update-index 遇到不接受的路徑時只印「Ignoring path」並以 0 結束，此處視為失敗。
+    """
     if timeout is _DEFAULT_TIMEOUT:
         timeout = _GIT_TIMEOUT
     try:
@@ -159,8 +170,9 @@ def _run_git(
     except FileNotFoundError:
         return False, "", "找不到 git"
 
-    if result.returncode == 0:
-        return True, result.stdout, ""
+    ignored = any(ln.startswith("Ignoring path ") for ln in (result.stderr or "").splitlines())
+    if result.returncode == 0 and not ignored:
+        return True, result.stdout, (result.stderr or "") if keep_stderr else ""
     return False, result.stdout, result.stderr.strip()
 
 
@@ -171,8 +183,11 @@ def _is_lock_contention(err: str) -> bool:
     （update-ref 撞 ref 鎖）、以及任何被單引號包住的 ``*.lock`` 路徑
     （``refs/heads/*.lock`` 與 ``HEAD.lock`` 皆屬此類）。原實作只比對
     ``index.lock`` 子字串，對 update-ref 的錯誤文字恆為 False。
+
+    hook 中止不是撞鎖：hook 執行時 ref 鎖已取得。守衛訊息可能列出被擋的
+    ``*.lock`` 檔（如 ``uv.lock``），與第三種形態同形，故先排除。
     """
-    if not err:
+    if not err or _HOOK_REJECTION_TEXT in err:
         return False
     if "index.lock" in err or "cannot lock ref" in err:
         return True
@@ -280,14 +295,18 @@ def _run_git_with_lock_retry(
     max_retries: int = _MAX_RETRIES,
     wait_seconds: int = _RETRY_WAIT_SECONDS,
     input_text: Optional[str] = None,
+    keep_stderr: bool = False,
 ) -> Tuple[bool, str, str]:
-    """遇鎖競爭時等待重試（禁止刪除 lock 檔）。
+    """遇鎖競爭時等待重試（禁止刪除 lock 檔）。``keep_stderr`` 見 ``_run_git``。
 
     重試涵蓋 ``index.lock`` 與 ref 鎖（``refs/heads/*.lock`` / ``HEAD.lock``）。
     重試前先判讀鎖齡：命中持久殘骸即立即放棄並在錯誤文字後附上診斷，避免把
     「立刻失敗」換成「永遠重試」。
     """
-    ok, out, err = _run_git(args, cwd=cwd, env=env, timeout=timeout, input_text=input_text)
+    run_kwargs = dict(cwd=cwd, env=env, timeout=timeout, input_text=input_text)
+    if keep_stderr:
+        run_kwargs["keep_stderr"] = True
+    ok, out, err = _run_git(args, **run_kwargs)
     attempt = 1
     # CAS 拒絕以同一 old_head 重試必敗，由呼叫端整個流程重做，這裡不空等
     while (
@@ -298,7 +317,7 @@ def _run_git_with_lock_retry(
         if diagnosis:
             return False, out, f"{err}\n{diagnosis}"
         time.sleep(wait_seconds)
-        ok, out, err = _run_git(args, cwd=cwd, env=env, timeout=timeout, input_text=input_text)
+        ok, out, err = _run_git(args, **run_kwargs)
         attempt += 1
     if not ok and _is_lock_contention(err):
         diagnosis = _stale_lock_diagnosis(err, cwd)
@@ -313,7 +332,8 @@ def _describe_update_ref_failure(
     """組出 update-ref 失敗的錯誤字串：原因 + commit SHA + 鎖殘骸歸屬。
 
     兩項附加輸出各自對應一個既有失效路徑。commit-tree SHA 未被任何 ref
-    指向，錯誤中不帶它等於讓已完成的工作無法被手動 CAS 接續；鎖殘骸歸屬
+    指向，帶出供查證（不供人工 update-ref：過期基準會覆蓋剛落地的提交）。重新提交走
+    ``ticket track commit``，不重跑原寫入命令（內容已在票檔）。鎖殘骸歸屬
     以「呼叫前不存在、失敗後存在」判定，因為合法的移除判準是可溯源為自己
     的產物，執行者不知道自己留下了什麼就沒有人有資格清理。
     """
@@ -332,7 +352,9 @@ def _describe_update_ref_failure(
     reason = err or "HEAD 於提交期間被並行移動"
     return (
         f"{reason}\n[已建立的 commit-tree SHA] {commit_sha}"
-        f"（commit 物件已存在但無 ref 指向，可據此手動完成 CAS）\n[鎖殘骸歸屬] {residue_note}"
+        "（commit 物件已存在但無 ref 指向；請以 ticket track commit 重新提交，"
+        "不要重跑原本的寫入命令，也不要自行執行 update-ref）"
+        f"\n[鎖殘骸歸屬] {residue_note}"
     )
 
 
@@ -443,12 +465,25 @@ def _warn_sync_failed(paths: List[str], step: str, err: str) -> None:
     commit 已成功，不回傳錯誤；但 entry 可能停在舊版本，須讓使用者能處置。
     """
     remedy = "；".join(f"git restore --staged -- {p}" for p in paths)
-    print(
-        f"[WARNING] 共用 index 同步失敗（{step}）：{err}\n"
+    message = (
+        f"共用 index 同步失敗（{step}）：{err}\n"
         f"受影響路徑（共用 index entry 可能比 HEAD 舊）：{', '.join(paths)}\n"
-        f"補救指令（確認該路徑無需保留的 staged 內容後執行）：{remedy}",
-        file=sys.stderr,
+        f"補救指令（確認該路徑無需保留的 staged 內容後執行）：{remedy}"
     )
+    print(f"[WARNING] {message}", file=sys.stderr)
+    _log_sync_failure(message)
+
+
+def _log_sync_failure(message: str, level: str = "WARNING") -> None:
+    """同步失敗與補做結果寫日誌檔；日誌自身失敗只轉 stderr，不影響提交結果。"""
+    try:
+        log_dir = hook_log_dir(_SYNC_LOG_NAME)
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, "index-sync-" + time.strftime("%Y%m%d") + ".log")
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {level} - {message}\n")
+    except OSError as exc:
+        print(f"[WARNING] 同步失敗日誌寫入失敗：{exc}", file=sys.stderr)
 
 
 def _run_sync_step_with_budget(
@@ -505,6 +540,7 @@ def _is_superseded_pre_commit_stage(
 def _sync_shared_index_after_commit(
     paths: List[str], tree_sha: str, cwd: str, old_head: Optional[str] = None,
     pre_commit_entries: Optional[Dict[str, Optional[str]]] = None,
+    added_paths: Sequence[str] = (),
 ) -> List[str]:
     """提交成功（update-ref 已推進 HEAD）後，將本次 ``paths`` 同步至共用
     index，避免共用 index 對這些路徑停留在舊 HEAD 狀態（凍結累積），日後
@@ -519,7 +555,8 @@ def _sync_shared_index_after_commit(
     未出現在該路徑最近 ``_OWN_HISTORY_LOOKBACK`` 次提交歷史中，代表有人另外
     stage 了內容，不覆寫，改印 WARNING。例外：``pre_commit_entries``（提交前
     共用 index 快照，僅含整檔提交的路徑）顯示 entry 是本次提交所取代的提交前
-    暫存時視為己方（判準見 ``_is_superseded_pre_commit_stage``）。
+    暫存時視為己方（判準見 ``_is_superseded_pre_commit_stage``）。``added_paths``
+    是先前提交新增、同步失敗的路徑：index 缺項是同步未完成，視為己方。
 
     僅動共用 index 中本次 ``paths`` 涉及的項目，不做全量 read-tree（避免
     覆蓋共用 index 中其他未提交的 staged 內容），不刪任何鎖。
@@ -555,7 +592,7 @@ def _sync_shared_index_after_commit(
         # 每次同步都落在 known 之外，被永久當成他方 stage
         is_own = entry in known or _is_superseded_pre_commit_stage(
             path, entry, pre_commit_entries or {}, tree_entries, parent_entries
-        ) or (
+        ) or (entry is None and path in added_paths) or (
             entry is not None
             and entry != "conflict"
             and entry in _path_history_entries(path, cwd)
@@ -571,12 +608,13 @@ def _sync_shared_index_after_commit(
         )
 
     present = [p for p in to_sync if p in head_entries]
+    # NUL 分隔：換行會被 Windows 的 text 模式寫成 CRLF，git 把 CR 當成路徑的一部分而略過
     index_info = "".join(
-        "{} {} 0\t{}\n".format(*head_entries[p].split(), p) for p in present
+        "{} {} 0\t{}\0".format(*head_entries[p].split(), p) for p in present
     )
     if index_info:
         ok, err = _run_sync_step_with_budget(
-            ["git", "update-index", "--index-info"], cwd, os.path.join(cwd, present[0]),
+            ["git", "update-index", "-z", "--index-info"], cwd, os.path.join(cwd, present[0]),
             input_text=index_info,
         )
         if not ok:
@@ -593,6 +631,77 @@ def _sync_shared_index_after_commit(
             _warn_sync_failed(missing, "force-remove", err)
             failed.extend(missing)
     return failed
+
+
+def _load_pending_commit():
+    """延遲匯入接手標記模組（本檔可能以檔案路徑單獨載入）；失敗寫 stderr 回傳 None。"""
+    try:
+        from ticket_system.lib import pending_commit
+    except Exception as exc:  # 提交已成功，標記功能不可用不得使呼叫端失敗
+        print(f"[WARNING] 共用 index 待補標記不可用：{exc}", file=sys.stderr)
+        return None
+    return pending_commit
+
+
+def _mark_index_sync_failed(failed: List[str], toplevel: str, old_head: str) -> None:
+    """為同步失敗的路徑留待補標記；寫入失敗由 ``pending_commit.write`` 回報。"""
+    pending_commit = _load_pending_commit()
+    if pending_commit is None:
+        return
+    stem = os.path.splitext(os.path.basename(failed[0]))[0]
+    # 讀不到提交前版本時不記新增清單，維持「缺項不寫回」的保守行為
+    before = _blob_entries(old_head, failed, toplevel)
+    added = [] if before is None else [p for p in failed if p not in before]
+    pending_commit.write(
+        stem, [os.path.join(toplevel, p) for p in failed], "",
+        kind=pending_commit.KIND_INDEX_SYNC, repo=toplevel,
+        added_paths=[os.path.join(toplevel, p) for p in added],
+    )
+
+
+def _resync_marker(marker: dict, toplevel: str) -> bool:
+    """處理一筆 index-sync 標記；回傳 True 表可刪除。"""
+    repo = marker["repo"]
+    if not os.path.isdir(repo):
+        return True  # worktree 已移除，其 index 隨之消失
+    if os.path.realpath(repo) != os.path.realpath(toplevel):
+        return False
+    paths, added = (
+        [os.path.relpath(p, repo).replace(os.sep, "/") for p in marker.get(key, [])]
+        for key in ("paths", "added_paths")
+    )
+    return not _sync_shared_index_after_commit(paths, "HEAD", repo, added_paths=added)
+
+
+def resync_pending_index(toplevel: str) -> List[str]:
+    """重做 ``toplevel`` 名下待補標記的共用 index 同步，回傳已結清的標記檔名。
+
+    以當下 HEAD 為準，不傳 old_head 與提交前快照；他方另外 stage 的內容由
+    ``_sync_shared_index_after_commit`` 保護（不覆寫、印 WARNING，標記照樣結清）。
+    仍同步失敗者保留標記。checkout 已不存在（worktree 移除）的標記直接刪除。
+    不拋例外：呼叫端的提交已成功。
+    """
+    pending_commit = _load_pending_commit()
+    if pending_commit is None:
+        return []
+    resolved: List[str] = []
+    for marker_path, marker in pending_commit.list_markers(cwd=toplevel):
+        if marker.get("kind") != pending_commit.KIND_INDEX_SYNC:
+            continue
+        try:
+            if not _resync_marker(marker, toplevel):
+                continue
+            if not pending_commit.delete(marker_path, expected=marker):
+                continue  # 處理期間被寫入新內容或取不到鎖，下次再結清
+            resolved.append(marker_path.name)
+            _log_sync_failure(
+                f"待補標記已結清：{marker_path.name}（{marker['repo']}）", level="INFO"
+            )
+        except Exception as exc:
+            message = f"待補標記處理失敗，保留 {marker_path}: {exc}"
+            print(f"[WARNING] {message}", file=sys.stderr)
+            _log_sync_failure(message)
+    return resolved
 
 
 @dataclass(frozen=True)
@@ -676,7 +785,7 @@ def _stage_appended_blob(
 # update-ref 持有 ref 鎖期間會執行 reference-transaction hook，hook 內啟動 python
 # 掃描內容佔了持鎖時間的一半以上。本模組在取鎖之前先以「同一份 guard」對同一個
 # commit 試跑；只在無任何發現、非合併時，才於該次 update-ref 的環境帶
-# GUARD_PREVALIDATED=<new>:<old>:<ref>，由 hook shim 以 sh 比對 stdin 全等後放行。
+# GUARD_PREVALIDATED=<new>:<old>:<ref>，由 hook shim 以 sh 比對 stdin 後放行（略過 ref 為 HEAD 的行，其餘須全等）。
 # 唯一危險方向是錯誤命中，故任何不確定（deny、WARN、載入失敗、合併中、detached
 # HEAD）都不設 env，退回 hook 的完整掃描。
 # ---------------------------------------------------------------------------
@@ -687,6 +796,7 @@ _GUARD_RELPATH = ".claude/hooks/git-ref-transaction-content-guard.py"
 _GUARD_BLOCK_EXIT_CODE = 87  # 須與 guard 的 EXIT_BLOCK 一致
 _GUARD_PREVALIDATE_TIMEOUT = 300
 _PREVALIDATE_LOG_NAME = "git-ops-prevalidate"
+_SYNC_LOG_NAME = "git-ops-index-sync"
 
 
 def hook_log_dir(name: str) -> str:
@@ -744,8 +854,42 @@ def _report_prevalidate_failure(repo_root: str, reason: str) -> None:
         print(f"[WARNING] 預驗證日誌寫入失敗：{exc}", file=sys.stderr)
 
 
+# CAS 重試沿用預驗證：僅限合併閘門持有檢查本來就放行的路徑，與
+# worktree skill merge_gate.RETRY_REUSE_EXEMPT_GLOBS 同範圍（測試比對兩者）。
+_PREVALIDATE_REUSE_RE = re.compile(
+    r"^docs/work-logs/(?:(?:.+/)?(?:tickets/[^/]*\.md|v[^/]*-main\.md)|topic-assignments\.txt)$"
+)
+# 本行程內守衛回報乾淨的變更鍵；阻擋、警告、失敗不記錄。
+_PREVALIDATED_CLEAN: set = set()
+
+
+def _prevalidate_reuse_key(
+    repo_root: str, ref: str, old_head: str, commit_sha: str
+) -> Optional[Tuple[str, str, str, str]]:
+    """守衛讀到的變更內容之鍵；不可沿用（含任何讀取失敗）時回傳 None。"""
+    ok, raw, _err = _run_git(
+        ["git", "diff", "--raw", "--no-abbrev", "--no-renames", "-z", old_head, commit_sha],
+        cwd=repo_root,
+    )
+    if not ok:
+        return None
+    # -z 格式每個路徑為「meta NUL path NUL」
+    fields = raw.split("\0")[:-1]
+    metas, paths = fields[0::2], fields[1::2]
+    # 先判空：「全部路徑符合」對空清單恆成立
+    if not paths or len(metas) != len(paths) or not all(m.startswith(":") for m in metas):
+        return None
+    if not all(_PREVALIDATE_REUSE_RE.match(p) for p in paths):
+        return None
+    ok, message, _err = _run_git(["git", "log", "-1", "--format=%B", commit_sha], cwd=repo_root)
+    return (repo_root, ref, raw, message) if ok else None
+
+
 def _prevalidate_guard_env(repo_root: str, commit_sha: str, old_head: str) -> Optional[str]:
     """回傳 GUARD_PREVALIDATED 的值；任何條件不成立回傳 None（不設 env）。
+
+    同一行程內變更鍵相同且前次乾淨時不重跑守衛（縮短 CAS 重試的窗口），
+    token 仍以本次的 commit 與 HEAD 組出。
 
     分支以 ``repo_root`` 的 symbolic-ref HEAD 取得（寫入發生的 checkout），不讀
     CLAUDE_PROJECT_DIR——worktree 情境該變數可能指向別的 checkout。
@@ -759,6 +903,10 @@ def _prevalidate_guard_env(repo_root: str, commit_sha: str, old_head: str) -> Op
         return None  # 合併中兩端判定不同，一律完整掃描
     if not os.path.isfile(os.path.join(repo_root, _GUARD_RELPATH)):
         return None  # 未安裝 guard：shim 本身也不會掃描
+    token = f"{commit_sha}:{old_head}:{ref}"
+    key = _prevalidate_reuse_key(repo_root, ref, old_head, commit_sha)
+    if key is not None and key in _PREVALIDATED_CLEAN:
+        return token
     try:
         rc, out, err = _run_guard_prevalidate(repo_root, f"{old_head} {commit_sha} {ref}\n")
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -771,13 +919,25 @@ def _prevalidate_guard_env(repo_root: str, commit_sha: str, old_head: str) -> Op
         return None
     if out.strip() != _GUARD_PREVALIDATE_CLEAN_TOKEN:
         return None  # 有 WARN（或其他非乾淨結果）：不命中，由 hook 輸出提醒
-    return f"{commit_sha}:{old_head}:{ref}"
+    if key is not None:
+        _PREVALIDATED_CLEAN.add(key)
+    return token
 
 
 # commit_files_isolated 失敗結果的 failure_kind 取值（status == "failed" 時恆存在）
 FAILURE_SELF_VERIFICATION = "self_verification"  # 範圍自我驗證不符（判準）
 FAILURE_CAS = "cas"  # update-ref 帶舊值被拒（HEAD 被並行移動）
+# reference-transaction hook 中止 update-ref（內容檢查命中，或合併閘門持有名額）
+FAILURE_HOOK_REJECTED = "hook_rejected"
 FAILURE_GIT_STEP = "git_step"  # 其餘 git 步驟失敗（環境）
+
+
+def relay_guard_stderr(result: Dict[str, object], header: str) -> None:
+    """提交成功時把 reference-transaction 的 stderr 加標頭全文轉印；無輸出時不印。"""
+    guard_stderr = str(result.get("guard_stderr") or "")
+    if result.get("status") != "committed" or not guard_stderr.strip():
+        return
+    sys.stderr.write(f"{header}\n{guard_stderr.rstrip()}\n")
 
 
 def commit_files_isolated(
@@ -826,6 +986,9 @@ def _commit_files_isolated_impl(
           ``"failed"``（任一步驟失敗或範圍自我驗證不符，未提交）
         - ``commit_sha``：``status == "committed"`` 時為新 commit SHA，否則 None
         - ``error``：``status == "failed"`` 時為失敗原因，否則 None
+
+        ``status == "committed"`` 時另含 ``guard_stderr``：update-ref 成功時的
+        stderr 原文（reference-transaction hook 的提醒），無輸出時為空字串。
     """
     raw_deduped: List[str] = list(dict.fromkeys(p for p in paths if p))
     if not raw_deduped:
@@ -984,7 +1147,16 @@ def _commit_files_isolated_impl(
             cwd=cwd,
             env=update_ref_env,
             timeout=None,
+            keep_stderr=True,
         )
+        if not ok and _HOOK_REJECTION_TEXT in err:
+            # 不附 commit-tree SHA 與手動 CAS 說明：照做等於繞過守衛
+            return {
+                "status": "failed",
+                "commit_sha": None,
+                "failure_kind": FAILURE_HOOK_REJECTED,
+                "error": err,
+            }
         if not ok:
             return {
                 "status": "failed",
@@ -998,11 +1170,16 @@ def _commit_files_isolated_impl(
         sync_failed = _sync_shared_index_after_commit(
             expected_changes, tree_sha, cwd, old_head, pre_commit_entries
         )
+        # 先補做舊標記，再記本次失敗：順序相反會立刻重試剛失敗的路徑
+        resync_pending_index(cwd)
+        if sync_failed:
+            _mark_index_sync_failed(sync_failed, cwd, old_head)
         # rc 維持成功：HEAD 已推進，回報失敗會讓呼叫端重試造成重複提交；
         # 以欄位明示過期 entry 路徑，WARNING 已附補救指令（restore --staged）
         return {
             "status": "committed", "commit_sha": commit_sha, "error": None,
             "index_sync_failed": sync_failed or [],
+            "guard_stderr": err,
         }
     finally:
         try:

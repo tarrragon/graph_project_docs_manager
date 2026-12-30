@@ -9,6 +9,10 @@ Handoff 交接檔案自動清理 Hook
 
 在 ticket track complete 命令執行成功後，自動清理對應 Ticket ID 的交接檔案。
 
+為何需要: 完成的票若留下 handoff 檔，下一個 session 會重做已完成的工作。
+來源: 不明，由行為反推
+對應規則: .claude/skills/ticket/references/handoff-command.md〈Session 結束時的使用方式〉
+
 功能:
 1. 監聽 PostToolUse Hook (Bash 工具)
 2. 識別 'ticket track complete' 成功的執行
@@ -41,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks"))
 
 from lib import get_hook_log_dir, setup_hook_logging, run_hook_safely, read_json_from_stdin, get_project_root, is_subagent_environment
 from lib.hook_base import get_shared_state_root
+from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE
 from lib.ticket_command_parse import has_complete_command
 from lib.bash_tool_response import is_bash_success, is_failure_event, auto_commit_failure_as_success
 from lib.ticket_completed_verifier import make_completed_verifier
@@ -54,7 +59,7 @@ EXIT_SUCCESS = 0
 EXIT_ERROR = 1
 
 # Ticket ID 格式正則 (支援子任務格式：<ticket-id>)
-TICKET_ID_PATTERN = r'\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*'
+TICKET_ID_PATTERN = SEARCH_WITH_SUFFIX_RE
 
 # ticket CLI 寫入命令「動作已完成、僅 auto-commit 失敗」的專用退出碼（sysexits EX_TEMPFAIL）
 EXIT_AUTO_COMMIT_FAILED = 75

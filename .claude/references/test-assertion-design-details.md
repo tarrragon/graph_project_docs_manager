@@ -155,7 +155,7 @@ expect(secondResult).toBe(firstResult); // Object.freeze 單例，快取不重�
 
 ## 延伸路由：src 字串輸出變更 acceptance 設計
 
-本規則處理「斷言品質」（計時 / 精度 / 快取），但斷言期待值與 src 字串的同步問題是 acceptance 設計責任，見 `ticket-body-schema.md`「src 字串輸出變更額外 acceptance」章節。
+本規則處理「斷言品質」（計時 / 精度 / 快取），但斷言期待值與 src 字串的同步問題是 acceptance 設計責任，見 `.claude/pm-rules/ticket-body-schema.md`「IMP > src 字串輸出變更額外 acceptance」章節。
 
 **Why**：`src/` 字串字面（log 前綴、錯誤訊息、UI 文案）修改後，`tests/` 斷言期待值（`toHaveBeenCalledWith` / `toContain`）若未同步更新，兩者靜默不一致。`npm run build:dev` 只驗編譯，不驗斷言期待值，build 綠燈不能代表 test 綠燈。
 
@@ -163,7 +163,69 @@ expect(secondResult).toBe(firstResult); // Object.freeze 單例，快取不重�
 
 **Action**：IMP ticket 修改 `src/` 字串字面時，acceptance 必須包含「complete 時驗收：`npm test` exit 0」，不可只驗 `npm run build:dev`。
 
-**參考**：`.claude/pm-rules/ticket-body-schema.md`「IMP > src 字串輸出變更額外 acceptance」章節
+---
+
+## 規則 E2 的必測輸入
+
+規則 E2 要求守衛的測試含一個已知該紅的輸入。下列各類守衛，只有「一個該紅輸入」不夠，另須補對應的輸入；一個守衛同屬多類時每類都要。
+
+### 甲、阻擋閘門的「讀不到」與「查詢失敗」
+
+**適用**：阻擋閘門，以及由「只報告」改成「阻擋」的檢查。
+
+**原則**：測試須含兩個該紅的輸入，各斷言閘門阻擋。
+
+| 輸入 | 構造方式 |
+|------|---------|
+| 資料讀不到 | 整體掃描成功、某一項讀取失敗（權限不足、編碼錯誤） |
+| 查詢失敗 | 閘門判定所依賴的查詢失敗（子程序回傳碼非 0） |
+
+兩個輸入都從閘門入口跑到被沿用的函式，不在閘門層 mock 掉掃描或查詢結果。
+
+**Why**：報告用的函式遇到單項失敗時繼續執行，把失敗放進回傳值而不拋例外。閘門只接例外、只讀命中欄位時，這一項就被當成通過。
+
+**Consequence**：閘門宣稱失敗即阻擋，實際對沒檢查到的項目放行；「有命中」「整體失敗」「無命中」三種測試全綠，看不出缺口。
+
+**Action**：改造時先讀被沿用的函式，逐一列出它的非例外失敗出口，每一個寫明阻擋、放行（附理由）或明示，再寫閘門判定與測試。
+
+| 出口類型 | 要找的東西 |
+|---------|-----------|
+| 回傳結構的旁路欄位 | `unreadable`、`skipped`、`errors`、`warnings` 這類收納「沒處理成功」的欄位 |
+| except 落點 | `continue`、加入某清單、回傳預設值、歸入某個正常分類 |
+| 子程序非 0 回傳碼 | 回傳空集合、`False`、「未知」的處理分支 |
+
+案例與閘門端的收斂寫法見 `.claude/error-patterns/implementation/IMP-LLM-018.md`。
+
+### 乙、樣式比對守衛的變體輸入
+
+**適用**：以正規表達式、字串比對或清單比對下判定的守衛。
+
+**原則**：測試須含下列四類變體，每一筆寫明期望結果（擋或放行）並斷言；清單型判準的每一項至少有一筆輸入。
+
+| 變體 | 輸入寫法 |
+|------|---------|
+| 中文緊鄰 | 目標字串前後直接接中文字，沒有空格 |
+| 前後綴 | 目標字串或豁免名稱前後加上其他字元（`<豁免名>-x`） |
+| 大小寫 | 目標字串改用不同的大小寫 |
+| 分隔符 | 目標字串內的分隔符換寫法（`-`、`_`、`.`、空格） |
+
+**Why**：測試作者寫出的樣例常沿用實作者心中的同一種寫法（英文排版、前後有空格、固定大小寫），真實輸入的寫法不只一種。
+
+**Consequence**：守衛放行應擋的字串而測試全綠，放行與「輸入本來就乾淨」在輸出上同形。
+
+**Action**：依表逐類各寫至少一筆輸入；清單型判準以參數化測試走訪清單全部項目，不只抽測一項。`\b` 詞界在中文緊鄰時失效的實例與寫法見 `.claude/error-patterns/implementation/IMP-LLM-022.md`。
+
+### 丙、同一個動作的其他寫法
+
+**適用**：以 Bash 命令內容或寫入路徑下判定的守衛。
+
+**原則**：選一個守衛一定會擋的命令當基準，以 `.claude/hooks/tests/guard_input_corpus.py` 產生變體，逐筆斷言仍擋下。類別以該檔的 `CATEGORIES` 為準，本節不另列。擋不住的變體標 `xfail(strict=True)`，並另建票追蹤。
+
+**Why**：測試作者只寫得出自己想到的寫法，同一個動作換一種殼語法、經連結或從別的工具執行時，守衛常常看不到。
+
+**Consequence**：實例：一個版本有 19 張行為變更票漏列輸入，測試全綠，都由審查者另外實跑才發現；每版往清單加幾項，下一版仍漏別的。
+
+**Action**：新守衛直接套用；套用範例見同目錄的 `test_guard_input_corpus.py`。發現新的漏法時加進輸入集，不寫進條文。
 
 ---
 
@@ -188,6 +250,23 @@ expect(secondResult).toBe(firstResult); // Object.freeze 單例，快取不重�
 
 **對照環境要求**：以舊版程式碼做正向對照（E2，或上表的突變確認）時，被測程式碼與測試檔必須同屬一棵目錄樹，並以被測模組的 `__file__` 確認實際 import 的是舊版。在舊版目錄下以絕對路徑跑另一棵樹的測試檔不算對照：pytest 依測試檔位置決定 rootdir 與 `pythonpath`，import 的仍是新版，對照會誤報全綠。正確做法是複製套件後只換回被測檔，或把測試檔放進舊版的 worktree 內執行。症狀、根因與 `__file__` 驗證步驟見 `.claude/error-patterns/test/TEST-LLM-004.md`。
 
+**換回舊版與還原的步驟**：在同一棵工作樹內把被測檔換回舊版做對照前，新改動必須先提交；還原時以提交點的 hash 為來源，不寫 `HEAD` 符號。
+
+**Why**：常見寫法是以 `git checkout main -- <檔>` 換回舊版，再以 `git checkout HEAD -- <檔>` 還原。修改尚未提交時，`HEAD` 與 `main` 指向同一個 commit，「還原」取回的仍是舊版。
+
+**Consequence**：新改動被舊版覆蓋，指令以 0 結束、沒有任何警告。之後的全套測試跑的是舊版，結果是綠燈，讀者會以為新改動已通過驗證。
+
+**Action**：
+
+| 步驟 | 做法 |
+|------|------|
+| 1. 先提交 | 把新改動提交（或以 `git stash` 暫存），記下 commit hash：`NEW=$(git rev-parse HEAD)` |
+| 2. 換回舊版 | `git checkout <舊版 commit> -- <檔>`，跑對照，確認目標案轉紅 |
+| 3. 以提交點還原 | `git checkout "$NEW" -- <檔>`（用 stash 時改 `git stash pop`）；不寫 `git checkout HEAD -- <檔>` |
+| 4. 確認改動仍在 | `git diff "$NEW" -- <檔>` 無輸出，且 `git status --porcelain` 不含對照期間的殘留；再重跑全套轉綠 |
+
+不想動到工作樹時，改用上段的做法：把測試檔放進舊版的 worktree 內執行，新改動所在的工作樹全程不換檔。
+
 ---
 
 ## 與 quality-baseline 的交叉引用
@@ -202,19 +281,17 @@ expect(secondResult).toBe(firstResult); // Object.freeze 單例，快取不重�
 
 ## 相關文件
 
-- `.claude/rules/core/test-assertion-design-rules.md` — 速查 stub（四規則速查 + 檢查清單 + 路由）
-- `.claude/skills/test-assertion-design/SKILL.md` — 跨專案通用概念框架（9 類型斷言問題、斷言品質三問）
 - `.claude/rules/core/quality-baseline.md` — 規則 1（測試通過率 100%）、規則 3（設計問題立即修正）
-- `.claude/error-patterns/process-compliance/PC-165-false-positive-fix-chain.md` — 測試綠燈不等於 runtime 正確（修復鏈 acceptance 含 runtime 驗證）
-- `.claude/error-patterns/test/TEST-LLM-004.md` — 在舊版目錄跑另一棵樹的測試檔做正向對照，rootdir 取自測試檔位置，對照誤報全綠
-- `.claude/pm-rules/ticket-body-schema.md` — IMP 「src 字串輸出變更額外 acceptance」章節（src 字面修改必含 npm test）
 - 計時斷言修復案例（event-system + UC07，見來源專案 v0.19.0 工作日誌）
 - 全專案計時斷言盤點分析（7 檔 21 個斷言的分類判斷，見來源專案 v0.19.0 工作日誌）
-- `tests/perf/` — 效能測試目錄（`npm run test:perf`）
 
 ---
 
-**Last Updated**: 2026-11-20
+**Last Updated**: 2026-12-27
+**Version**: 1.5.1 — 2026-12-27：移除重複路由（〈src 字串輸出變更 acceptance 設計〉節尾參考行、〈相關文件〉中本檔他處已有的項目），規則內容不變。
+**Version**: 1.5.0 — 〈規則 E2 的必測輸入〉新增丙：以命令內容或寫入路徑下判定的守衛，套用共用輸入集產生同一動作的其他寫法。
+**Version**: 1.4.0 — 新增〈規則 E2 的必測輸入〉：阻擋閘門須含「資料讀不到」與「查詢失敗」兩個該紅輸入並盤點非例外失敗出口；樣式比對守衛須含中文緊鄰、前後綴、大小寫、分隔符四類變體，清單型判準每項至少一筆。
+**Version**: 1.3.0 — 〈延伸路由：測試晚於實作時，以突變確認補鑑別力的證據〉補「換回舊版與還原的步驟」：換回舊版前須先提交或 stash，還原以提交點 hash 為來源而非 `HEAD` 符號（未提交時 `HEAD` 等於 `main`，還原後新改動無訊號遺失），還原後以 `git diff` 確認改動仍在。
 **Version**: 1.2.0 — 〈延伸路由：測試晚於實作時，以突變確認補鑑別力的證據〉補「對照環境要求」一段：正向對照須讓被測程式碼與測試檔同屬一棵目錄樹，並以 `__file__` 確認 import 來源；路由至 TEST-LLM-004。相關文件同步增列。
 **Version**: 1.1.0 — 新增〈延伸路由：測試晚於實作時，以突變確認補鑑別力的證據〉：晚寫的測試沒有 RED 觀察，鑑別力以「一個突變打一個行為、確認只有目標案轉紅、還原驗證乾淨、寫進票面」四步取得；反向案需另做突變。
 **Version**: 1.0.0 — 從 `.claude/rules/core/test-assertion-design-rules.md` v1.3.0 主文外移（auto-load token 收斂試水溫首檔），substance 零刪失。歷史版本演進見原 stub 檔 footer 與 git log。

@@ -121,6 +121,42 @@ def test_cli_json_fields(tmp_path):
     assert {"kind", "ticket", "path", "source", "warnings", "candidates", "reason"} <= set(data)
 
 
+def gap_or_patch_todolist(patch: bool) -> str:
+    """下一個 minor 為 planned；patch=True 時另有一個 active 的 patch 版本。"""
+    entries = [("0.5.1", "active" if patch else "completed"), ("0.6.0", "planned")]
+    return "versions:\n" + "".join(
+        f'  - version: "{v}"\n    status: "{s}"\n    worklog: "docs/work-logs/v0/v{v[:3]}/v{v}/"\n'
+        for v, s in entries
+    )
+
+
+@pytest.mark.parametrize("patch", [False, True], ids=["gap", "patch"])
+def test_coordination_ticket_in_planned_version_found(tmp_path, patch):
+    make_repo(tmp_path, {"0.6.0-W1-099": COORD}, todolist=gap_or_patch_todolist(patch))
+    r = ct.resolve_coordination_ticket(tmp_path)
+    assert (r["kind"], r["ticket"], r["source"]) == ("ok", "0.6.0-W1-099", "auto")
+    assert r["version_status"] == "planned"
+
+
+def test_active_ticket_wins_over_planned(tmp_path):
+    make_repo(tmp_path, {"0.5.1-W1-001": COORD, "0.6.0-W1-099": COORD}, todolist=gap_or_patch_todolist(True))
+    r = ct.resolve_coordination_ticket(tmp_path)
+    assert (r["kind"], r["ticket"], r["version_status"]) == ("ok", "0.5.1-W1-001", "active")
+
+
+def test_two_planned_tickets_are_multiple(tmp_path):
+    make_repo(tmp_path, {"0.6.0-W1-099": COORD, "0.6.0-W1-101": COORD}, todolist=gap_or_patch_todolist(True))
+    r = ct.resolve_coordination_ticket(tmp_path)
+    assert (r["kind"], r["version_status"]) == ("multiple", "planned")
+    assert [c["ticket"] for c in r["candidates"]] == ["0.6.0-W1-099", "0.6.0-W1-101"]
+
+
+def test_no_ticket_in_active_nor_planned_is_none(tmp_path):
+    make_repo(tmp_path, {"0.6.0-W1-099": "status: in_progress\n"}, todolist=gap_or_patch_todolist(True))
+    r = ct.resolve_coordination_ticket(tmp_path)
+    assert (r["kind"], r["version_status"]) == ("none", None)
+
+
 # ---------------------------------------------------------------- U1 配對（對應 userTodos.ts parseUserTodos）
 LB_TESTS = SCRIPTS.parent.parent / "line-board" / "tests"
 CASES_JSON = LB_TESTS / "user-todo-cases.json"
@@ -169,3 +205,50 @@ def test_parse_user_todos_ignores_fenced_block():
     assert ct.parse_user_todos(text) == [{"key": "d", "item": "真的"}]
     # fence 未閉合時其後的行都算示例
     assert ct.parse_user_todos(f"## Solution\n{fence}\n**用戶待辦**（c）：x\n") == []
+
+
+# ---------------------------------------------------------------- 以檔名找票檔與 --locate
+NEW_ID = "-".join(("K7M", "0042"))
+MISSING_NEW_ID = "-".join(("K7M", "0099"))
+
+
+def _write_ticket(root, rel_dir, ticket_id, fm="status: pending\n"):
+    d = root / "docs/work-logs" / rel_dir
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"{ticket_id}.md"
+    path.write_text(f"---\nid: {ticket_id}\n{fm}---\n# body\n", encoding="utf-8")
+    return path
+
+
+def test_resolve_ticket_file_by_name(tmp_path):
+    new = _write_ticket(tmp_path, "v0/v0.6/v0.6.0/tickets", NEW_ID)
+    moved = _write_ticket(tmp_path, "v0/v0.6/v0.6.0/tickets", "0.5.0-W1-510")
+    parked = _write_ticket(tmp_path, "backlog/tickets", "0.5.0-W1-511")
+    assert ct.resolve_ticket_file(NEW_ID, tmp_path) == new
+    assert ct.resolve_ticket_file("0.5.0-W1-510", tmp_path) == moved
+    assert ct.resolve_ticket_file("0.5.0-W1-511", tmp_path) == parked
+    assert ct.resolve_ticket_file(MISSING_NEW_ID, tmp_path) is None
+    assert ct.resolve_ticket_file("0.5.0-W1-999", tmp_path) == (
+        tmp_path / "docs/work-logs/v0/v0.5/v0.5.0/tickets/0.5.0-W1-999.md"
+    )
+
+
+def test_override_new_format_ticket(tmp_path):
+    make_repo(tmp_path, {}, override=NEW_ID)
+    _write_ticket(tmp_path, "v0/v0.6/v0.6.0/tickets", NEW_ID, COORD)
+    r = ct.resolve_coordination_ticket(tmp_path)
+    assert (r["kind"], r["ticket"], r["source"]) == ("ok", NEW_ID, "override")
+
+
+def test_cli_locate(tmp_path):
+    _write_ticket(tmp_path, "v0/v0.6/v0.6.0/tickets", NEW_ID)
+    (tmp_path / "docs/work-logs/v0/x.md").write_text("x", encoding="utf-8")
+    out = subprocess.run([sys.executable, str(SCRIPTS / "coordination_ticket.py"), "--locate",
+                          NEW_ID, MISSING_NEW_ID, "../x", "--project-dir", str(tmp_path)],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {"paths": {
+        NEW_ID: f"docs/work-logs/v0/v0.6/v0.6.0/tickets/{NEW_ID}.md",
+        MISSING_NEW_ID: None,
+        "../x": None,
+    }}

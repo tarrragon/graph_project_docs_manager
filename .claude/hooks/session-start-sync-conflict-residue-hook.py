@@ -20,7 +20,8 @@ Why：衝突殘留原本只在 pull 執行當下的輸出可見；操作者忽�
 對模型不可見，不作為提醒管道。
 
 判準：兩項掃描都匯入 lib/sync_conflict_residue（與 sync-claude-pull.py 共用同一
-函式，不另寫一份）。hook-logs 等非同步範圍的檔案含標記字樣時不列出。
+函式與同一份走訪範圍與標記樣式）。標記掃描只讀上次確認無標記之後變動過的檔；狀態檔不存在
+或損毀時全量掃描。hook-logs 等非同步範圍的檔案含標記字樣時不列出。
 
 失敗模式：SessionStart 不阻擋。未預期例外由 run_hook_safely 寫入日誌檔與 stderr，
 exit 1，session 照常啟動；lib 匯入失敗時 stderr 提示並 exit 0。
@@ -44,11 +45,13 @@ from lib.git_utils import get_project_root
 from lib.sync_conflict_residue import (
     SYNC_CONFLICTS_DIR,
     detect_conflict_residue,
-    scan_conflict_marker_residue,
+    scan_changed_conflict_marker_residue,
 )
 
 HOOK_NAME = "session-start-sync-conflict-residue"
 EXIT_SUCCESS = 0
+# 增量掃描狀態檔：放在 hook-logs/ 下（不進版控、不同步、不在掃描範圍）
+SCAN_STATE_FILENAME = "scan-state.json"
 # 單一類別列出的檔名上限，超過以「另有 N 個」收尾，避免淹沒 session context
 MAX_LISTED = 20
 
@@ -87,9 +90,12 @@ def main() -> int:
     claude_dir = Path(get_project_root()) / ".claude"
 
     conflict_copies = detect_conflict_residue(claude_dir)
-    marker_hits = scan_conflict_marker_residue(claude_dir)
+    marker_hits, read_count = scan_changed_conflict_marker_residue(
+        claude_dir, claude_dir / "hook-logs" / HOOK_NAME / SCAN_STATE_FILENAME, logger
+    )
     logger.info(
-        "conflict copies=%d, marker hits=%d", len(conflict_copies), len(marker_hits)
+        "conflict copies=%d, marker hits=%d, 讀檔=%d",
+        len(conflict_copies), len(marker_hits), read_count,
     )
 
     message = build_message(conflict_copies, marker_hits)

@@ -139,15 +139,15 @@ def test_run_audit_prints_orphans(monkeypatch, tmp_path, capsys):
     """run_audit clone 上游後列出孤兒候選（非阻擋措辭）。"""
     project_root = tmp_path / "proj"
     claude = project_root / ".claude"
-    _make_tree(claude, {"rules/orphan.md": "x\n"})
+    _make_tree(claude, {"rules/orphan.md": "x\n", "VERSION": "1\n"})
 
     def _fake_clone(temp_dir: Path) -> None:
         temp_dir.mkdir(parents=True, exist_ok=True)
         (temp_dir / "rules").mkdir()
         # 上游無 orphan.md → 應被列出
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -162,15 +162,16 @@ def test_run_audit_silent_message_when_no_orphan(monkeypatch, tmp_path, capsys):
     """無孤兒時 run_audit 輸出「無正向孤兒」與「無反向孤兒」（W8-037.3 後雙向稽核）。"""
     project_root = tmp_path / "proj"
     claude = project_root / ".claude"
-    _make_tree(claude, {"rules/a.md": "a\n"})
+    _make_tree(claude, {"rules/a.md": "a\n", "VERSION": "1\n"})
 
     def _fake_clone(temp_dir: Path) -> None:
         temp_dir.mkdir(parents=True, exist_ok=True)
         (temp_dir / "rules").mkdir()
         (temp_dir / "rules" / "a.md").write_text("a\n", encoding="utf-8")
+        (temp_dir / "VERSION").write_text("1\n", encoding="utf-8")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -186,15 +187,15 @@ def test_run_audit_reverse_orphan_case_variant_does_not_suggest_pull_to_fill(
     （0.2.1-W3-1142：該建議會把消費端剛完成的大小寫修復抵銷）。"""
     project_root = tmp_path / "proj"
     claude = project_root / ".claude"
-    _make_tree(claude, {"skills/foo/skill.md": "x\n"})  # 本地為歷史小寫
+    _make_tree(claude, {"skills/foo/skill.md": "x\n", "VERSION": "1\n"})  # 本地為歷史小寫
 
     def _fake_clone(temp_dir: Path) -> None:
         temp_dir.mkdir(parents=True, exist_ok=True)
         (temp_dir / "skills" / "foo").mkdir(parents=True)
         (temp_dir / "skills" / "foo" / "SKILL.md").write_text("x\n", encoding="utf-8")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -211,15 +212,16 @@ def test_run_audit_forward_orphan_case_variant_does_not_suggest_manual_removal(
     （0.2.1-W3-1161：該建議會誤刪本地與上游同名、僅大小寫不同的正常檔案）。"""
     project_root = tmp_path / "proj"
     claude = project_root / ".claude"
-    _make_tree(claude, {"skills/foo/skill.md": "x\n"})  # 本地為歷史小寫
+    _make_tree(claude, {"skills/foo/skill.md": "x\n", "VERSION": "1\n"})  # 本地為歷史小寫
 
     def _fake_clone(temp_dir: Path) -> None:
         temp_dir.mkdir(parents=True, exist_ok=True)
+        (temp_dir / "VERSION").write_text("1\n", encoding="utf-8")
         (temp_dir / "skills" / "foo").mkdir(parents=True)
         (temp_dir / "skills" / "foo" / "SKILL.md").write_text("x\n", encoding="utf-8")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 

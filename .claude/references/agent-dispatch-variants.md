@@ -65,14 +65,13 @@ Do NOT attempt to write files, use Bash redirects, or call ticket CLI.
 Your final message IS the deliverable — PM will archive it immediately.
 ```
 
-> PM 收到 final message 後立即落檔（`ticket track append-log {id} --section "Solution" "..."`），不假設下次能取回同樣內容（W2-011 hook 劫持風險）。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+> PM 收到 final message 後立即落檔（`ticket track append-log {id} --section "Solution" "..."`），不假設下次能取回同樣內容（hook 劫持風險：曾有 hook 在取回前改寫輸出）。
 
 ---
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ## 交付通道速查
 
-交付通道由**兩個維度**共同決定：agent 能力（有無 Edit/Write）決定能不能落檔，派發形態（有無 `name`）決定 final message 送不送得到 PM。只看能力維度會漏掉第二項。
+交付通道由**兩個維度**共同決定：agent 能力（有無 Edit/Write）決定能不能落檔，派發形態（有無 `name`、是否隔離）決定報告怎麼送達 PM。只看能力維度會漏掉第二項。
 
 ### 維度一：agent 能力
 
@@ -82,24 +81,21 @@ Your final message IS the deliverable — PM will archive it immediately.
 | L1（有 Bash 無 Edit/Write） | ticket append-log + Bash heredoc 寫 /tmp 檔 | 標準驗收 + Read /tmp 檔 |
 | L0（Plan type 唯讀） | final message | 立即落檔保全（見上方 snippet） |
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ### 維度二：派發形態
 
-| 派發形態 | final message 可達性 | 唯一可靠通道 | prompt 必寫 |
-|---------|-------------------|------------|-----------|
-| `Agent(...)` 不帶 `name`（預設） | 送達 PM | final message | 無額外要求 |
-| `Agent(..., name: "x")` 背景 named | **不送達 PM** | `SendMessage({to: "main"})` | 「報告本體須以 SendMessage 送出；產出報告與送回報告是兩件事」 |
+| 派發形態 | 報告怎麼送達 | prompt 要寫什麼 |
+|---------|------------|---------------|
+| 不帶 `name`（預設） | 交回工具，每份一次 | 無額外要求 |
+| 帶 `name` 加 worktree 隔離 | 交回工具，每份一次；沒有 `SendMessage` | 不可要求 `SendMessage` |
+| 帶 `name`、不隔離 | 最終回覆隨閒置通知送達；代理人另以 `SendMessage` 送出 | 無額外要求；會收到兩份重疊的內容 |
 
-**Why**：背景 named agent 的最終回覆文字不進入主線程，PM 只會收到 `idle_notification`。該通知不足以分辨「做完了但沒送達」與「沒做」（`PC-BAL-015`），PM 因此可能誤判失聯而重派，付出全額重複成本。`idle_notification` 的語意是「執行體閒置可接新任務」，不是「產出已交付」——兩者在通道正常時高度相關（做完才閒置），通道失效時相關性斷裂，但 idle 通知仍照常送達，成為最容易被誤讀為成功的訊號（`PC-BAL-038` 三次觀測）。
-
-**兩維度交會處最易出錯**：L0 那列的 final message 對不帶 `name` 的 agent 是唯一通道，對 named agent 則是**零通道**——它既不能落檔（唯讀），final message 又送不到。此組合必須在 prompt 明寫 SendMessage 要求，否則產出必然遺失。
+閒置通知表示執行體閒置，不等於票已完成；通知內有報告時先讀報告，再查票面與 git 核對。同一次執行只能交回一份報告，補充內容寫進票面，或等派發方來訊後再交回。上述送達情形以 Claude Code 2.1.319 至 2.1.358 實測；更早的版本曾觀測到帶 `name` 的最終回覆不送達（`PC-BAL-038`），版本不同時先以一個小任務確認。
 
 **L0 Fallback SOP**：
-1. 派發前：prompt 明示「報告全文以最終訊息回傳，不嘗試寫檔」；若帶 `name`，改為「以 `SendMessage({to: "main"})` 送出報告本體，過長則依檔案分批送」
+1. 派發前：prompt 明示「報告全文以最終訊息回傳，不嘗試寫檔」
 2. 收到 final message 後：PM 立即寫入 ticket Solution 或 /tmp
-3. 不等待：不假設下次還能取回（hook 劫持風險，W2-011） <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
-4. 久無回報時：先送一則 `SendMessage` 要求以 `SendMessage` 重送報告，再判定是否失聯——`idle_notification` 不是「未執行」的證據
-5. 準備重派前：先確認失效是否為通道問題（缺 SendMessage 要求）；若是，重派前必須先修正 prompt，否則新執行體走同一預設路徑，複製同一失效而非解決問題（`PC-BAL-038` 實證：三次觀測中第三次即重派後複製失效）
+3. 不等待：不假設下次還能取回（hook 劫持風險）
+4. 久無回報時先查票面與代理人狀態，再以 `SendMessage` 詢問；閒置通知不是未執行的證據
 
 ---
 
@@ -118,7 +114,7 @@ Your final message IS the deliverable — PM will archive it immediately.
 | 1（首選） | 用 `TICKET_EXEMPT_AGENT_TYPES` 白名單型派發（Explore / general-purpose / Plan 等唯讀型） | 免 Ticket ID 強制，從源頭消除觸發；白名單見 `.claude/skills/ticket/hooks/agent-ticket-validation-hook.py` |
 | 2（必須用非豁免 type 時） | prompt 必附三禁約束 | 見下方範本 |
 
-**parallel-evaluation 常駐審查委員免 Ticket ID 派發**：`basil-writing-critic` 與 `linux` 已列入 `TICKET_EXEMPT_AGENT_TYPES`（0.2.1-W3-010 落地）。派發這兩者做 Layer 2 / 常駐審查（無 ticket 寫入義務的獨立審查任務）時，直接依優先序 1 免 Ticket ID 派發，prompt 不需借用他人 ticket ID 湊格式要求——借用他人 pending ticket ID 會使該票 `who.current` 被 claim 回填、造成指派欄位污染（見 PC-V1-002 案例變體二）。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+**parallel-evaluation 常駐審查委員免 Ticket ID 派發**：`basil-writing-critic` 與 `linux` 已列入 `TICKET_EXEMPT_AGENT_TYPES`。派發這兩者做 Layer 2 / 常駐審查（無 ticket 寫入義務的獨立審查任務）時，直接依優先序 1 免 Ticket ID 派發，prompt 不需借用他人 ticket ID 湊格式要求——借用他人 pending ticket ID 會使該票 `who.current` 被 claim 回填、造成指派欄位污染（見 PC-V1-002 案例變體二）。
 
 **三禁約束範本**（必須引用 Ticket ID 時逐字附上）：
 
@@ -207,7 +203,7 @@ Ticket: {child_ticket_id}
 
 {一句話動作描述，<= 40 字}
 
-讀取 ticket：`ticket track full {child_ticket_id}`
+讀取 ticket：`ticket track brief {child_ticket_id}`
 認領：`ticket track claim {child_ticket_id} --as {agent_name}`
 依 Problem Analysis 的 Context Bundle 執行；claim 後依 AGENT_PRELOAD 規則 9.2 執行五步自檢。
 完成後 append-log Solution + complete；遇阻寫 NeedsContext + Exit Status 即停。
