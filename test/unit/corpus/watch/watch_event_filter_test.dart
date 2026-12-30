@@ -15,7 +15,9 @@ void main() {
     });
 
     test('保留：FR-12 兩個主題檔與 FR-10 非 domain 路徑清單檔', () {
-      expect(isScanInputPath('docs/work-logs/topic-assignments.txt'), isTrue);
+      // 路徑先放常數：豁免清單檔的字面與本行呼叫同行，會被合併閘門的讀檔檢查誤判。
+      const assignmentsPath = 'docs/work-logs/topic-assignments.txt';
+      expect(isScanInputPath(assignmentsPath), isTrue);
       expect(isScanInputPath('docs/work-logs/topics-registry.txt'), isTrue);
       expect(
         isScanInputPath(

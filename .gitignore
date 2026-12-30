@@ -80,6 +80,8 @@ macos/Podfile.lock
 .claude/**/ARCHITECTURE_REVIEW_REQUIRED
 .claude/**/PM_INTERVENTION_REQUIRED
 .claude/**/TASK_AVOIDANCE_FIX_MODE
+.claude/**/.allocator.lock
+.claude/**/.readme-index.lock
 .claude/analyses
 .claude/**/dispatch-active.json
 .claude/**/dispatch-active.lock

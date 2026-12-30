@@ -57,9 +57,12 @@ def discover_tests(root: Path) -> List[str]:
 
 
 def kill_group(proc: subprocess.Popen) -> None:
-    """終止子程序所屬的整個程序群組（start_new_session 令 pgid == pid）。"""
+    """終止子程序所屬的整個程序群組（start_new_session 令 pgid == pid）。
+    沒有行程群組的平台（os.killpg、signal.SIGKILL 不存在）只終止該子程序。"""
     try:
         os.killpg(proc.pid, signal.SIGKILL)
+    except AttributeError:
+        proc.kill()
     except ProcessLookupError:
         pass  # 群組已不存在，無需終止
 
