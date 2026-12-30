@@ -1,0 +1,6 @@
+# 本專案 skill 同步設定（進版控，讓其他 clone 拉取時也排除同一批 skill；不跨專案同步）
+# 格式與語意：.claude/references/sync-exclusion-guide.md〈sync-skills.yaml — 選擇性 Skill 同步〉
+mode: all
+private:
+  # 本專案專用的檔案監看實機驗證配方（寫死本專案 App 與 fseventsd 流程），不推 canonical
+  - verify

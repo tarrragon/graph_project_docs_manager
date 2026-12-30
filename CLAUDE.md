@@ -59,7 +59,7 @@ md 已在 `origin/main`，否則硬擋——逐次徵詢會使每一次 worktree
 含前置的 `dedup` / `show` / `check` / `todo`）已由用戶授權，**不需逐次徵詢**（2026-09-09 裁示）。
 
 生效條件兩項，缺一即回到逐次徵詢：(1) 框架問題的兩條 AND 判準（抽象可攜 + 根源在 `.claude/`
-通用資產，見 `.claude/skills/framework-issue/references/escalation-flow.md`）**已在票面逐條套過**，
+通用資產，見 `.claude/skills/framework-issue/references/escalation-flow.md`）**已逐條套過並寫在觀測內容或發現它的那張票**，
 不是憑印象；(2) **已跑 `dedup`** 且關係判定（重複／切分／引用）有記錄。
 
 授權理由：框架缺陷存在於每一個 consumer 專案，逐次徵詢會使發現停在本地，而本地修會被下次
@@ -74,7 +74,7 @@ md 已在 `origin/main`，否則硬擋——逐次徵詢會使每一次 worktree
 - 理由：開發與發佈分開，下游才知道每一版修了什麼、何時該拉。
 
 **框架修補的節奏**（2026-10-20 用戶裁示；2026-11-09 起依框架 v3.0.0 的 consumer 角色收窄）：工作主目標是本專案的產品進度。
-- 本專案是 consumer，不開修框架的線，也不派修框架。發現框架問題照常建票，回報後關閉本地票：到 `tarrragon/claude` 開 issue 或 observe，或直接通知 llm-dev session。P0／P1 也一樣回報，由主控方排入版本。
+- 本專案是 consumer，不開修框架的線，也不派修框架。發現框架問題只回報，不在本地建票（2026-12-31 用戶裁定，取代「照常建票，回報後關閉本地票」）：到 `tarrragon/claude` 開 issue 或 observe，或直接通知 llm-dev session。P0／P1 也一樣回報，由主控方排入版本。
 - 碰到框架阻礙時，照常在回報中標「拖慢專案」，作為主控方分診的優先序依據。
 - 例外只有 component-contract-design，見上方「開發上游」一段。
 - 修復時點的版本分診只適用主控方，見 `.claude/skills/framework-issue/references/escalation-flow.md`〈修復時點：版本分診〉（框架 v3.1.0 起取代原〈修復時點：派修或累積到清理線〉，清理線已移除）。
@@ -126,7 +126,7 @@ md 已在 `origin/main`，否則硬擋——逐次徵詢會使每一次 worktree
 - 理由：PATH 上的 `flutter` 是本機全域預設版，不是本專案釘選的版本。直接呼叫時，測試、分析、生成檔都落在全域版上。
 - 已發生的後果：舊版 gen-l10n 少產出一個空行，這個差異被提交進 main，之後各線合併前都要手動還原。
 - 合併閘門本身以 `fvm flutter test` 執行，閘門結果不受這個問題影響。
-- 框架層的守衛缺口追蹤於 tarrragon/claude#119。全域預設版維持不改（用戶裁定），以免影響本機其他 Flutter 專案。
+- 框架層的守衛缺口（tarrragon/claude#119）已於 2026-12-04 修正關閉。全域預設版維持不改（用戶裁定），以免影響本機其他 Flutter 專案。
 
 **已補完的原待決項**：schema 消費方式定為讀 `tracking_schema.json`（PROP-002）；
 security-scoped bookmark 實作已移除（PROP-001）；狀態管理定為 Riverpod、
@@ -138,7 +138,7 @@ security-scoped bookmark 實作已移除（PROP-001）；狀態管理定為 Rive
 全域錯誤攔截三層不在延後範圍，須立即建立（W1-016）。structured log 原維持延後，
 **2026-11-10 起全面解除延後**（`1.0.0-W3-553` 用戶裁決，補記段「補記：2026-11-10 — 1.0 編輯能力四項架構決策定案」）：
 原三個延後理由中「不擁有資料」「唯讀」已隨編輯能力失效；設計由 `1.0.0-W3-553.2` 承接，已定案為 observability domain 與 SPEC-010（八項裁定見補記段「補記：2026-11-10 — structured log 設計八項裁定」）。
-`developer.log` 的等級對應以 SPEC-010 FR-06 為準，取代 `.claude/rules/core/observability-rules.md` 規則 2 專案註記的「level 900 = error」；該註記隨框架同步而來，本地不改。**錯誤的載體是畫面不是檔案**——App 層失敗轉為
+`developer.log` 的等級對應以 SPEC-010 FR-06 為準（舊慣例「level 900 = error」已廢止，框架 v4.0.0 起規則檔也不再載有該註記）。**錯誤的載體是畫面不是檔案**——App 層失敗轉為
 SPEC-001 既有的阻擋狀態或損壞標記。原待決記「Stage 5 明示不寫」是轉述失真，
 原文為「延後」且附重評條件，兩者決策語意不同。
 
