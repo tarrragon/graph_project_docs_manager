@@ -4,10 +4,10 @@ title: "SPEC-009 Phase 2 紅燈測試規格"
 type: test-design
 status: draft
 source_spec: SPEC-009
-spec_version: "1.14"
+spec_version: "1.15"
 ticket: 1.0.0-W3-553.4
 created: "2026-11-10"
-updated: "2026-11-14"
+updated: "2026-12-31"
 ---
 
 # SPEC-009 Phase 2 紅燈測試規格
@@ -215,12 +215,14 @@ Mock 只替換外部世界（檔案系統、git、doc CLI、Corpus 的解析完�
 - PATH 上有 `doc` 與 `uv`。
 - fixture repo 內有指向 `.claude/skills/doc` 的符號連結，以及只登記基準文件 UC 編號的 UC 白名單。
 - 基準文件為 UC 型（如 `UC-900-*.md`），不是 SPEC 型：`doc validate` 依檔名前綴取 ID。<!-- uc-verify-exempt: 測試 fixture 的合成 UC id -->
+- 基準文件不含結構化 flow。「帶 DomainBundle」指 fixture 另有 `docs/spec/x/domain-map.md`，frontmatter 為 `id: DOMAIN-MAP-X`、`domain: x`。2026-12-31 以真實 doc CLI 實測：不帶時 `doc validate` 結束碼 3，帶時為 0；兩者 `doc uc verify` 皆為 0（v0.13）。
 
 | # | fixture | When | Then | 對應驗收 |
 |---|---|---|---|---|
 | IT-E6-1 | R0，基準文件為 UC 型，內文不含 UC 提及 | 等 baseline 量測完成後，修正 `primary_actor`，值含 `unregisteredUc2` | `written`；驗證狀態為 `failed`，新增問題數 1；目標檔內容含新值（未被改回）。先等 baseline 完成，本案才是在測差集判定，而不是 V-19 的競態（v0.5） | FR-05 #2 |
-| IT-E6-2 | R0，內文已含兩次未登記的 UC 提及 | 修正 `title`（不含 UC 提及） | 驗證狀態為 `passed` | FR-05 #3 |
-| IT-E6-3（正向對照） | IT-E6-1 的 fixture | 修正 `title`（值不含 UC 提及） | 驗證狀態為 `passed`，證明 IT-E6-1 的 `failed` 來自新值 | — |
+| IT-E6-2 | R0，內文已含兩次未登記的 UC 提及，另帶 DomainBundle | 修正 `title`（不含 UC 提及） | 驗證狀態為 `passed` | FR-05 #3 |
+| IT-E6-3（正向對照） | IT-E6-1 的 fixture，另帶 DomainBundle | 修正 `title`（值不含 UC 提及） | 驗證狀態為 `passed`；與 IT-E6-4 只差 DomainBundle，證明 IT-E6-4 的未驗證來自沒有適用檢查 | — |
+| IT-E6-4 | IT-E6-1 的 fixture（不帶 DomainBundle） | 修正 `title`（值不含 UC 提及） | `written`；驗證狀態為 `unavailable(noApplicableChecks)`，不是 `passed`。與 IT-E6-1 同 fixture、只差新值，證明 IT-E6-1 的 `failed` 來自新值，且結束碼 3 沒有遮蔽它（v0.13） | FR-05 #10 |
 
 ### 2.7 IT-E7 provenance 多檔寫入在真實 repo 上（FR-03〈多檔寫入（1.1）〉）
 
@@ -322,7 +324,7 @@ Mock 只替換外部世界（檔案系統、git、doc CLI、Corpus 的解析完�
 
 ### V 寫入結果、三個可觀測時刻與驗證狀態（FR-05）
 
-**測試檔**：`test/unit/edit/write_result_test.dart`（V-1～V-3）、`test/unit/edit/validation_baseline_test.dart`（V-4～V-14、V-19～V-21）
+**測試檔**：`test/unit/edit/write_result_test.dart`（V-1～V-3）、`test/unit/edit/validation_baseline_test.dart`（V-4～V-14、V-19～V-21、V-23～V-27）
 
 `doc uc verify` 的 stdout 樣本形式為逐行 `<路徑>:<行號>:<UC 編號>`，結束碼 1 表示有違規（2026-11-10 以 doc CLI 實測取得）。`doc validate` 失敗輸出的樣本由承接票以真實 CLI 取得，並標註實測日期（test-assertion-design D5）。
 
@@ -338,7 +340,7 @@ Mock 只替換外部世界（檔案系統、git、doc CLI、Corpus 的解析完�
 | V-7 | baseline 結束碼 2 | 寫入後結束碼 2 | 不判 `failed` |
 | V-8（守衛） | baseline 結束碼 0 | 寫入後結束碼 2 | `failed`（正向對照：V-7） |
 | V-9 | baseline 為 `unavailable`（`uv` 無法執行） | 寫入兩次，第二次時驗證器已可執行 | 兩次都是 `unavailable` |
-| V-10 | 驗證器結束碼 3；另一案 stdout 無法解析 | 寫入後驗證 | 兩案都是 `unavailable`，不是 `passed` |
+| V-10 | 驗證器結束碼 4；另一案結束碼 1 而 stdout 無法解析 | 寫入後驗證 | 前者 `unavailable(unexpectedExitCode)`，後者 `unavailable(unparsableOutput)`，都不是 `passed` |
 | V-11 | 寫入一次後驗證回報 `unregisteredUc` 一次 | 第二次寫入後也回報一次 | 第二次為 `passed`（第一次寫入後的結果成為新 baseline） |
 | V-12 | V-5 的情境 | 驗證判為 `failed` 之後 | `FakeEditFilePort` 在驗證開始後沒有任何寫入與 rename（不回滾） |
 | V-13 | 修正 SPEC-900 | 驗證 | 驗證器呼叫恰為 `doc validate SPEC-900` 與 `doc uc verify <該檔路徑>`；沒有不帶目標的全專案呼叫 |
@@ -351,8 +353,15 @@ Mock 只替換外部世界（檔案系統、git、doc CLI、Corpus 的解析完�
 | V-20 | baseline 已完成，`unregisteredUc` 零次；第一次寫入後的 `doc validate` 逾時（`unavailable(timedOut)`） | 第二次修正，寫入後 `doc uc verify` 回報 `unregisteredUc` 一次 | 第二次驗證為 `failed`、新增 1：第一次驗證 `unavailable` 時保留原 baseline，不以該次寫入取代（SPEC-009 v1.7 FR-05） |
 | V-21 | baseline 延遲完成（尚未完成），在第二次寫入前完成並回報零個問題；第一次寫入後的 `doc validate` 逾時；第二次寫入後的 `doc uc verify` 回報 `unregisteredUc` 一次 | 在 baseline 完成前寫入第一次；之後寫入第二次與第三次（第三次修正 `title`，問題集合不變） | 第一次：`unavailable(baselineNotReady)`（沒有可用 baseline，也沒有可保留的舊 baseline）。第二次：仍沒有可用 baseline，驗證為 `unavailable(baselineNotReady)`。第三次：以第二次寫入後取得的問題集合為 baseline，驗證為 `passed`（新增 0）（SPEC-009 v1.7 FR-05〈沒有可用 baseline 時〉） |
 | V-22（1.1） | `spec_sp_scalar` 與 `prop_empty_refs`（PROP-B）；`FakeValidatorPort` 記錄全部呼叫 | `beginEditing` SPEC-900，對 `source_proposal` 加入 PROP-B 得 `written` | baseline 與寫入後驗證的呼叫目標都只有 SPEC-900（`doc validate SPEC-900`、`doc uc verify <SPEC-900 路徑>`）；沒有任何以 PROP-B 的 id 或路徑為目標的呼叫；驗證狀態只有一個（SPEC-009 FR-03〈寫入後驗證〉） |
+| V-23 | baseline 與寫入後的 `doc validate` 皆結束碼 3，`doc uc verify` 皆 0；另一案，baseline 兩者皆 0、寫入後 `doc validate` 為 3 | 寫入後驗證 | 兩案都是 `unavailable(noApplicableChecks)`，不是 `passed`，也不是 `unexpectedExitCode`。正向對照：baseline 的 `doc validate` 為 3、寫入後兩者皆 0 時為 `passed` |
+| V-24（守衛） | baseline 與寫入後的 `doc validate` 皆結束碼 3；`doc uc verify` 於 baseline 為 0、寫入後回報 `unregisteredUc` 一次 | 寫入後驗證 | `failed`、新增 1：3 不遮蔽另一驗證器的新問題（正向對照：V-23 第一案） |
+| V-25 | baseline 的 `doc validate` 結束碼 3；寫入後結束碼 1、回報兩個不同問題；另一案寫入後結束碼 2。`doc uc verify` 皆 0 | 寫入後驗證 | 前者 `failed`、新增 2；後者 `failed`、新增 1 |
+| V-26（守衛） | `doc validate` 皆結束碼 3；`doc uc verify` 於 baseline 回報 `unregisteredUc` 兩次、第一次寫入後一次、第二次寫入後兩次 | 寫入兩次 | 第一次 `unavailable(noApplicableChecks)`；第二次 `failed`、新增 1，因為第一次寫入後的問題集合已成為 baseline。若誤保留原 baseline，第二次會是 `noApplicableChecks`（對照：V-20 量測失敗時保留原 baseline） |
+| V-27 | baseline 已完成，`doc validate` 結束碼 3；寫入後 `doc validate` 為 3、`doc uc verify` 結束碼 4；另一案，baseline 尚未完成即寫入，寫入後 `doc validate` 為 3 | 寫入後驗證 | 前者 `unavailable(unexpectedExitCode)`；後者 `unavailable(baselineNotReady)`：量測失敗與沒有可用 baseline 都先於 `noApplicableChecks` |
 
-FR-05 驗收第 1 條由 V-1～V-3（1.1 起含 V-3b）涵蓋；第 2 條由 V-5、V-12 與 IT-E6-1 涵蓋；第 3 條由 V-4 與 IT-E6-2 涵蓋；第 4 條由 V-6 涵蓋；第 5 條由 V-7、V-8 涵蓋；第 6 條由 V-9、V-10、V-16 涵蓋；第 7 條（驗證子行程逾時，v1.2）由 V-15、V-17、V-18 涵蓋。V-22 的測試檔為 `test/unit/edit/multi_file_write_test.dart`（與 W 群組同檔，1.1）。
+V-23～V-27 對應 SPEC-009 v1.15 FR-05〈結束碼 3：未驗證〉。
+
+FR-05 驗收第 1 條由 V-1～V-3（1.1 起含 V-3b）涵蓋；第 2 條由 V-5、V-12 與 IT-E6-1 涵蓋；第 3 條由 V-4 與 IT-E6-2 涵蓋；第 4 條由 V-6 涵蓋；第 5 條由 V-7、V-8 涵蓋；第 6 條由 V-9、V-10、V-16 涵蓋；第 7 條（驗證子行程逾時，v1.2）由 V-15、V-17、V-18 涵蓋；第 8、9 條由 V-19～V-21 涵蓋；第 10 條由 V-23、V-24 與 IT-E6-1、IT-E6-4 涵蓋；第 11 條由 V-25、V-26 與 L-26 涵蓋。V-22 的測試檔為 `test/unit/edit/multi_file_write_test.dart`（與 W 群組同檔，1.1）。
 
 ### X 外部改動的發現時點（FR-06）
 
@@ -386,7 +395,7 @@ FR-06 驗收第 1 條（EVT-CORPUS-001 到達且內容與 M 不同 → 預警）
 | L-5 | `hash-object` 回傳 128；另一案無法啟動 | 修正 | 各記一筆 `writeBlocked`，error、`external_process`；前者帶結束碼 128、不帶 `executableMissing`，後者相反（結束碼、`executableMissing`、`timedOut` 三者恰一，`timedOut` 見 L-11）；沒有另外的失敗事件（一次失敗一筆） |
 | L-6 | 讀取失敗、寫入失敗各一，`osError.errorCode` 13 | 修正 | `readIoFailed` 或 `writeIoFailed`，error、`platform_io`，帶 errorCode 13 與操作 enum；rename 前重讀失敗記 `readIoFailed`，rename 失敗記 `writeIoFailed`（FR-07〈readIoFailed 與 writeIoFailed 的分界〉） |
 | L-7 | 寫入失敗且 `osError` 為 null | 修正 | `writeIoFailed` 不含 errorCode 欄位 |
-| L-8 | 驗證為 `passed`、`failed`（新增 1）、`unavailable`（結束碼 3） | 驗證完成 | `validationCompleted`：`passed` 為 info；`failed` 為 warning、無 `error_source`、帶新增問題數；`unavailable` 為 warning、`external_process`、帶結束碼；沒有驗證器層的另一筆失敗事件（一次失敗一筆） |
+| L-8 | 驗證為 `passed`、`failed`（新增 1）、`unavailable`（結束碼 4） | 驗證完成 | `validationCompleted`：`passed` 為 info；`failed` 為 warning、無 `error_source`、帶新增問題數；`unavailable` 為 warning、`external_process`、帶結束碼；沒有驗證器層的另一筆失敗事件（一次失敗一筆） |
 | L-9（守衛，C-2） | 欄位新值含 `secretMarker`；依序讓寫入以 `externallyModified`、`rewriteNotIsolated`、`snapshotFailed`、`ioFailed` 失敗 | 每案修正 | `RecordingEditLogSink` 的序列化文字、`WriteResult` 的 `toString()`、`blocked` 原因與 IO 失敗分類的 `toString()`，都不含 `secretMarker`。**正向對照**：同一新值寫入成功時，`FakeEditFilePort` 中目標檔內容含 `secretMarker`，證明標記確實送進了寫入層 |
 | L-10（守衛，C-2） | 讀取失敗的例外訊息含 `secretMarker` | 修正 | 日誌序列化文字與 `ioFailed` 的 `toString()` 不含標記 |
 | L-11 | `hash-object` 逾時（同 S-6） | 修正 | 一筆 `writeBlocked`，error、`external_process`，fields 帶 `timedOut`，不帶結束碼與 `executableMissing`；`show` 逾時（同 G-22）不記失敗事件，因為它走快照分支而非失敗 |
@@ -398,14 +407,15 @@ FR-06 驗收第 1 條（EVT-CORPUS-001 到達且內容與 M 不同 → 預警）
 | L-17（1.1） | 同 W-20（加入 PROP-B，兩檔） | 修正得 `written` | `writeIssued` 恰一筆，路徑只記正向檔 SPEC-900；`writeAccepted` 恰一筆（不是兩筆），路徑欄為清單，列出 SPEC-900 與 PROP-B 兩個路徑。對照：單檔寫入（L-2）的 `writeAccepted` 路徑只有一個（SPEC-009 FR-07 多檔寫入整批記一筆） |
 | L-18（1.1，守衛） | 同 W-21 (b)（PROP-B 改寫不隔離，整批被閘門擋下） | 修正得 `blocked(rewriteNotIsolated)` | 恰一筆 `writeBlocked`（帶 PROP-B 路徑）；沒有 `writeIssued`、沒有 `writeAccepted`（整批被閘門擋下時不記 `writeIssued`，SPEC-009 FR-07）。正向對照：L-17 閘門通過時有一筆 `writeIssued` |
 | L-19 | 開啟工作區：可寫；`git` 無法啟動；`rev-parse` 逾時 | 判定模式 | 各一筆 `editModeDetermined`，info、無 `error_source`；可寫帶 `writable`，後兩案帶唯讀原因 `gitMissing`；三案都沒有 `git` 層的失敗事件 |
-| L-20 | baseline 量測：兩個驗證器皆可判定；`doc validate` 結束碼 3 | 開始編輯 | 前者 `baselineMeasured`（`ready`，info，無 `error_source`）；後者 `baselineMeasured`（`unavailable`，warning，`external_process`，帶結束碼 3），沒有驗證器層的另一筆失敗事件 |
-| L-21（守衛） | baseline 為 `unavailable`（結束碼 3）後寫入成功 | 驗證完成 | `validationCompleted(unavailable)` 不帶 `error_source`；整個流程帶 `external_process` 的事件恰一筆（L-20 那筆）。正向對照：baseline 為 `ready`、寫入後量測結束碼 3（L-8）時，`validationCompleted` 帶 `external_process` |
+| L-20 | baseline 量測：兩個驗證器皆可判定；`doc validate` 結束碼 4 | 開始編輯 | 前者 `baselineMeasured`（`ready`，info，無 `error_source`）；後者 `baselineMeasured`（`unavailable`，warning，`external_process`，帶結束碼 4），沒有驗證器層的另一筆失敗事件 |
+| L-21（守衛） | baseline 為 `unavailable`（結束碼 4）後寫入成功 | 驗證完成 | `validationCompleted(unavailable)` 不帶 `error_source`；整個流程帶 `external_process` 的事件恰一筆（L-20 那筆）。正向對照：baseline 為 `ready`、寫入後量測結束碼 4（L-8）時，`validationCompleted` 帶 `external_process` |
 | L-22 | baseline 未完成即寫入（同 V-19） | 驗證完成 | `validationCompleted(unavailable)`，原因 `baselineNotReady`，不帶 `error_source` |
 | L-23 | baseline 量測拋出未預期例外；另一案，驗證佇列工作拋出未預期例外 | 開始編輯／驗證完成 | 前者一筆 `baselineFailed`、後者一筆 `validationJobFailed`，皆 warning、`internal`，fields 為路徑 |
 | L-24 | rename 失敗後刪除暫存檔也失敗（`osError.errorCode` 13） | 修正 | 一筆 `writeIoFailed`（rename）與一筆 `tempDeleteFailed`（warning、`platform_io`、目標檔路徑、errorCode 13）。正向對照：暫存檔刪除成功時只有 `writeIoFailed` |
 | L-25 | `hash-object` 結束碼 0 但輸出不是合法 SHA；另一案，等待結果時拋出執行期例外 | 修正 | 各一筆 `writeBlocked(snapshotFailed)`：前者帶結束碼 0，後者帶 `executableMissing`（FR-07〈`snapshotFailed` 的三擇一〉） |
+| L-26（守衛） | baseline 與寫入後的 `doc validate` 皆結束碼 3，`doc uc verify` 皆 0（同 V-23 第一案） | 開始編輯並寫入，驗證完成 | `baselineMeasured` 為 `ready`、info、無 `error_source`；`validationCompleted(unavailable)` 為 warning、無 `error_source`，帶原因 enum `noApplicableChecks`、不帶結束碼；整個流程沒有帶 `external_process` 的事件。正向對照：L-8 的結束碼 4 帶 `external_process` 與結束碼 |
 
-FR-07 驗收第 1 條「每個帶 `error_source` 的事件在上表寫明分類」由 L-1 把事件集合與規格表綁住，L-4～L-8 逐一驗證分類。驗收第 2 條由 L-9、L-10 涵蓋。v1.2 新增的 `timedOut` 欄位由 L-11、L-12 涵蓋。1.1 的多檔失敗記錄方式由 L-13、L-14 涵蓋，事件集合由 L-15 涵蓋，整批一筆由 L-16、L-17 涵蓋，整批被擋時不記 `writeIssued` 由 L-18 涵蓋；L-13～L-18 的測試檔為 `test/unit/edit/multi_file_write_log_test.dart`。SPEC-009 v1.14 新增的五個事件與「由語意層記錄、下層不重記」由 L-19～L-25 涵蓋，測試檔同 L-1～L-12。
+FR-07 驗收第 1 條「每個帶 `error_source` 的事件在上表寫明分類」由 L-1 把事件集合與規格表綁住，L-4～L-8 逐一驗證分類。驗收第 2 條由 L-9、L-10 涵蓋。v1.2 新增的 `timedOut` 欄位由 L-11、L-12 涵蓋。1.1 的多檔失敗記錄方式由 L-13、L-14 涵蓋，事件集合由 L-15 涵蓋，整批一筆由 L-16、L-17 涵蓋，整批被擋時不記 `writeIssued` 由 L-18 涵蓋；L-13～L-18 的測試檔為 `test/unit/edit/multi_file_write_log_test.dart`。SPEC-009 v1.14 新增的五個事件與「由語意層記錄、下層不重記」由 L-19～L-25 涵蓋，測試檔同 L-1～L-12。SPEC-009 v1.15 的 `noApplicableChecks` 記法由 L-26 涵蓋，測試檔同上。
 
 **L-1 讀取規格檔的前提與已知限制**：L-1 執行時會讀 `docs/spec/edit/SPEC-009-edit-write-path.md` 的 FR-07 表，所以只改規格表也會改變 L-1 的結果。
 
@@ -625,6 +635,7 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 | FR-04 | #5 寫入函式不收 `String` | P-9 | 契約（靜態） |
 | FR-05 | #1～#7（#7 為 v1.2 驗證逾時） | 見 V 群組末段 | domain unit；integration |
 | FR-05 | 〈baseline 與寫入的先後〉：baseline 未完成即寫入 → `unavailable(baselineNotReady)`，該次寫入後的問題集合成為下一次 baseline；寫入後驗證 `unavailable` 時保留原 baseline；沒有可用 baseline 時以第一個取得的寫入後問題集合為下一次 baseline（v1.7） | V-19、V-20、V-21；IT-E6-1 改為先等 baseline | domain unit；integration |
+| FR-05 | #10、#11〈結束碼 3：未驗證〉（v1.15） | V-23～V-27、L-26；IT-E6-1、IT-E6-4 | domain unit；integration |
 | FR-06 | #1 EVT-CORPUS-001 到達、重讀內容與 M 不同 → 外部已改預警（含重讀得 `notFound`，v1.3） | X-1、X-8、X-9 | domain unit（application 層）；widget（畫面層預警橫幅與轉換，`1.0.0-W3-553.16`：`test/unit/screens/node_detail/node_detail_edit_test.dart`） |
 | FR-06 | #2 EVT-CORPUS-001 到達、內容與 M 相同時狀態不變（v1.3） | X-2 | domain unit（application 層）；widget（同上檔） |
 | FR-06 | #3 EVT-CORPUS-001 未到達仍判 `externallyModified` | X-5 | domain unit |
@@ -661,6 +672,7 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 | 路徑型別（編譯期） | 以 `String` 呼叫寫入函式 | P-9 negative | P-9 positive |
 | C-2 | 欄位值與例外訊息中的標記字串 | L-9、L-10、C-2 | L-9 的正向對照 |
 | 驗證：新增問題 | 寫入後多一次提及；結束碼由非 2 變為 2 | V-5、V-8 | V-4、V-7 |
+| 驗證：未驗證不算通過，也不遮蔽新問題 | 結束碼 3；結束碼 3 加另一驗證器多一次提及 | V-23、V-24、IT-E6-4 | V-23 的對照、IT-E6-3 |
 | 值域不內建 | 值域來源全部回傳「無」 | F-3 | F-2 的對照 |
 | 改寫隔離：清空不得移除鍵 | 改寫後少一個鍵 | R-14 | R-13 |
 | 必填空白擋下 | 必填欄位草稿 trim 後為空 | F-6 | F-5 |
@@ -757,3 +769,4 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 | 0.10 | 2026-11-13 | `1.1.0-W1-111.1` 第二輪審查修正：V-3b 改為引用 FR-05 `WriteResult` 表（規則 10）；W-21(d) 注入點改為 W-20 序列中步驟 4 較晚的檔，不寫死檔名；§1.4 多檔注入補步驟 1 讀取與還原時的 fsync；§1.6.1 用途欄補齊；§5 將 M-12、C-11 改歸畫面狀態層；M-12b 純量樣本的正向對照寫明 M-5；L-17 對齊 FR-07（`writeIssued` 只記正向檔、`writeAccepted` 路徑為清單），新增 L-18（整批被擋時無 `writeIssued`、只有 `writeBlocked`）。 |
 | 0.11 | 2026-11-14 | `1.0.0-W3-553.12`，對應 SPEC-009 v1.14（主控依規格內部一致性定案）：<br>- L-1 判準不改（集合相等），寫明比對對象是 FR-07 表中未標（1.1）的成員，1.1 build 由 L-15 接手；理由是 FR-07 表含 1.1 列，1.0 build 不含這些值。<br>- L-6 補操作 enum 與 rename 前重讀、rename 兩步的分界；L-8 補「沒有驗證器層的另一筆失敗事件」。<br>- 新增 L-19～L-25：`editModeDetermined`（含 `rev-parse` 失敗不另記）、`baselineMeasured`、baseline 失敗不在寫入後重記（守衛，附正向對照）、`baselineNotReady` 不帶 `error_source`、`baselineFailed` 與 `validationJobFailed`、`tempDeleteFailed`、`snapshotFailed` 三擇一的邊界。 |
 | 0.12 | 2026-11-19 | `1.0.0-W3-553.12` Phase 4：L 組涵蓋說明後補〈L-1 讀取規格檔的前提與已知限制〉，把主控 2026-11-14 施行的暫行規則（FR-07 表增減須與 `EditLogEvent` 同分支經閘門）固化於 L-1 的測試設計；不改任何案例。 |
+| 0.13 | 2026-12-31 | `D5W-0004`，對應 SPEC-009 v1.15（用戶裁定 2026-12-31，經主控 AUQ）：<br>- V-10、L-8、L-20、L-21 的「非預期結束碼」例子由 3 改為 4，V-10 寫明兩案各自的原因。<br>- 新增 V-23～V-27（結束碼 3 的歸類、不遮蔽、baseline 差集、問題集合接替、優先序）與 L-26（日誌）。<br>- IT-E6-2、IT-E6-3 的 fixture 改為帶 DomainBundle，新增 IT-E6-4；§2.6 補 DomainBundle 的形式與實測結束碼。<br>- §4.2 與違規樣本表各補一列。 |

@@ -4,8 +4,8 @@ title: "編輯能力：寫入路徑、寫入前閘門與寫入結果"
 status: draft
 source_proposal: PROP-007
 created: "2026-11-10"
-updated: "2026-11-14"
-version: "1.14"
+updated: "2026-12-31"
+version: "1.15"
 owner: L54-main
 has_functional_requirements: true
 
@@ -393,7 +393,7 @@ depends_on_domains: [workspace, schema, corpus, observability]
 
 多檔寫入時，`written` 攜帶寫入集合中每個檔的路徑與快照 SHA（有快照的檔）；`blocked` 與 `ioFailed` 攜帶觸發停止的檔案路徑，且寫入集合中所有檔都未動。
 
-`ValidationStatus`：`running` → `passed`／`failed`（攜帶新增問題數）／`unavailable`（攜帶原因：`executableMissing`、`unexpectedExitCode`、`unparsableOutput`、`timedOut`、`baselineNotReady`）。
+`ValidationStatus`：`running` → `passed`／`failed`（攜帶新增問題數）／`unavailable`（攜帶原因：`executableMissing`、`unexpectedExitCode`、`unparsableOutput`、`timedOut`、`baselineNotReady`、`noApplicableChecks`）。
 
 **約束條件**：
 
@@ -405,16 +405,25 @@ depends_on_domains: [workspace, schema, corpus, observability]
   - 前提：FR-01 保證寫入前的磁碟內容等於 M，因此 baseline 對應的正是被改寫的那份內容。
   - 問題的比對鍵為驗證器回報的識別值（UC 編號等）加出現次數，不用行號或路徑：改寫會使行號位移。
   - 每次寫入成功後，該次寫入後的問題集合成為下一次寫入的 baseline；放棄並重讀時重跑 baseline。
-  - baseline 為 `unavailable` 時，該次編輯期間所有寫入的驗證結果皆為 `unavailable`。
+  - baseline 為 `unavailable` 時，該次編輯期間所有寫入的驗證結果皆為 `unavailable`。baseline 量測得到結束碼 3 不屬此情形，該 baseline 為 `ready`（見〈結束碼 3：未驗證〉）。
   - **baseline 與寫入的先後**（執行期澄清，用戶裁定 2026-11-12，經主控 AUQ（`1.0.0-W3-553.11.1`））：
     - 寫入的 rename 之前 baseline 量測尚未完成時，丟棄這份 baseline；之後才完成的量測結果不採用。該次寫入的驗證結果為 `unavailable(baselineNotReady)`。
     - 該次寫入後取得的問題集合，成為下一次寫入的 baseline。
-    - 寫入後的驗證為 `unavailable` 時，保留原 baseline，不以該次寫入取代。
-    - baseline 因前一點被丟棄、且尚未取得任何寫入後問題集合時（例如該次寫入的驗證也是 `unavailable`），寫入的驗證為 `unavailable(baselineNotReady)`；第一個取得的寫入後問題集合，成為下一次寫入的 baseline。baseline 量測完成但結果為 `unavailable` 時，依上一條「baseline 為 `unavailable`」處理，不適用本點。
+    - 寫入後的驗證因量測失敗而為 `unavailable` 時，保留原 baseline，不以該次寫入取代。`noApplicableChecks` 不是量測失敗，已取得問題集合，該集合照常成為下一次寫入的 baseline。
+    - baseline 因前一點被丟棄、且尚未取得任何寫入後問題集合時（例如該次寫入後的量測也失敗），寫入的驗證為 `unavailable(baselineNotReady)`；第一個取得的寫入後問題集合，成為下一次寫入的 baseline。baseline 量測完成但結果為 `unavailable` 時，依上一條「baseline 為 `unavailable`」處理，不適用本點。
     - 理由：寫入後才完成的 baseline 量到的是已改寫的內容，差集會漏掉新問題而誤報 `passed`。丟棄它不阻擋輸入（NFR-01），也不誤報。
   - 理由：`uc verify` 分不出提及與使用（上游 tarrragon/claude#98），寫入檔本身的提及會讓每次寫入都報錯。上游修正後 baseline 不再含這類誤報，差集判定照樣成立，條文不需改。
-- **CLI 結束碼對應**：0 為無問題；1 為有問題，解析輸出取得問題集合；2 為驗證器無法定位或解析目標文件。結束碼 2 同樣套用 baseline：baseline 不是 2、寫入後才出現 2，判為 `failed`；baseline 已是 2 時，寫入後的 2 屬既有問題，不判 `failed`。理由：寫入已通過 Corpus 的隔離檢查，驗證器卻變得無法解析，代表兩套解析不一致，正是要浮上來的索引不同步；而驗證器原本就無法解析的檔案，若每次寫入都判 `failed`，就與「baseline 已有的問題不算驗證失敗」矛盾。
-- **`unavailable` 的情況**：`uv` 或 doc CLI 無法執行（含 shim 找不到 skill，原因 `executableMissing`）、結束碼不在上述三值（`unexpectedExitCode`）、輸出無法解析（`unparsableOutput`）、驗證子行程逾時（`timedOut`），或 baseline 尚未完成即寫入（`baselineNotReady`，見〈baseline 與寫入的先後〉）。不得視為 `passed`（系統層 §4.4：系統內建 python3 執行 doc CLI 會 `TypeError`）。
+- **CLI 結束碼對應**：0 為無問題；1 為有問題，解析輸出取得問題集合；2 為驗證器無法定位或解析目標文件；3 為未驗證（見〈結束碼 3：未驗證〉）。結束碼 2 同樣套用 baseline：baseline 不是 2、寫入後才出現 2，判為 `failed`；baseline 已是 2 時，寫入後的 2 屬既有問題，不判 `failed`。理由：寫入已通過 Corpus 的隔離檢查，驗證器卻變得無法解析，代表兩套解析不一致，正是要浮上來的索引不同步；而驗證器原本就無法解析的檔案，若每次寫入都判 `failed`，就與「baseline 已有的問題不算驗證失敗」矛盾。
+- **結束碼 3：未驗證**（用戶裁定 2026-12-31，經主控 AUQ）：驗證器正常執行完畢，但這份文件的適用檢查全部略過。`doc validate` 在語料沒有 DomainBundle、文件也沒有結構化 flow 時回 3；其他必做檢查若不通過，在此之前已回 1，所以 3 代表沒有已知問題，也沒有檢查過內容。
+  - 該驗證器的結果可比對，問題集合為空；它不是量測失敗。baseline 為 3 時，baseline 仍是 `ready`。
+  - 判定順序：
+    1. 先算兩個驗證器的差集，有新增問題即為 `failed`，攜帶新增問題數。
+    2. 沒有新增問題，而寫入後任一驗證器為 3 時，為 `unavailable(noApplicableChecks)`。
+    3. 其餘為 `passed`。
+  - baseline 為 3、寫入後為 1 時，該驗證器的全部問題計為新增；baseline 為 3、寫入後為 2 時，計 1 個新增問題，與上一條「baseline 不是 2」相同。
+  - 本判定以兩個驗證器都量測成功、且有可用 baseline 為前提。寫入後任一驗證器量測失敗時，為該失敗的原因；沒有可用 baseline 時，為 `baselineNotReady`。
+  - 理由：3 若算通過，使用者會以為內容檢查過；若算量測失敗，會遮蔽另一個驗證器找到的新問題，也會讓整次編輯都無法判定。
+- **`unavailable` 的情況**：`uv` 或 doc CLI 無法執行（含 shim 找不到 skill，原因 `executableMissing`）、結束碼不是 0、1、2、3（`unexpectedExitCode`）、輸出無法解析（`unparsableOutput`）、驗證子行程逾時（`timedOut`）、baseline 尚未完成即寫入（`baselineNotReady`，見〈baseline 與寫入的先後〉），或沒有新增問題而驗證器回報未驗證（`noApplicableChecks`，見〈結束碼 3：未驗證〉）。前四種是量測失敗，後兩種不是。不得視為 `passed`（系統層 §4.4：系統內建 python3 執行 doc CLI 會 `TypeError`）。
 - **驗證子行程逾時 30 秒**（用戶裁定 2026-11-11，`1.0.0-W3-676`）：baseline 與寫入後驗證的每一個 CLI 子行程（`doc validate`、`doc uc verify`）各自計時，自子行程啟動起算，超過 30 秒即終止該子行程，該次驗證為 `unavailable(timedOut)`。baseline 逾時時依上一條「baseline 為 `unavailable`」規則，該次編輯期間的驗證皆為 `unavailable`；放棄並重讀時重跑 baseline。
   - 理由：CLI 本身約 0.35＋0.52 秒（NFR-01），經 `uv run` 另加行程啟動，`uv` 第一次執行可能要先建立環境，可達數秒以上。驗證不阻擋輸入（NFR-01），逾時設長的成本低；設短則第一次執行就可能誤報無法驗證，而 baseline 誤報會使整次編輯的驗證皆無法判定。
   - 驗證逾時不影響寫入結果：寫入已受理為 `written`，檔案不回滾（同驗證失敗）。
@@ -429,7 +438,9 @@ depends_on_domains: [workspace, schema, corpus, observability]
 - [ ] 驗證器無法執行、或 baseline 為 `unavailable` 時為 `unavailable`
 - [ ] 驗證子行程超過 30 秒（以注入模擬）時，子行程被終止，驗證狀態為 `unavailable(timedOut)`，寫入結果仍為 `written`、檔案未回滾
 - [ ] baseline 量測完成前寫入時，該次驗證為 `unavailable(baselineNotReady)`、不為 `passed`；之後才完成的 baseline 不被採用，下一次寫入以該次寫入後的問題集合為 baseline（v1.7）
-- [ ] 寫入後驗證為 `unavailable` 時保留原 baseline；沒有可用 baseline 時，第一個取得的寫入後問題集合成為下一次寫入的 baseline（v1.7）
+- [ ] 寫入後量測失敗而為 `unavailable` 時保留原 baseline；沒有可用 baseline 時，第一個取得的寫入後問題集合成為下一次寫入的 baseline（v1.7）
+- [ ] 寫入後任一驗證器結束碼為 3 且沒有新增問題時，為 `unavailable(noApplicableChecks)`、不為 `passed`；另一驗證器有新增問題時為 `failed`，新增問題數不受 3 影響（v1.15）
+- [ ] baseline 結束碼為 3 時 baseline 為 `ready`：寫入後為 1 時全部問題計為新增，為 2 時計 1 個新增；驗證為 `noApplicableChecks` 的寫入，其問題集合成為下一次寫入的 baseline（v1.15）
 
 ---
 
@@ -500,9 +511,10 @@ depends_on_domains: [workspace, schema, corpus, observability]
   - `git show HEAD` 失敗會走快照分支（FR-02），不記失敗事件；之後的 `hash-object` 若失敗，記 `writeBlocked(snapshotFailed)`。
 - **`snapshotFailed` 的三擇一**：`hash-object` 無法啟動記 `executableMissing`；逾時記 `timedOut`；行程已結束但結束碼非 0，或結束碼為 0 而輸出不是 40 字元小寫十六進位，記結束碼；等待結果時拋出執行期例外，記 `executableMissing`（與驗證器執行期例外歸入 `executableMissing` 一致）。
 - **readIoFailed 與 writeIoFailed 的分界**：讀取目標檔（開始編輯時，以及 rename 前重讀）記 `readIoFailed`；寫暫存檔、fsync、設定權限、rename 記 `writeIoFailed`。「操作」欄記 FR-05 `IoFailure` 的操作 enum，用來區分同一事件內的步驟，不承載內容。
-- **驗證的 `unavailable` 何時帶 `error_source`**：只有寫入後量測本身失敗時，`validationCompleted(unavailable)` 才帶 `external_process`。以下兩種情形不帶：
+- **驗證的 `unavailable` 何時帶 `error_source`**：只有寫入後量測本身失敗時，`validationCompleted(unavailable)` 才帶 `external_process`。以下情形不帶：
   - baseline 為 `unavailable`，寫入後直接沿用 baseline 的原因、不再量測：這次失敗已由 `baselineMeasured(unavailable)` 記過一筆。
   - 原因為 `baselineNotReady`：這是寫入與 baseline 的先後條件（FR-05），不是外部程序失敗。
+  - 原因為 `noApplicableChecks`：驗證器正常執行完畢（FR-05〈結束碼 3：未驗證〉）。`fields` 記原因 enum，不記結束碼。baseline 量測得到 3 時，`baselineMeasured` 記 `ready`，不另記 3。
 - `tempDeleteFailed` 發生在主要失敗之後，是另一個獨立失敗（會留下暫存殘檔），不是同一次失敗的第二筆記錄，所以由它自己記一筆。
 - `baselineFailed`、`validationJobFailed` 是 App 自身的未預期例外，歸 `internal`。
 - `rewriteNotIsolated` 歸 `gate_blocked`：它是本 domain 的前置閘門依規則拒絕繼續，不是未預期例外。
@@ -706,6 +718,7 @@ Ticket 欄位（1.2 起，經 ticket CLI；處於 ticket CLI 定義的終態時�
 | 驗證器無法執行 | `written`＋`unavailable` | 不回滾 | 驗證狀態顯示無法驗證 |
 | `git` 子行程逾時（5 秒） | `git show`：無（走快照分支）；`hash-object`：`blocked(snapshotFailed)`；`git rev-parse`：無（不進編輯） | 終止子行程；`hash-object` 逾時時不寫入；`git rev-parse` 逾時時工作區開啟即唯讀降級 | `hash-object` 同快照失敗；`git rev-parse` 為常駐降級徽章 |
 | 驗證子行程逾時（30 秒） | `written`＋`unavailable(timedOut)` | 終止子行程，不回滾 | 驗證狀態顯示無法驗證 |
+| 驗證器沒有可執行的檢查（結束碼 3，無新增問題） | `written`＋`unavailable(noApplicableChecks)` | 不回滾 | 驗證狀態顯示無法驗證，原因說明這份文件沒有可執行的檢查 |
 
 ## 設計約束
 
@@ -737,3 +750,4 @@ Ticket 欄位（1.2 起，經 ticket CLI；處於 ticket CLI 定義的終態時�
 | 1.12 | 2026-11-13 | `1.0.0-W3-553.17.1`（執行期澄清，主控審）。553.17 實作時發現 SessionWriteList 只記錄 `written`，與 SPEC-001 §12「列出所有發出過的寫入，不只 `written`」不一致；用戶裁定 2026-11-13（經主控 AUQ）1.0 本版修，以 §12 為準。<br>**FR-08**<br>- 〈正常流程中的即時確認〉載體由「本 session 寫過的檔案與欄位清單」改為「本 session 發出過的所有寫入」：發出即成列（寫入中），結局（`written`、`blocked` 三種原因、`ioFailed`）回來時更新同一列；每列附所屬專案；驗證狀態只附在被受理的寫入上。補理由：退出編輯模式後未受理的失敗只在清單上看得到；清單屬 session，切換專案後保留。<br>- 驗收補兩條：各結局成列（含「未發出不成列」的對照）、列附所屬專案且切換專案後保留 |
 | 1.13 | 2026-11-13 | `1.1.0-W1-111.1`（1.1 規劃波 Step 5 測試設計回報的缺口，主控依規格內部一致性定案，不經用戶）。原文「寫入層仍收到時視同無變更」沒有寫回傳哪個 `WriteResult`，也沒有寫是否記 FR-07 事件。<br>**FR-03**<br>- 〈多值欄位的加入與移除（1.1）〉的「加入的值已在清單中」：判定點定在呼叫端，發出寫入之前，比照必填欄位送出空白。不發出寫入，所以沒有 `WriteResult`、不成列、不記 FR-07 事件。寫入層把「加入的值不在清單中」當作前置條件，debug 期以 assert 檢查，不新增 `WriteResult`。理由：FR-08 驗收已把這種情形歸為「呼叫端未發出的寫入」；FR-07 事件表本來就沒有必填空白的事件。<br>**FR-07**<br>- 約束條件補多檔寫入的記法（主控裁定）：`writeIssued` 時點沿用 1.0，路徑只記正向檔，整批被閘門擋下時不記；`writeAccepted` 整批一筆，路徑為清單；`snapshotTaken` 逐檔記；路徑清單用 SPEC-010 v1.2 新增的「工作區相對路徑清單」；已知限制：反向檔改了哪個子鍵不記錄。<br>- FR-03 該段補〈已知限制〉：release build 中 assert 不生效，寫入層被直接呼叫時會寫出重複值並成列，接受為殘餘風險（主控裁定） |
 | 1.14 | 2026-11-14 | `1.0.0-W3-553.12`（執行期澄清，主控依規格內部一致性定案，不經用戶）。553.12 派發前比對發現，553.2.3.4.1 遷移日誌時新增的 14 個 `EditLogEvent` 值不在本表上，其中幾個與本表事件語意重疊，會造成一次失敗記兩筆。主控裁定：(a) L-1 維持事件集合與本表相等，以補表處理；(b) 一次失敗由語意層記錄，下層不重記。<br>**FR-01**<br>- 〈`git` 子行程逾時 5 秒〉補 `git rev-parse`：逾時視同 `git` 無法執行，工作區進入唯讀降級。這是對齊現況的澄清，`edit_git_runner` 對 `rev-parse` 本來就套用同一個 5 秒逾時，原文漏列。<br>**FR-07**<br>- 事件表新增 `editModeDetermined`、`baselineMeasured`、`baselineFailed`、`validationJobFailed`、`tempDeleteFailed` 五列；`editModeDetermined` 的唯讀原因 `notGit`、`gitMissing` 分別對應 FR-01 的「工作區不是 git repo」「`git` 無法執行」。<br>- `readIoFailed`、`writeIoFailed` 的 fields 補「操作」（FR-05 `IoFailure` 的操作 enum）。<br>- `validationCompleted(unavailable)` 只在寫入後量測本身失敗時帶 `external_process`；沿用 baseline 原因與 `baselineNotReady` 不帶。<br>- 約束條件新增：由語意層記錄、下層不重記（含 `rev-parse` 與 `git show` 失敗的記法）；`snapshotFailed` 三擇一的判定（結束碼 0 但輸出不合法記結束碼，執行期例外記 `executableMissing`）；`readIoFailed` 與 `writeIoFailed` 的分界；`tempDeleteFailed` 是獨立失敗；`baselineFailed`、`validationJobFailed` 歸 `internal`。<br>- 下層事件 `gitLaunchFailed`、`gitTimedOut`、`gitRunFailed`、`validatorLaunchFailed`、`validatorTimedOut`、`validatorRunFailed` 移除；`ioFailed` 拆為 `readIoFailed`、`writeIoFailed`；`beginEditingReadFailed` 併入 `readIoFailed`；`rewriteNotIsolated` 事件改為 `writeBlocked(rewriteNotIsolated)`（warning） |
+| 1.15 | 2026-12-31 | `D5W-0004`（用戶裁定 2026-12-31，經主控 AUQ）。框架 4.0.0 的 `doc validate` 在適用檢查全部略過時回 3，原條文只定義 0、1、2，App 因此顯示非預期結束碼，也遮蔽 `doc uc verify` 的結果。<br>**FR-05**<br>- 新增原因 `noApplicableChecks` 與〈結束碼 3：未驗證〉：歸類、判定順序、baseline 為 3 時的差集。<br>- 〈baseline 與寫入的先後〉的「保留原 baseline」限定為量測失敗；`noApplicableChecks` 的問題集合照常接替 baseline。<br>- 驗收補 2 條，1 條同步措辭。<br>**FR-07**<br>- `noApplicableChecks` 記原因 enum，不帶 `error_source` 與結束碼；baseline 為 3 時 `baselineMeasured` 為 `ready`。事件表不變。<br>**錯誤處理**<br>- 補一列 |
