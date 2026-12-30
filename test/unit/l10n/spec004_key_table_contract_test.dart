@@ -262,6 +262,32 @@ void main() {
       expect(r.map((x) => x.specFirstTicket), ['1.1.0-W2-3.1', null]);
     });
 
+    test('規格先行標記：認得新格式票號與其子票', () {
+      for (final ticket in ['D5W-0001', 'D5W-0001.2', 'AB3-12345.1.2']) {
+        expect(specFirstTicketOf('| 備註（規格先行：$ticket） |'), ticket);
+      }
+    });
+
+    test('規格先行標記：不合格的新格式字面解析為 null', () {
+      for (final ticket in [
+        'D5I-0001', // 標籤含 I、L、O、U
+        'L5W-0001',
+        'DO5-0001',
+        'D5U-0001',
+        'ABC-0001', // 標籤無數字
+        '5DW-0001', // 標籤非字母開頭
+        'W12-0001', // 與舊短號混淆
+        'D5W-001', // 流水號少於 4 位
+        'D5W-0001.', // 子票後綴不完整
+      ]) {
+        expect(
+          specFirstTicketOf('| 備註（規格先行：$ticket） |'),
+          isNull,
+          reason: ticket,
+        );
+      }
+    });
+
     test('解析器自檢：跳脫豎線還原', () {
       expect(splitRow(r'| `k` | a \| b | c |')[2], 'a | b');
     });
