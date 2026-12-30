@@ -1,6 +1,8 @@
 ---
 name: verify
 description: 檔案監看（DirectoryWatchSource／FSEvents）實機驗證配方。含 fseventsd 健康閘門與金絲雀探針，閘門紅時回報環境不可驗證而非 App 失敗。驗證監看行為、驅動 app 觀察 runtime log 時使用。
+metadata:
+  version: 1.0.0
 ---
 
 # verify：檔案監看實機驗證配方

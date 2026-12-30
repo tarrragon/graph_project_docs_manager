@@ -200,3 +200,31 @@ def test_single_file_timeout_returns_3_and_names_file(capsys):
     assert "integration 逾時" in err and "slow" in err
     assert any(re.search(_declared()["failure"], ln) for ln in err.splitlines())  # 正規式命中新訊息
     assert len(clock.deadlines) == 2  # 逾時後不再啟動後續檔
+
+
+class _FakeProc:
+    pid = 12345
+
+    def __init__(self):
+        self.killed = 0
+
+    def kill(self):
+        self.killed += 1
+
+
+def test_kill_group_without_killpg_kills_single_process(monkeypatch):
+    """沒有行程群組的平台（os 無 killpg）改終止單一程序。"""
+    monkeypatch.delattr(rit.os, "killpg", raising=False)
+    proc = _FakeProc()
+    rit.kill_group(proc)
+    assert proc.killed == 1
+
+
+def test_kill_group_with_killpg_kills_group_only(monkeypatch):
+    """對照：有 killpg 時只終止群組，不另呼叫 proc.kill()。"""
+    groups = []
+    monkeypatch.setattr(rit.os, "killpg", lambda pid, sig: groups.append(pid), raising=False)
+    proc = _FakeProc()
+    rit.kill_group(proc)
+    assert groups == [_FakeProc.pid]
+    assert proc.killed == 0
