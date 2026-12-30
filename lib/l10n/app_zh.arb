@@ -2072,6 +2072,10 @@
   "@validationUnavailableBaselineNotReady": {
     "description": "SPEC-004 unavailable(baselineNotReady) 的原因"
   },
+  "validationUnavailableNoApplicableChecks": "這份文件沒有可執行的檢查",
+  "@validationUnavailableNoApplicableChecks": {
+    "description": "SPEC-004 unavailable(noApplicableChecks) 的原因"
+  },
   "radioYes": "是",
   "@radioYes": {
     "description": "SPEC-004 4.47 布林欄位選項"

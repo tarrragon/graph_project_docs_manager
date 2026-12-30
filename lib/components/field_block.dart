@@ -34,6 +34,7 @@ enum FieldValidationUnavailableReason {
   unparsableOutput,
   timedOut,
   baselineNotReady,
+  noApplicableChecks,
 }
 
 enum _Kind { writing, written, blocked, ioFailed }
@@ -261,6 +262,8 @@ class FieldBlock extends StatelessWidget {
       l10n.validationUnavailableTimedOut,
     FieldValidationUnavailableReason.baselineNotReady =>
       l10n.validationUnavailableBaselineNotReady,
+    FieldValidationUnavailableReason.noApplicableChecks =>
+      l10n.validationUnavailableNoApplicableChecks,
   };
 
   @override

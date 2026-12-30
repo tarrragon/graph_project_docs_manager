@@ -1160,6 +1160,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get validationUnavailableBaselineNotReady => '寫入前的驗證基準尚未完成';
 
   @override
+  String get validationUnavailableNoApplicableChecks => '這份文件沒有可執行的檢查';
+
+  @override
   String get radioYes => '是';
 
   @override

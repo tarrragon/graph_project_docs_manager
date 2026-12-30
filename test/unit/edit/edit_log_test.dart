@@ -550,10 +550,10 @@ void main() {
       expect(e.payload[EditLogKeys.newIssueCount], 1);
     });
 
-    test('unavailable（結束碼 3）為 warning、external_process，帶結束碼', () async {
+    test('unavailable（結束碼 4）為 warning、external_process，帶結束碼', () async {
       final (h, rec) = await _harness(
         validator: FakeValidatorPort(
-          validate: const [validatorOk, ValidatorExit(3)],
+          validate: const [validatorOk, ValidatorExit(4)],
         ),
       );
       final session = await h.begin();
@@ -567,7 +567,7 @@ void main() {
         EditLogKeys.path: targetRelative,
         EditLogKeys.nodeId: 'SPEC-900',
         EditLogKeys.outcome: 'unavailable',
-        EditLogKeys.exitCode: 3,
+        EditLogKeys.exitCode: 4,
       });
       expect(
         rec.events.where((e) => e == EditLogEvent.validationCompleted),
@@ -614,10 +614,10 @@ void main() {
     });
 
     test(
-      'doc validate 結束碼 3：unavailable、external_process、帶結束碼，無另一筆失敗事件',
+      'doc validate 結束碼 4：unavailable、external_process、帶結束碼，無另一筆失敗事件',
       () async {
         final (h, rec) = await _harness(
-          validator: FakeValidatorPort(validate: const [ValidatorExit(3)]),
+          validator: FakeValidatorPort(validate: const [ValidatorExit(4)]),
         );
         final session = await h.begin();
         await session.baselineIdle;
@@ -627,7 +627,7 @@ void main() {
         expect(e.payload, {
           EditLogKeys.path: targetRelative,
           EditLogKeys.measure: 'unavailable',
-          EditLogKeys.exitCode: 3,
+          EditLogKeys.exitCode: 4,
         });
         expect(rec.afterOpen, hasLength(1));
       },
@@ -648,7 +648,7 @@ void main() {
   group('L-21 守衛：沿用 baseline 原因不重記 external_process', () {
     test('baseline unavailable 後寫入：validationCompleted 不帶來源，整體恰一筆', () async {
       final (h, rec) = await _harness(
-        validator: FakeValidatorPort(validate: const [ValidatorExit(3)]),
+        validator: FakeValidatorPort(validate: const [ValidatorExit(4)]),
       );
       final session = await h.begin();
       await session.baselineIdle;
@@ -663,10 +663,10 @@ void main() {
       );
     });
 
-    test('正向對照：baseline ready、寫入後結束碼 3 時 validationCompleted 帶來源', () async {
+    test('正向對照：baseline ready、寫入後結束碼 4 時 validationCompleted 帶來源', () async {
       final (h, rec) = await _harness(
         validator: FakeValidatorPort(
-          validate: const [validatorOk, ValidatorExit(3)],
+          validate: const [validatorOk, ValidatorExit(4)],
         ),
       );
       final session = await h.begin();
@@ -701,6 +701,35 @@ void main() {
       expect(e.payload[EditLogKeys.unavailableReason], 'baselineNotReady');
       timer.advance(const Duration(seconds: 10));
       await session.baselineIdle;
+    });
+  });
+
+  group('L-26 守衛：結束碼 3 不是外部行程失敗', () {
+    test('baselineMeasured 為 ready；validationCompleted 帶原因、無來源與結束碼', () async {
+      final (h, rec) = await _harness(
+        validator: FakeValidatorPort(validate: const [ValidatorExit(3)]),
+      );
+      final session = await h.begin();
+      await session.baselineIdle;
+      await session.writeField(field: 'title', newValue: '新標題');
+      await session.validationIdle;
+      final measured = rec.only(EditLogEvent.baselineMeasured);
+      expect(measured.level, LogLevel.info);
+      expect(measured.source, isNull);
+      expect(measured.payload[EditLogKeys.measure], 'ready');
+      final done = rec.only(EditLogEvent.validationCompleted);
+      expect(done.level, LogLevel.warning);
+      expect(done.source, isNull);
+      expect(done.payload, {
+        EditLogKeys.path: targetRelative,
+        EditLogKeys.nodeId: 'SPEC-900',
+        EditLogKeys.outcome: 'unavailable',
+        EditLogKeys.unavailableReason: 'noApplicableChecks',
+      });
+      expect(
+        rec.entries.where((e) => e.source == ErrorSource.externalProcess),
+        isEmpty,
+      );
     });
   });
 

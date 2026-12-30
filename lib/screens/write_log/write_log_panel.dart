@@ -80,6 +80,8 @@ FieldValidationUnavailableReason _unavailableReasonOf(UnavailableReason r) =>
       UnavailableReason.unparsableOutput =>
         FieldValidationUnavailableReason.unparsableOutput,
       UnavailableReason.timedOut => FieldValidationUnavailableReason.timedOut,
+      UnavailableReason.noApplicableChecks =>
+        FieldValidationUnavailableReason.noApplicableChecks,
     };
 
 class WriteLogPanel extends ConsumerWidget {

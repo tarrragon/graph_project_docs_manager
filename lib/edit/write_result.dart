@@ -70,6 +70,9 @@ enum UnavailableReason {
   unparsableOutput,
   timedOut,
   baselineNotReady,
+
+  /// 驗證器回報未驗證（結束碼 3）且沒有新增問題；不是量測失敗。
+  noApplicableChecks,
 }
 
 /// 寫入後驗證的結果（SPEC-009 FR-05 `ValidationStatus`）。

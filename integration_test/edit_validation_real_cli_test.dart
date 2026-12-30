@@ -87,16 +87,39 @@ void main() {
   });
 
   test('IT-E6-2 內文已含兩次提及：修正 title 驗證 passed', () async {
-    final repo = await EditFixtureRepo.r0Uc(bodyMentions: true);
+    final repo = await EditFixtureRepo.r0Uc(
+      bodyMentions: true,
+      withDomainBundle: true,
+    );
     addTearDown(repo.dispose);
     final session = await _begin(repo);
     expect(await _write(session, 'title', '新標題'), isA<ValidationPassed>());
   });
 
-  test('IT-E6-3 正向對照：IT-E6-1 的 fixture 改 title 為 passed', () async {
+  test(
+    'IT-E6-3 正向對照：IT-E6-1 的 fixture 帶 DomainBundle 改 title 為 passed',
+    () async {
+      final repo = await EditFixtureRepo.r0Uc(
+        bodyMentions: false,
+        withDomainBundle: true,
+      );
+      addTearDown(repo.dispose);
+      final session = await _begin(repo);
+      expect(await _write(session, 'title', '新標題'), isA<ValidationPassed>());
+    },
+  );
+
+  test('IT-E6-4 沒有適用檢查：written、unavailable(noApplicableChecks)', () async {
     final repo = await EditFixtureRepo.r0Uc(bodyMentions: false);
     addTearDown(repo.dispose);
     final session = await _begin(repo);
-    expect(await _write(session, 'title', '新標題'), isA<ValidationPassed>());
+    expect(
+      await _write(session, 'title', '新標題'),
+      isA<ValidationUnavailable>().having(
+        (s) => s.reason,
+        'reason',
+        UnavailableReason.noApplicableChecks,
+      ),
+    );
   });
 }

@@ -231,14 +231,21 @@ class EditFixtureRepo {
 
   /// IT-E6 用的 R0：基準文件為 UC 型（`docs/usecases/UC-900-t.md`），repo 內
   /// 以符號連結接上真實的 doc skill，並備有 UC 白名單。[bodyMentions] 為真時
-  /// 內文含兩次未登記的 UC 提及。
-  static Future<EditFixtureRepo> r0Uc({required bool bodyMentions}) async {
+  /// 內文含兩次未登記的 UC 提及。[withDomainBundle] 為真時另有 domain-map，使
+  /// `doc validate` 有適用檢查（test-design §2.6）。
+  static Future<EditFixtureRepo> r0Uc({
+    required bool bodyMentions,
+    bool withDomainBundle = false,
+  }) async {
     final repo = await _create();
     Directory('${repo.repoRoot}/.claude/skills').createSync(recursive: true);
     Link('${repo.repoRoot}/.claude/skills/doc')
         .createSync('${Directory.current.path}/.claude/skills/doc');
     repo.write('docs/app-use-cases.md', fixtureBytes(_ucWhitelist));
     repo.write(ucTargetRelative, fixtureBytes(_ucDocument(bodyMentions)));
+    if (withDomainBundle) {
+      repo.write('docs/spec/x/domain-map.md', fixtureBytes(_domainBundle));
+    }
     await repo.commitAll('base');
     return repo;
   }
@@ -247,6 +254,8 @@ class EditFixtureRepo {
 const String ucTargetRelative = 'docs/usecases/UC-900-t.md';
 
 const String _ucWhitelist = '# 總表\n\n## UC-900: 測試用例\n\n### 主要成功場景\n\n1. 步驟\n';
+
+const String _domainBundle = '---\nid: DOMAIN-MAP-X\ndomain: x\n---\n\n# X\n';
 
 String _ucDocument(bool bodyMentions) =>
     '---\n'
