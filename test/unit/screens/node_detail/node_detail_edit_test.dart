@@ -43,6 +43,7 @@ import '../../../helpers/spec009/fake_edit_git_port.dart';
 import '../../../helpers/spec009/fake_validator_port.dart';
 import '../../../helpers/spec009/frontmatter_fixtures.dart'
     show ucViolationOutput, unregisteredUc;
+import '../../../helpers/spec009/manual_edit_timer.dart';
 
 const String _relative = 'docs/spec/x/SPEC-900.md';
 const String _otherRelative = 'docs/spec/x/SPEC-901.md';
@@ -1046,6 +1047,8 @@ void main() {
     });
   });
 
+  _validationOwnershipTests();
+
   group('退出與保留（#58 返回與導覽）', () {
     testWidgets('點關聯：退出編輯模式並替換為該節點', (tester) async {
       final env = _Env.create();
@@ -1472,6 +1475,104 @@ void _selectionFieldTests() {
       expect(_picker(tester, 'domain').enabled, isTrue);
       expect(_radio(tester).selected, 'false');
       expect(_radio(tester).enabled, isTrue);
+      await _drainTimers(tester);
+    });
+  });
+}
+
+const Duration _validatorDelay = Duration(seconds: 1);
+const ValidatorReply _held = ValidatorAfter(_validatorDelay, 0);
+
+/// docValidate 依序回覆 [validate]，ucVerify 於第 [violationFrom] 次起回報一個
+/// 新問題。第 0 次呼叫是 baseline，之後每次寫入各一次。
+_Env _ownershipEnv(
+  ManualEditTimer timer, {
+  required List<ValidatorReply> validate,
+  required int violationFrom,
+}) => _Env.create(
+  validator: FakeValidatorPort(
+    timer: timer,
+    validate: validate,
+    ucVerify: [
+      for (var i = 0; i < violationFrom; i++) validatorOk,
+      ValidatorExit(1, ucViolationOutput(unregisteredUc, 1)),
+    ],
+  ),
+);
+
+/// 完成目前掛著的一次驗證。
+Future<void> _finishValidation(WidgetTester tester, ManualEditTimer timer) {
+  timer.advance(_validatorDelay);
+  return _flush(tester);
+}
+
+/// 有快照的寫入在狀態文字後另接取回提示，故以子字串比對。
+Finder _status(String field, String text) => find.descendant(
+  of: _anchor('card-nodeDetail-field-$field'),
+  matching: find.textContaining(text),
+);
+
+void _validationOwnershipTests() {
+  group('驗證狀態歸屬於該次寫入的欄位（SPEC-009 v1.17 FR-05、F-16）', () {
+    testWidgets('F-16 (a)：前欄已通過，後欄寫入與驗證期間及失敗後都不變', (tester) async {
+      final timer = ManualEditTimer();
+      final env = _ownershipEnv(
+        timer,
+        validate: const [validatorOk, validatorOk, _held],
+        violationFrom: 2,
+      );
+      await _openEditing(tester, env);
+      await _submit(tester, 'title', '新標題');
+      expect(_status('title', _zh.validationPassed), findsOneWidget);
+
+      await _submit(tester, 'owner', 'you');
+      expect(_status('title', _zh.validationPassed), findsOneWidget);
+      expect(_status('owner', _zh.validationRunning), findsOneWidget);
+
+      await _finishValidation(tester, timer);
+      expect(_status('title', _zh.validationPassed), findsOneWidget);
+      expect(_status('owner', _zh.validationFailed(1)), findsOneWidget);
+      await _drainTimers(tester);
+    });
+
+    testWidgets('F-16 (b)：前欄驗證未完成即寫後欄，兩個終態各歸其欄', (tester) async {
+      final timer = ManualEditTimer();
+      final env = _ownershipEnv(
+        timer,
+        validate: const [validatorOk, _held],
+        violationFrom: 1,
+      );
+      await _openEditing(tester, env);
+      await _submit(tester, 'title', '新標題');
+      await _submit(tester, 'owner', 'you');
+
+      await _finishValidation(tester, timer);
+      expect(_status('title', _zh.validationFailed(1)), findsOneWidget);
+      expect(_status('owner', _zh.validationRunning), findsOneWidget);
+
+      await _finishValidation(tester, timer);
+      expect(_status('title', _zh.validationFailed(1)), findsOneWidget);
+      expect(_status('owner', _zh.validationPassed), findsOneWidget);
+      await _drainTimers(tester);
+    });
+
+    testWidgets('同一欄連寫兩次：前一次的終態不蓋掉後一次的驗證中', (tester) async {
+      final timer = ManualEditTimer();
+      final env = _ownershipEnv(
+        timer,
+        validate: const [validatorOk, _held],
+        violationFrom: 1,
+      );
+      await _openEditing(tester, env);
+      await _submit(tester, 'title', '第一次');
+      await _submit(tester, 'title', '第二次');
+
+      await _finishValidation(tester, timer);
+      expect(_status('title', _zh.validationRunning), findsOneWidget);
+      expect(_status('title', _zh.validationFailed(1)), findsNothing);
+
+      await _finishValidation(tester, timer);
+      expect(_status('title', _zh.validationPassed), findsOneWidget);
       await _drainTimers(tester);
     });
   });

@@ -196,21 +196,23 @@ class EditSession {
     return result;
   }
 
-  /// 驗證依序完成：`running` 屬最新一次寫入，終態依先進先出對應各列。
-  void _updateWriteList(ValidationStatus status) {
-    if (_awaitingValidation.isEmpty) return;
-    final writeList = _context.writeList;
-    if (status is ValidationRunning) {
-      writeList.updateStatus(_awaitingValidation.last, status);
-    } else {
-      writeList.updateStatus(_awaitingValidation.removeAt(0), status);
-    }
-  }
-
+  /// 驗證依序完成：`running` 屬最新一次寫入，終態依先進先出對應各次寫入。
+  /// 寫入清單與觀測用同一個對應。
   void _onValidationStatus(ValidationStatus status) {
-    _updateWriteList(status);
+    final entry = status is ValidationRunning
+        ? _awaitingValidation.last
+        : _awaitingValidation.removeAt(0);
+    _context.writeList.updateStatus(entry, status);
     _lastValidation = status;
-    _observations.add(ValidationObserved(status));
+    _observations.add(
+      ValidationObserved(
+        status,
+        field: entry.field,
+        superseded: _awaitingValidation.any(
+          (later) => !identical(later, entry) && later.field == entry.field,
+        ),
+      ),
+    );
   }
 
   Future<WriteResult> _gatedWrite(
