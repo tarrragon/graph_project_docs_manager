@@ -477,7 +477,7 @@ FR-08 驗收第 1 條由 C-5 與 IT-E2-1、IT-E2-2 涵蓋；第 2 條由 C-2 與
 | F-12 | domain 值依序為 `ui`、`edit`、`ui`、`corpus` 的四個 DomainBundle | 取 domain 選項 | 恰為 `corpus`、`edit`、`ui`（去重、字典序、原值） |
 | F-13 | `docs/todolist.yaml` 的 `versions[].version` 依序為 `0.2.0`、`0.10.0`、`0.1.0` | 取 target_version 選項；進入編輯後再改動該檔，不離開編輯 | 恰為 `0.2.0`、`0.10.0`、`0.1.0`（檔案順序，不排序）；改檔後選項不變，讀取次數為 1。正向對照：退出後重新進入編輯，選項為改動後的內容 |
 | F-14（守衛） | 逐案：(a) todolist 不存在；(b) 讀取拋出例外；(c) 內容不是合法 YAML；(d) `versions` 為空清單；(e) 圖中沒有 DomainBundle；(f) 尚無完成的輪次 | (a)～(d) 渲染 PROP `target_version`；(e)、(f) 渲染 SPEC `domain` | 各案該欄都是單行，可輸入並送出非空值，其他欄位的元件不變；送出空白時，(a)～(d) 寫入 `null`，(e)、(f) 不發出寫入且提示為 `fieldRequiredEmpty`。正向對照：F-11 |
-| F-15（守衛） | SPEC `domain: ghost` 不在選項內；PROP `target_version: "9.9.9"` 不在 todolist；SPEC `has_functional_requirements: maybe` | 進入編輯模式，不操作 | 三案提示格都是帶原值的 `fieldValueOutOfDomain`；兩個 `ReferencePicker` 觸發器顯示原值，單選鈕組沒有選中項；沒有發出寫入，檔案不變。正向對照：值在選項內時沒有該提示；選取一個選項後恰發出一次寫入 |
+| F-15（守衛） | SPEC `domain: ghost` 不在選項內；PROP `target_version: "9.9.9"` 不在 todolist；SPEC `has_functional_requirements` 依序為 `maybe`、加引號的 `"true"`（字串，不是布林） | 進入編輯模式，不操作 | 四案提示格都是帶原值的 `fieldValueOutOfDomain`；兩個 `ReferencePicker` 觸發器顯示原值，單選鈕組沒有選中項；沒有發出寫入，檔案不變。正向對照：值在選項內時沒有該提示；選取一個選項後恰發出一次寫入 |
 
 F-12～F-14 的選項內容與可用性判定放 `test/unit/edit/field_options_source_test.dart`；該檔不得 import `lib/graph/`（§1.3），domain 值以字串清單餵入。F-11、F-15 與 F-14 的畫面呈現放 `test/unit/screens/node_detail/node_detail_edit_test.dart`。
 
