@@ -22,6 +22,8 @@ import 'package:graph_project_docs_manager/components/attention_level.dart';
 import 'package:graph_project_docs_manager/components/components.dart';
 import 'package:graph_project_docs_manager/edit/edit_file_port.dart';
 import 'package:graph_project_docs_manager/edit/workspace_relative_path.dart';
+import 'package:graph_project_docs_manager/graph/domain_name_resolver.dart';
+import 'package:graph_project_docs_manager/graph/graph_built_event.dart';
 import 'package:graph_project_docs_manager/l10n/app_localizations_zh.dart';
 import 'package:graph_project_docs_manager/schema/edge_type.dart';
 import 'package:graph_project_docs_manager/schema/type_table.dart';
@@ -114,6 +116,8 @@ class _Env {
     String nodeType = 'SPEC',
     TypeTable? typeTable,
     FakeValidatorPort? validator,
+    List<String>? domains,
+    String? todolist,
   }) {
     final dir = Directory.systemTemp.createTempSync('node_detail_edit_');
     final root = dir.resolveSymbolicLinksSync();
@@ -121,6 +125,26 @@ class _Env {
     final files = FakeEditFilePort();
     final bytes = Uint8List.fromList(utf8.encode(doc));
     files.files[WorkspaceRelativePath.from(root, _relative)!.absolute] = bytes;
+    if (todolist != null) {
+      files.files['$root/docs/todolist.yaml'] = Uint8List.fromList(
+        utf8.encode(todolist),
+      );
+    }
+    final round = fakeRound(
+      typeTable: typeTable,
+      event: domains == null
+          ? null
+          : GraphBuiltEvent(
+              nodes: const [fakeUcNode],
+              edges: const [],
+              graphDefects: const [],
+              totalReferences: 0,
+              resolvedCount: 0,
+              domainResolver: DomainNameResolver.fromDeclarations([
+                for (var i = 0; i < domains.length; i++) ('D-$i', domains[i]),
+              ]),
+            ),
+    );
     final fakeGit = git ?? FakeEditGitPort.repo(head: bytes);
     final arbiter = _SpyArbiter();
     final overrides = <Override>[
@@ -146,10 +170,7 @@ class _Env {
       ),
       attentionArbiterProvider.overrideWithValue(arbiter),
       scanRoundProvider.overrideWith(
-        () => FakeScanRound(
-          produce: () => fakeRound(typeTable: typeTable),
-          initial: fakeRound(typeTable: typeTable),
-        ),
+        () => FakeScanRound(produce: () => round, initial: round),
       ),
     ];
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -488,7 +509,11 @@ void main() {
         final field = failure == 'rewriteNotIsolated'
             ? 'has_functional_requirements'
             : 'title';
-        await _submit(tester, field, '新值');
+        if (failure == 'rewriteNotIsolated') {
+          await _pickRadio(tester, 'true');
+        } else {
+          await _submit(tester, field, '新值');
+        }
 
         final expected = switch (failure) {
           'snapshotFailed' => _zh.fieldBlockedSnapshotFailed,
@@ -1102,10 +1127,352 @@ void main() {
       await _drainTimers(tester);
     });
   });
+
+  _selectionFieldTests();
 }
 
 /// 以輪次完成模擬 EVT-CORPUS-001 的送達。
 void _completeRound(ProviderContainer container, _Env env) {
   final fake = container.read(scanRoundProvider.notifier) as FakeScanRound;
   fake.completeExternally(fakeRound());
+}
+
+const String _specDoc =
+    '---\n'
+    'id: SPEC-900\n'
+    'title: 原標題\n'
+    'status: draft\n'
+    'domain: edit\n'
+    'subdomain: sub\n'
+    'owner: me\n'
+    'has_functional_requirements: true\n'
+    '---\n'
+    '內文\n';
+
+const String _propDoc =
+    '---\n'
+    'id: PROP-900\n'
+    'title: 原標題\n'
+    'status: draft\n'
+    'target_version: "1.0.0"\n'
+    '---\n'
+    '內文\n';
+
+const String _todolist =
+    'versions:\n  - version: 0.2.0\n  - version: 1.0.0\n  - version: 1.1.0\n';
+
+const List<String> _domains = ['ui', 'edit', 'corpus'];
+
+const String _boolField = 'has_functional_requirements';
+
+ReferencePicker _picker(WidgetTester tester, String field) =>
+    tester.widget<ReferencePicker>(
+      find.descendant(
+        of: _anchor('card-nodeDetail-field-$field'),
+        matching: find.byType(ReferencePicker),
+      ),
+    );
+
+AppRadioGroup _radio(WidgetTester tester) =>
+    tester.widget<AppRadioGroup>(find.byType(AppRadioGroup));
+
+Future<void> _pick(WidgetTester tester, String field, String value) async {
+  await tester.tap(_anchor('action-nodeDetail-field-$field'));
+  await tester.pump();
+  await _flush(tester);
+  await tester.tap(_anchor('option-nodeDetail-field-$field-$value'));
+  await _flush(tester);
+}
+
+Future<void> _pickRadio(WidgetTester tester, String value) async {
+  final option = _anchor('option-nodeDetail-field-$_boolField-$value');
+  await tester.ensureVisible(option);
+  await tester.pump();
+  await tester.tap(option);
+  await _flush(tester);
+}
+
+Future<_Env> _openEditing(WidgetTester tester, _Env env) async {
+  await _pump(tester, env);
+  await _enterEditing(tester);
+  return env;
+}
+
+/// 驗證器立即回應：連續寫入時掛住的替身會依序留下逾時計時器。
+_Env _specEnv({String doc = _specDoc, List<String>? domains = _domains}) =>
+    _Env.create(doc: doc, domains: domains, validator: FakeValidatorPort());
+
+_Env _propEnv({String doc = _propDoc, String? todolist = _todolist}) =>
+    _Env.create(
+      doc: doc,
+      nodeType: 'PROP',
+      todolist: todolist,
+      validator: FakeValidatorPort(),
+    );
+
+int _todolistReads(_Env env) => env.files.ops
+    .where((op) => op.kind == 'read' && op.path.endsWith('todolist.yaml'))
+    .length;
+
+int _renames(_Env env) => env.files.kinds.where((k) => k == 'rename').length;
+
+List<String> _optionValues(ReferencePicker picker) => [
+  for (final option in picker.options) option.value,
+];
+
+void _selectionFieldTests() {
+  group('FR-09 選取元件（F-11、F-13）', () {
+    testWidgets('SPEC：domain 可搜尋下拉、布林單選鈕組，title 仍為單行', (tester) async {
+      await _openEditing(tester, _specEnv());
+
+      final domain = _picker(tester, 'domain');
+      expect(domain.allowEmpty, isFalse);
+      expect(_optionValues(domain), ['corpus', 'edit', 'ui']);
+      expect(
+        [for (final option in _radio(tester).options) option.label],
+        [_zh.radioYes, _zh.radioNo],
+      );
+      expect(_radio(tester).selected, 'true');
+      expect(_inputOf('title'), findsOneWidget);
+      expect(_inputOf('status'), findsOneWidget);
+      await _drainTimers(tester);
+    });
+
+    testWidgets('PROP：target_version 可搜尋下拉、allowEmpty、檔案順序', (tester) async {
+      await _openEditing(tester, _propEnv());
+
+      final picker = _picker(tester, 'target_version');
+      expect(picker.allowEmpty, isTrue);
+      expect(_optionValues(picker), ['0.2.0', '1.0.0', '1.1.0']);
+      expect(_inputOf('status'), findsOneWidget);
+      await _drainTimers(tester);
+    });
+
+    testWidgets('選取 domain 後磁碟為選項原值', (tester) async {
+      final env = await _openEditing(tester, _specEnv());
+      await _pick(tester, 'domain', 'corpus');
+
+      expect(env.targetText, contains('domain: "corpus"'));
+      expect(_picker(tester, 'domain').selected, 'corpus');
+      await _drainTimers(tester);
+    });
+
+    testWidgets('選「否」寫不加引號的 false；再選「是」寫 true', (tester) async {
+      final env = await _openEditing(tester, _specEnv());
+      await _pickRadio(tester, 'false');
+      expect(env.targetText, contains('$_boolField: false\n'));
+      expect(_radio(tester).selected, 'false');
+
+      await _pickRadio(tester, 'true');
+      expect(env.targetText, contains('$_boolField: true\n'));
+      expect(_radio(tester).selected, 'true');
+      await _drainTimers(tester);
+    });
+
+    testWidgets('選取版本寫入原值；選首項寫 null', (tester) async {
+      final env = await _openEditing(tester, _propEnv());
+      await _pick(tester, 'target_version', '1.1.0');
+      expect(env.targetText, contains('target_version: "1.1.0"'));
+
+      await _pick(tester, 'target_version', '__empty__');
+      expect(env.targetText, contains('target_version: null'));
+      expect(_picker(tester, 'target_version').selected, isNull);
+      await _drainTimers(tester);
+    });
+
+    testWidgets('進入編輯讀取一次，改檔後選項不變；重新進入才更新', (tester) async {
+      final env = await _openEditing(tester, _propEnv());
+      env.files.files['${env.root}/docs/todolist.yaml'] = Uint8List.fromList(
+        utf8.encode('versions:\n  - version: 9.0.0\n'),
+      );
+      await _pick(tester, 'target_version', '1.1.0');
+      expect(_picker(tester, 'target_version').options, hasLength(3));
+      expect(_todolistReads(env), 1);
+
+      await tester.tap(_anchor('action-nodeDetail-edit-done'));
+      await _flush(tester);
+      await _enterEditing(tester);
+      expect(_optionValues(_picker(tester, 'target_version')), ['9.0.0']);
+      await _drainTimers(tester);
+    });
+  });
+
+  group('FR-09 來源不可用退回單行（F-14）', () {
+    for (final (name, todolist) in <(String, String?)>[
+      ('todolist 不存在', null),
+      ('不是合法 YAML', 'versions: [\n'),
+      ('versions 為空', 'versions: []\n'),
+    ]) {
+      testWidgets('target_version：$name', (tester) async {
+        final env = await _openEditing(tester, _propEnv(todolist: todolist));
+
+        expect(find.byType(ReferencePicker), findsNothing);
+        await _submit(tester, 'target_version', '3.0.0');
+        expect(env.targetText, contains('target_version: "3.0.0"'));
+        await _submit(tester, 'target_version', '');
+        expect(env.targetText, contains('target_version: null'));
+        await _drainTimers(tester);
+      });
+    }
+
+    testWidgets('domain：圖中沒有 DomainBundle；空白擋下，其他欄位不變', (tester) async {
+      final env = await _openEditing(tester, _specEnv(domains: null));
+
+      expect(find.byType(ReferencePicker), findsNothing);
+      expect(find.byType(AppRadioGroup), findsOneWidget);
+      await _submit(tester, 'domain', 'newdomain');
+      expect(env.targetText, contains('domain: "newdomain"'));
+      final writes = _renames(env);
+      await _submit(tester, 'domain', '');
+      expect(_hint('domain', _zh.fieldRequiredEmpty), findsOneWidget);
+      expect(_renames(env), writes);
+      await _drainTimers(tester);
+    });
+  });
+
+  group('FR-09 目前值不在選項內（F-15）', () {
+    testWidgets('domain: ghost 顯示原值與提示，不寫入', (tester) async {
+      final env = await _openEditing(
+        tester,
+        _specEnv(doc: _specDoc.replaceFirst('domain: edit', 'domain: ghost')),
+      );
+
+      expect(_picker(tester, 'domain').selected, 'ghost');
+      expect(
+        _hint('domain', _zh.fieldValueOutOfDomain('ghost')),
+        findsOneWidget,
+      );
+      expect(env.files.kinds, isNot(contains('write')));
+      await _drainTimers(tester);
+    });
+
+    testWidgets('target_version 不在 todolist', (tester) async {
+      final env = await _openEditing(
+        tester,
+        _propEnv(doc: _propDoc.replaceFirst('"1.0.0"', '"9.9.9"')),
+      );
+
+      expect(_picker(tester, 'target_version').selected, '9.9.9');
+      expect(
+        _hint('target_version', _zh.fieldValueOutOfDomain('9.9.9')),
+        findsOneWidget,
+      );
+      expect(env.files.kinds, isNot(contains('write')));
+      await _drainTimers(tester);
+    });
+
+    for (final (literal, shown) in [('maybe', 'maybe'), ('"true"', 'true')]) {
+      testWidgets('布林欄位為 $literal：無選中項；選取後寫入布林', (tester) async {
+        final env = await _openEditing(
+          tester,
+          _specEnv(
+            doc: _specDoc.replaceFirst(
+              '$_boolField: true',
+              '$_boolField: $literal',
+            ),
+          ),
+        );
+
+        expect(_radio(tester).selected, isNull);
+        expect(
+          _hint(_boolField, _zh.fieldValueOutOfDomain(shown)),
+          findsOneWidget,
+        );
+        expect(env.files.kinds, isNot(contains('write')));
+
+        await _pickRadio(tester, 'true');
+        expect(env.targetText, contains('$_boolField: true\n'));
+        expect(_renames(env), 1);
+        expect(_radio(tester).selected, 'true');
+        expect(
+          _hint(_boolField, _zh.fieldValueOutOfDomain(shown)),
+          findsNothing,
+        );
+        await _drainTimers(tester);
+      });
+    }
+
+    testWidgets('正向對照：值在選項內時沒有提示', (tester) async {
+      await _openEditing(tester, _specEnv());
+      expect(_hint('domain', _zh.fieldValueOutOfDomain('edit')), findsNothing);
+      expect(
+        _hint(_boolField, _zh.fieldValueOutOfDomain('true')),
+        findsNothing,
+      );
+      await _drainTimers(tester);
+    });
+  });
+
+  group('新元件的鎖定、Tab 順序、放棄並重讀', () {
+    testWidgets('寫入進行中：兩種元件鎖定，完成後解除', (tester) async {
+      final env = await _openEditing(tester, _specEnv());
+      final hold = Completer<Uint8List>();
+      env.files.resetCounters();
+      env.files.readScript[1] = hold.future;
+      await tester.enterText(_inputOf('title'), '新標題');
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+
+      expect(_picker(tester, 'domain').locked, isTrue);
+      expect(_radio(tester).locked, isTrue);
+
+      hold.complete(env.target);
+      await _flush(tester);
+      expect(_picker(tester, 'domain').locked, isFalse);
+      expect(_radio(tester).locked, isFalse);
+      await _drainTimers(tester);
+    });
+
+    testWidgets('Tab 依欄位列序停在下拉與單選鈕組', (tester) async {
+      await _openEditing(tester, _specEnv());
+      await tester.tap(_inputOf('status'));
+      await tester.pump();
+
+      bool focusIn(String anchor) {
+        final context = FocusManager.instance.primaryFocus!.context!;
+        var found = false;
+        context.visitAncestorElements((e) {
+          found = e.widget.key == Key(anchor);
+          return !found;
+        });
+        return found;
+      }
+
+      Future<void> tab() async {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+
+      await tab();
+      expect(focusIn('card-nodeDetail-field-domain'), isTrue);
+      await tab();
+      expect(focusIn('card-nodeDetail-field-subdomain'), isTrue);
+      await tab();
+      await tab();
+      expect(focusIn('card-nodeDetail-field-$_boolField'), isTrue);
+      await _drainTimers(tester);
+    });
+
+    testWidgets('外部改動後放棄並重讀：新元件顯示磁碟值且可用', (tester) async {
+      final env = await _openEditing(tester, _specEnv());
+      env.setDisk(
+        _specDoc
+            .replaceFirst('domain: edit', 'domain: ui')
+            .replaceFirst('$_boolField: true', '$_boolField: false'),
+      );
+      await _pick(tester, 'domain', 'corpus');
+      expect(_anchor('state-nodeDetail-edit-blocked'), findsOneWidget);
+      expect(_picker(tester, 'domain').enabled, isFalse);
+      expect(_radio(tester).enabled, isFalse);
+
+      await tester.tap(_anchor('action-nodeDetail-edit-reload'));
+      await _flush(tester);
+      expect(_picker(tester, 'domain').selected, 'ui');
+      expect(_picker(tester, 'domain').enabled, isTrue);
+      expect(_radio(tester).selected, 'false');
+      expect(_radio(tester).enabled, isTrue);
+      await _drainTimers(tester);
+    });
+  });
 }

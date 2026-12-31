@@ -44,11 +44,18 @@ final class FieldSubmitNotEditable extends FieldSubmitDecision {
 /// 對照表一列。[enumTarget] 非空表示該欄是列舉：有機器定義才用該元件，
 /// 否則退回單行文字（用戶裁定，上游 tarrragon/claude#99）。
 /// [clearable] 是欄位的屬性（FR-09〈可否清空〉），與元件種類無關。
+/// [isBoolean] 決定寫法（FR-03〈純量值的寫法〉）。
 class _Row {
-  const _Row(this.element, {this.enumTarget, this.clearable = true});
+  const _Row(
+    this.element, {
+    this.enumTarget,
+    this.clearable = true,
+    this.isBoolean = false,
+  });
   final FieldInputElement element;
   final FieldInputElement? enumTarget;
   final bool clearable;
+  final bool isBoolean;
 }
 
 const _single = _Row(FieldInputElement.singleLine);
@@ -72,6 +79,13 @@ const _keptRadio = _Row(
   enumTarget: FieldInputElement.radioGroup,
   clearable: false,
 );
+
+/// 布林欄位：選項是型別的兩個值，不經值域來源。
+const _keptBoolean = _Row(
+  FieldInputElement.radioGroup,
+  clearable: false,
+  isBoolean: true,
+);
 const _keptSearch = _Row(
   FieldInputElement.searchableDropdown,
   clearable: false,
@@ -90,7 +104,7 @@ final Map<String, _Row> _editableInOneZero = {
   'SPEC.domain': _keptSearch,
   'SPEC.subdomain': _single,
   'SPEC.owner': _single,
-  'SPEC.has_functional_requirements': _keptRadio,
+  'SPEC.has_functional_requirements': _keptBoolean,
   'UC.primary_actor': _single,
   'UC.platform': _enumRadio,
   'UC.extension_status': _enumRadio,
@@ -103,6 +117,10 @@ final Map<String, _Row> _editableInOneZero = {
 
 /// 1.0 可編輯欄位的鍵（`節點型別.欄位`）。
 List<String> editableInOneZeroFields() => _editableInOneZero.keys.toList();
+
+/// 該欄位是否為布林欄位。
+bool isBooleanField(String nodeType, String field) =>
+    _editableInOneZero['$nodeType.$field']?.isBoolean ?? false;
 
 /// 以（節點型別、欄位）查現行輸入元件；1.0 不可編輯回傳 notEditable。
 FieldInputElement inputElementFor(

@@ -229,6 +229,18 @@ class EditFixtureRepo {
     return repo;
   }
 
+  /// IT-E8 用的 R0：基準文件換成 `doc_bool`，以符號連結接上真實的 doc skill，
+  /// 讓 App 讀到專案型別表。
+  static Future<EditFixtureRepo> r0Bool() async {
+    final repo = await _create();
+    Directory('${repo.repoRoot}/.claude/skills').createSync(recursive: true);
+    Link('${repo.repoRoot}/.claude/skills/doc')
+        .createSync('${Directory.current.path}/.claude/skills/doc');
+    repo.write(editTargetRelative, fixtureBytes(docBoolText));
+    await repo.commitAll('base');
+    return repo;
+  }
+
   /// IT-E6 用的 R0：基準文件為 UC 型（`docs/usecases/UC-900-t.md`），repo 內
   /// 以符號連結接上真實的 doc skill，並備有 UC 白名單。[bodyMentions] 為真時
   /// 內文含兩次未登記的 UC 提及。[withDomainBundle] 為真時另有 domain-map，使

@@ -91,8 +91,9 @@ class NodeDetailEditEntry extends ConsumerWidget {
 }
 
 /// 編輯中的 `FieldList`（`panel-nodeDetail-field-list`）：取代分隔線以上
-/// 整區。可編輯欄位一律以文字輸入呈現：1.0 沒有機器定義的值域（SPEC-009
-/// FR-09〈值域來源〉），選取類元件的選項來源另待上游補值域。
+/// 整區。元件依 SPEC-009 FR-09〈選項來源與來源不可用時的行為〉：SPEC domain、
+/// PROP target_version 為 `ReferencePicker`（來源不可用時退回文字輸入）、布林
+/// 欄位為 `AppRadioGroup`，其餘為文字輸入（列舉值域未匯出到型別表）。
 class NodeDetailEditFieldList extends ConsumerWidget {
   const NodeDetailEditFieldList({
     super.key,
@@ -108,6 +109,10 @@ class NodeDetailEditFieldList extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final notifier = ref.read(nodeDetailEditProvider.notifier);
     final source = ref.watch(fieldDomainSourceProvider);
+    final options = <String, List<String>?>{
+      'domain': ref.watch(domainOptionsProvider),
+      'target_version': ref.watch(nodeDetailTargetVersionOptionsProvider),
+    };
     return FieldList(
       testKey: const Key('panel-nodeDetail-field-list'),
       banner: _banner(l10n),
@@ -120,7 +125,10 @@ class NodeDetailEditFieldList extends ConsumerWidget {
         onPressed: notifier.done,
         testKey: const Key('action-nodeDetail-edit-done'),
       ),
-      fields: [for (final key in edit.fieldKeys) _field(key, source, notifier)],
+      fields: [
+        for (final key in edit.fieldKeys)
+          _field(l10n, key, source, options[key], notifier),
+      ],
     );
   }
 
@@ -145,19 +153,92 @@ class NodeDetailEditFieldList extends ConsumerWidget {
   }
 
   FieldBlock _field(
+    AppLocalizations l10n,
     String key,
     FieldDomainSource source,
+    List<String>? options,
     NodeDetailEditNotifier notifier,
   ) {
-    final multi =
-        inputElementFor(edit.nodeType, key, source) ==
-        FieldInputElement.multiLine;
-    final writeState = edit.writeStates[key];
+    final element = inputElementFor(edit.nodeType, key, source);
+    final (value, outOfDomain) = switch (element) {
+      FieldInputElement.searchableDropdown when options != null => _picker(
+        key,
+        options,
+        notifier,
+      ),
+      FieldInputElement.radioGroup when isBooleanField(edit.nodeType, key) =>
+        _booleanRadio(l10n, key, notifier),
+      _ => (_textInput(key, element, notifier), null),
+    };
+    return FieldBlock.editable(
+      key: ValueKey('field-$key-${edit.generation}'),
+      label: key,
+      value: value,
+      testKey: Key('card-nodeDetail-field-$key'),
+      writeState: edit.writeStates[key],
+      isDirty: edit.dirty.contains(key),
+      isMultiLine: element == FieldInputElement.multiLine,
+      requiredEmpty: edit.requiredEmpty.contains(key),
+      outOfDomainValue: outOfDomain,
+    );
+  }
+
+  /// 引用下拉與「不在選項內」的原值；空值（缺鍵或 null）視為未選。
+  (Widget, String?) _picker(
+    String key,
+    List<String> options,
+    NodeDetailEditNotifier notifier,
+  ) {
+    final value = edit.values[key] ?? '';
+    final selected = value.isEmpty ? null : value;
+    final picker = ReferencePicker(
+      options: [
+        for (final option in options)
+          ReferenceOption(value: option, label: option),
+      ],
+      selected: selected,
+      // 首項（清空）回傳 null，以空白草稿走清空判定。
+      onChanged: (next) => notifier.submit(key, next ?? ''),
+      semanticLabel: key,
+      allowEmpty: key == 'target_version',
+      testKey: Key('action-nodeDetail-field-$key'),
+    );
+    final outOfDomain = selected != null && !options.contains(selected);
+    return (picker, outOfDomain ? selected : null);
+  }
+
+  /// 是／否單選鈕組。以解析後的型別判定：非布林值（含字串 `"true"`）沒有
+  /// 選中項並顯示原值。
+  (Widget, String?) _booleanRadio(
+    AppLocalizations l10n,
+    String key,
+    NodeDetailEditNotifier notifier,
+  ) {
+    final parsed = frontmatterValueOf(edit.session.baseline, key);
+    final radio = AppRadioGroup(
+      options: [
+        RadioOption(value: 'true', label: l10n.radioYes),
+        RadioOption(value: 'false', label: l10n.radioNo),
+      ],
+      selected: parsed is bool ? '$parsed' : null,
+      onChanged: (next) => notifier.submit(key, next),
+      semanticLabel: key,
+      testKey: Key('card-nodeDetail-field-$key'),
+    );
+    final outOfDomain = parsed != null && parsed is! bool;
+    return (radio, outOfDomain ? '$parsed' : null);
+  }
+
+  Widget _textInput(
+    String key,
+    FieldInputElement element,
+    NodeDetailEditNotifier notifier,
+  ) {
     final value = edit.values[key] ?? '';
     void onSubmitted(String draft) => notifier.submit(key, draft);
     void onDirty(bool dirty) => notifier.setDirty(key, dirty);
-    final failed = writeState?.isShownFailure ?? false;
-    final input = multi
+    final failed = edit.writeStates[key]?.isShownFailure ?? false;
+    return element == FieldInputElement.multiLine
         ? AppTextInput.multiLine(
             value: value,
             onSubmitted: onSubmitted,
@@ -174,15 +255,5 @@ class NodeDetailEditFieldList extends ConsumerWidget {
             hasError: failed,
             onDirtyChanged: onDirty,
           );
-    return FieldBlock.editable(
-      key: ValueKey('field-$key-${edit.generation}'),
-      label: key,
-      value: input,
-      testKey: Key('card-nodeDetail-field-$key'),
-      writeState: writeState,
-      isDirty: edit.dirty.contains(key),
-      isMultiLine: multi,
-      requiredEmpty: edit.requiredEmpty.contains(key),
-    );
   }
 }

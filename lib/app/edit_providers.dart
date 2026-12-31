@@ -13,6 +13,8 @@ import 'package:graph_project_docs_manager/edit/edit_git_port.dart';
 import 'package:graph_project_docs_manager/edit/edit_validator_port.dart';
 import 'package:graph_project_docs_manager/edit/edit_workspace.dart';
 import 'package:graph_project_docs_manager/edit/field_domain_source.dart';
+import 'package:graph_project_docs_manager/edit/field_options_source.dart';
+import 'package:graph_project_docs_manager/graph/graph_built_event.dart';
 import 'package:graph_project_docs_manager/edit/type_table_field_domain_source.dart';
 import 'package:graph_project_docs_manager/workspace/current_workspace_provider.dart';
 import 'package:graph_project_docs_manager/workspace/workspace_types.dart';
@@ -43,6 +45,15 @@ final fieldDomainSourceProvider = Provider<FieldDomainSource>((ref) {
   return table == null
       ? const TypeTableFieldDomainSource.empty()
       : TypeTableFieldDomainSource(table);
+});
+
+/// SPEC domain 的選項：最近一輪圖中所有 DomainBundle 的 `domain` 原值（FR-09）。
+/// 尚無完成的輪次、圖不可用或沒有 DomainBundle 時為 null。
+final domainOptionsProvider = Provider<List<String>?>((ref) {
+  final graph = ref.watch(lastCompletedRoundProvider)?.graph;
+  if (graph is! GraphBuildAvailable) return null;
+  final resolver = graph.event.domainResolver;
+  return domainOptionsFrom(resolver.bundleIds.map(resolver.domainOf).nonNulls);
 });
 
 /// 目前工作區的 EditWorkspace；工作區未就緒時為 null。工作區換路徑即重建。
