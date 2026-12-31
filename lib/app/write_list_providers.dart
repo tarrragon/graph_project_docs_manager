@@ -11,11 +11,10 @@ import 'package:graph_project_docs_manager/edit/session_write_list.dart';
 import 'package:graph_project_docs_manager/graph/graph_built_event.dart';
 import 'package:graph_project_docs_manager/edit/write_result.dart';
 
-/// 本 session 寫入清單的列（發出順序，舊的在前）；工作區未就緒時為空。
+/// 本 session 寫入清單的列（發出順序，舊的在前），跨專案保留；尚無寫入時為空。
 /// 清單內容或某列驗證狀態變動時重建，不論面板是否開啟。
 final writeListEntriesProvider = Provider<List<WriteListEntry>>((ref) {
-  final list = ref.watch(editWorkspaceProvider).value?.writeList;
-  if (list == null) return const [];
+  final list = ref.watch(sessionWriteListProvider);
   final subscription = list.changes.listen((_) => ref.invalidateSelf());
   ref.onDispose(subscription.cancel);
   return list.entries;
