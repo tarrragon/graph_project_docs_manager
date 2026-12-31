@@ -33,16 +33,24 @@ enum RewriteIsolationVerdict { isolated, parseLayerFailed, byteLayerFailed }
 /// 寫成 YAML 的 `null`，不寫空字串也不移除鍵。anchor、alias、block scalar、
 /// 非純量值、目標鍵缺席，以及任一道隔離檢查不通過，都回傳
 /// [FieldRewriteNotIsolated]。
+///
+/// [booleanField] 由呼叫端標明，不依值的字面猜型別（FR-03〈純量值的寫法〉）：
+/// 布林欄位寫入不加引號的 `true`、`false`，其他值（含 `null`）回傳
+/// [FieldRewriteNotIsolated]；其他欄位的非空值一律寫成雙引號純量。
 FieldRewriteResult rewriteFrontmatterField({
   required Uint8List original,
   required String field,
   required String? newValue,
   required DateTime today,
+  bool booleanField = false,
 }) {
   final located = _locate(original);
-  final replacements = located == null
+  final literal = booleanField
+      ? _encodeBoolean(newValue)
+      : _encodeValue(newValue);
+  final replacements = located == null || literal == null
       ? null
-      : _replacementsFor(located, field, newValue, today);
+      : _replacementsFor(located, field, literal, today);
   if (located == null || replacements == null) {
     return const FieldRewriteNotIsolated();
   }
@@ -146,16 +154,14 @@ List<_Span> _valueSpans(_Located located, Set<String> keys) => [
 List<_Replacement>? _replacementsFor(
   _Located located,
   String field,
-  String? newValue,
+  String literal,
   DateTime today,
 ) {
   final target = located.rewritableNodeOf(field);
   if (target == null) {
     return null;
   }
-  final replacements = [
-    _Replacement(located.spanOf(target), _encodeValue(newValue)),
-  ];
+  final replacements = [_Replacement(located.spanOf(target), literal)];
   if (field == _updatedKey || located.valueNodeOf(_updatedKey) == null) {
     return replacements;
   }
@@ -171,6 +177,10 @@ List<_Replacement>? _replacementsFor(
 /// 冒號都被跳脫，不會被解讀為新鍵；`null` 寫成 YAML 的 `null`。
 String _encodeValue(String? value) =>
     value == null ? 'null' : jsonEncode(value);
+
+/// 布林欄位的字面；不是 `true`、`false` 時回傳 null（不寫入）。
+String? _encodeBoolean(String? value) =>
+    value == 'true' || value == 'false' ? value : null;
 
 String _encodeDate(DateTime date) {
   String two(int n) => n.toString().padLeft(2, '0');

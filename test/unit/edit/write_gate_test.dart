@@ -89,6 +89,7 @@ void main() {
         required field,
         newValue,
         required today,
+        booleanField = false,
       }) => FieldRewritten(original),
     );
     final session = await h.begin();

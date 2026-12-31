@@ -28,6 +28,7 @@ typedef FieldRewriter = FieldRewriteResult Function({
   required String field,
   required String? newValue,
   required DateTime today,
+  bool booleanField,
 });
 
 /// 寫入前閘門依賴的外部世界。
@@ -170,16 +171,19 @@ class EditSession {
   ///
   /// 需求：[SPEC-009 FR-05] 受理為 `written` 後才啟動寫入後驗證；驗證非同步、
   /// 不阻擋本呼叫，結果由 [observations] 送出。
+  ///
+  /// [booleanField] 標明 [field] 是布林欄位（FR-03〈純量值的寫法〉）。
   Future<WriteResult> writeField({
     required String field,
     required String? newValue,
+    bool booleanField = false,
   }) async {
     final entry = _context.writeList.begin(
       relativePath: _path.relative,
       field: field,
       workspaceRoot: _context.workspaceRoot,
     );
-    final result = await _gatedWrite(field, newValue);
+    final result = await _gatedWrite(field, newValue, booleanField);
     _logGateOutcome(result, field);
     _context.writeList.settle(entry, result);
     _observations.add(WriteAccepted(result));
@@ -209,7 +213,11 @@ class EditSession {
     _observations.add(ValidationObserved(status));
   }
 
-  Future<WriteResult> _gatedWrite(String field, String? newValue) async {
+  Future<WriteResult> _gatedWrite(
+    String field,
+    String? newValue,
+    bool booleanField,
+  ) async {
     final disk = await _readDisk(IoOperation.readTarget);
     if (disk.stop != null) return disk.stop!;
     final current = disk.value!;
@@ -221,6 +229,7 @@ class EditSession {
       field: field,
       newValue: newValue,
       today: _context.now(),
+      booleanField: booleanField,
     );
     if (rewritten is! FieldRewritten) {
       return const Blocked(BlockedReason.rewriteNotIsolated);
