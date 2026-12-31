@@ -238,21 +238,61 @@ void main() {
     });
   });
 
-  group('FR-09〈可否清空〉第三類：元件無清空途徑', () {
-    test('下拉、單選鈕組、可搜尋下拉不經空白判定，原樣寫入', () {
-      final source = _FakeSource(
-        enumFields: _definedEnums,
-        completeness: _fullCompleteness,
-      );
-      for (final (n, f) in [
-        ('PROP', 'status'),
-        ('SPEC', 'domain'),
-        ('SPEC', 'has_functional_requirements'),
-        ('EVT', 'category'),
-      ]) {
-        final d = decideSubmit(n, f, '', source);
-        expect(d, isA<FieldSubmitWrite>(), reason: '$n.$f');
-        expect((d as FieldSubmitWrite).value, '', reason: '$n.$f');
+  group('FR-09〈可否清空〉第三類：不提供清空', () {
+    const rows = <(String, String)>[
+      ('PROP', 'status'),
+      ('SPEC', 'domain'),
+      ('SPEC', 'has_functional_requirements'),
+      ('EVT', 'category'),
+    ];
+    for (final (node, field) in rows) {
+      for (final draft in ['', '   ']) {
+        test('$node.$field 草稿 "$draft" -> fieldRequiredEmpty', () {
+          final source = _FakeSource(
+            enumFields: _definedEnums,
+            completeness: _fullCompleteness,
+          );
+          final d = decideSubmit(node, field, draft, source);
+          expect(d, isA<FieldSubmitBlocked>());
+          expect(
+            (d as FieldSubmitBlocked).error,
+            FieldInputError.fieldRequiredEmpty,
+          );
+        });
+      }
+      test('$node.$field 非空草稿照常寫入', () {
+        final d = decideSubmit(node, field, 'x', _FakeSource());
+        expect((d as FieldSubmitWrite).value, 'x');
+      });
+    }
+    for (final draft in ['', '   ']) {
+      test('PROP.target_version 草稿 "$draft" -> null', () {
+        final source = _FakeSource(completeness: _fullCompleteness);
+        final d = decideSubmit('PROP', 'target_version', draft, source);
+        expect((d as FieldSubmitWrite).value, isNull);
+      });
+    }
+    test('走訪全部 1.0 可編輯欄位：空白草稿只會擋下或寫 null', () {
+      final sources = [
+        _FakeSource(),
+        _FakeSource(
+          enumFields: editableInOneZeroFields().toSet(),
+          completeness: _fullCompleteness,
+        ),
+      ];
+      for (final source in sources) {
+        for (final key in editableInOneZeroFields()) {
+          final parts = key.split('.');
+          for (final draft in ['', ' \t\n ']) {
+            final d = decideSubmit(parts[0], parts[1], draft, source);
+            expect(
+              d is FieldSubmitBlocked ||
+                  (d is FieldSubmitWrite && d.value == null),
+              isTrue,
+              reason: '$key "$draft"',
+            );
+          }
+        }
       }
     });
     test('不可編輯欄位不產生寫入', () {

@@ -542,6 +542,43 @@ void main() {
     });
   });
 
+  group('不可寫空字串（SPEC-009 v1.4 FR-03〈清空〉、FR-09〈可否清空〉）', () {
+    testWidgets('SPEC domain 送出空白：不發出寫入，提示格為 fieldRequiredEmpty', (
+      tester,
+    ) async {
+      final env = _Env.create();
+      await _pump(tester, env);
+      await _enterEditing(tester);
+      final before = env.files.ops.length;
+      await _submit(tester, 'domain', '');
+
+      expect(env.targetText, contains('domain: edit'));
+      expect(env.files.ops.length, before);
+      expect(_hint('domain', _zh.fieldRequiredEmpty), findsOneWidget);
+      await _drainTimers(tester);
+    });
+
+    testWidgets('PROP target_version 送出空白：寫入 null', (tester) async {
+      final env = _Env.create(
+        nodeType: 'PROP',
+        doc:
+            '---\n'
+            'id: SPEC-900\n'
+            'title: 原標題\n'
+            'status: draft\n'
+            'target_version: "1.0.0"\n'
+            '---\n'
+            '內文\n',
+      );
+      await _pump(tester, env);
+      await _enterEditing(tester);
+      await _submit(tester, 'target_version', '   ');
+
+      expect(env.targetText, contains('target_version: null'));
+      await _drainTimers(tester);
+    });
+  });
+
   group('草稿與焦點（SPEC-003 §3.6 欄位 Esc、失焦、Tab；SPEC-001 §6 未送出的草稿）', () {
     testWidgets('Esc：草稿還原為目前值，不發出寫入', (tester) async {
       final env = _Env.create();
