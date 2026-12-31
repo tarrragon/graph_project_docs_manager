@@ -5,7 +5,7 @@ status: draft
 source_proposal: PROP-007
 created: "2026-11-10"
 updated: "2026-12-31"
-version: "1.15"
+version: "1.16"
 owner: L54-main
 has_functional_requirements: true
 
@@ -163,6 +163,11 @@ depends_on_domains: [workspace, schema, corpus, observability]
     - 寫 `null`：解析層只有目標鍵的值改變，位元組層只有值範圍改變，兩道都通過。
     - 移除鍵：解析結果少一個鍵，違反允許變更集合（理由同「`updated` 缺席時不新增」），回傳 `blocked(rewriteNotIsolated)`。
   - 驗證器不區分 `null`、空字串與缺鍵：`1.0.0-W3-686` 以 fixture 實測，`doc validate` 與 `doc uc verify` 對三者回傳相同結束碼。所以清空的合法性由本條與 FR-09 決定，不交給驗證器。
+- **純量值的寫法**（v1.16）：依欄位是否為布林決定，不依值的字面決定。清空（`null`）另依上一條。
+  - 布林欄位：寫入不加引號的 `true` 或 `false`。布林欄位以 FR-09 對照表的標明為準，1.0 只有 SPEC has_functional_requirements。由呼叫端標明欄位是否為布林，寫入層不猜型別。
+  - 布林欄位收到 `true`、`false` 以外的值（含 `null`）時不寫入，回傳 `blocked(rewriteNotIsolated)`，目標檔不變。
+  - 其他欄位：非空值一律寫成雙引號純量，值的字面為 `true` 或 `false` 時也一樣。
+  - 理由：布林值加上引號就變成字串，框架 spec skill 讀取 has_functional_requirements 時遇到非布林值會拋錯。
 - **1.0 一次寫入只寫一個檔**，不存在批次中途失敗。1.1 起，改寫有反向欄位的邊時，一次寫入會寫多個檔，規則見下方〈多檔寫入（1.1）〉。
 
 #### 多值欄位的加入與移除（1.1）
@@ -334,6 +339,8 @@ depends_on_domains: [workspace, schema, corpus, observability]
 - [ ] 子鍵形狀（v1.11）：加入 PROP-B 時，目標子鍵是 block 序列且不含該 SPEC，PROP-B 列入，整批回傳 `rewriteNotIsolated`，所有檔不變（E2 對照：已含該 SPEC 時不列入，只寫 SPEC，見下一條）
 - [ ] 子鍵形狀（v1.11）：加入 PROP-B 時，目標子鍵是 block 序列且已含該 SPEC，PROP-B 不列入，只寫 SPEC（判定順序：先〈寫入集合〉、後形狀表）
 - [ ] `outputs` 非 map（v1.11）：PROP-A 的 `outputs` 為清單 `[<該 SPEC>]` 時，移除 PROP-A 回傳 `rewriteNotIsolated`；`outputs: null` 時，移除只寫 SPEC，加入回傳 `rewriteNotIsolated`
+- [ ] 布林欄位（v1.16）：SPEC has_functional_requirements 由 `true` 改為 `false` 後，檔案字面為不加引號的 `false`，解析結果為布林；檔案除該值與 `updated` 外逐位元組相同。對照：字串欄位寫入 `false` 時，字面為 `"false"`，解析結果為字串
+- [ ] 布林欄位（v1.16）：收到 `true`、`false` 以外的值時回傳 `rewriteNotIsolated`，目標檔不變
 ---
 
 ### FR-04: 路徑界內型別
@@ -596,9 +603,25 @@ depends_on_domains: [workspace, schema, corpus, observability]
 | 字串清單 | 可增刪的字串清單 |
 | 結構化區塊 | 表格列編輯 |
 
-**值域來源**：下拉與單選的選項取自 `tracking_schema.json`。上游補上欄位值域之前，**沒有機器定義的列舉欄位以單行文字輸入**（用戶裁定；上游 tarrragon/claude#99）。理由：App 自帶值域表會成為上游 schema 的副本（CLAUDE.md §7 禁止）。
+**值域來源**：列舉欄位的選項取自 `tracking_schema.json`。上游補上欄位值域之前，**沒有機器定義的列舉欄位以單行文字輸入**（用戶裁定；上游 tarrragon/claude#99）。理由：App 自帶值域表會成為上游 schema 的副本（CLAUDE.md §7 禁止）。「機器定義」指值域已匯出到 `tracking_schema.json`；只寫在框架 Python 程式裡的值域，App 讀不到，視為沒有。
 
-**讀表規則**：下列各表的「目標元件」為值域補上後的元件，「現行元件」為過渡期的實際元件。「自」欄為該欄位自哪個 minor 起可編輯；為空（—）表示任何 minor 都不提供直接編輯，理由寫在目標元件欄。
+布林欄位與單一引用欄位不是列舉，選項來源另依下表。
+
+**選項來源與來源不可用時的行為**（v1.16；PROP status 與 EVT category 維持單行為用戶裁定 2026-12-31，其餘由主控依規格內部一致性定案，`1.0.0-W1-100`、`D5W-0009`）：
+
+| 欄位 | 現行元件 | 選項來源 | 來源不可用時 |
+|---|---|---|---|
+| SPEC domain | 可搜尋下拉，`allowEmpty` 為 `false` | 最近一輪圖中所有 DomainBundle 的 `domain` 原值，去重後依字典序 | 退回單行 |
+| PROP target_version | 可搜尋下拉，`allowEmpty` 為 `true` | 工作區 `docs/todolist.yaml` 的 `versions[].version`，依檔案順序；進入編輯時讀取一次 | 退回單行 |
+| SPEC has_functional_requirements | 單選鈕組（是／否） | 布林型別的兩個值 `true`、`false`，不讀外部來源 | 不適用：選項固定，沒有不可用的情形 |
+| PROP status | 單行 | 目前沒有。值域在上游 `tracking_schema.py` 的 `DOC_STATUSES_BY_TYPE`，未匯出到 `tracking_schema.json` | 即現況：維持單行，匯出後改用目標元件 |
+| EVT category | 單行 | 目前沒有。值域在上游 `tracking_schema.py` 的 `EVT_CATEGORIES`，未匯出到 `tracking_schema.json` | 即現況：維持單行，匯出後改用目標元件 |
+
+- **來源不可用**指下列任一情形：來源檔不存在、讀取或解析失敗、選項為零、尚無完成的輪次。前兩項適用 target_version，選項為零適用兩個可搜尋下拉欄位，尚無完成的輪次適用 domain。退回只影響該欄，其他欄位照常。理由：不是每個專案都有 `docs/todolist.yaml`，不能因此讓欄位無法編輯。
+- 退回單行後，空白的判定仍依〈可否清空〉：domain 擋下，target_version 寫入 `null`。
+- **目前值不在選項內**：顯示原值與 `fieldValueOutOfDomain`（SPEC-004 4.46、4.47 的 outOfDomain），不自動改值，也不發出寫入，等使用者選取。
+
+**讀表規則**：下列各表的「目標元件」為值域補上後的元件，「現行元件」為目前版本的實際元件；可搜尋下拉在來源不可用時退回單行，依上表。「自」欄為該欄位自哪個 minor 起可編輯；為空（—）表示任何 minor 都不提供直接編輯，理由寫在目標元件欄。
 
 文件節點共通欄位：
 
@@ -609,8 +632,8 @@ depends_on_domains: [workspace, schema, corpus, observability]
 | updated | 唯讀，寫入時若已存在則設為當天（FR-03） | 唯讀 | — | — |
 | version（SPEC、UC） | 唯讀（FR-03） | 唯讀 | — | — |
 | title | 單行 | 單行 | — | 1.0 |
-| status（PROP） | 下拉 | 下拉 | doc CLI `VALID_STATUSES`（機器定義） | 1.0 |
-| status（SPEC、UC、EVT） | 下拉 | 單行 | 只在範本註解，且 CLI 與範本矛盾 | 1.0 |
+| status（PROP） | 下拉 | 單行 | `tracking_schema.py` 的 `DOC_STATUSES_BY_TYPE`，未匯出到 `tracking_schema.json` | 1.0 |
+| status（SPEC、UC、EVT） | 下拉 | 單行 | 同上；CLI 與範本的值域自框架 4.0.0 起一致 | 1.0 |
 | 內文 | `re_editor` | — | — | 1.3 |
 
 各型別特有欄位：
@@ -628,7 +651,7 @@ depends_on_domains: [workspace, schema, corpus, observability]
 | PROP | supersedes | 可搜尋下拉（可空） | — | 1.1 |
 | SPEC | domain | 可搜尋下拉（已宣告 domain） | 可搜尋下拉 | 1.0 |
 | SPEC | subdomain、owner | 單行 | 單行 | 1.0 |
-| SPEC | has_functional_requirements | 單選鈕組（是／否） | 單選鈕組 | 1.0 |
+| SPEC | has_functional_requirements（布林欄位，寫法依 FR-03〈純量值的寫法〉） | 單選鈕組（是／否） | 單選鈕組 | 1.0 |
 | SPEC | source_proposal | chips 加搜尋（provenance 的 forward_cardinality 為 many，`tracking_schema`；加入與移除依 FR-03〈多值欄位的加入與移除（1.1）〉） | — | 1.1（多檔寫入，同批改寫 PROP `outputs.spec_refs`，FR-03〈多檔寫入（1.1）〉） |
 | SPEC | related_usecases、related_specs、implements_requirements | chips 加搜尋 | — | 1.1 |
 | SPEC | depends_on_domains | 核取清單 | — | 1.1 |
@@ -642,18 +665,18 @@ depends_on_domains: [workspace, schema, corpus, observability]
 | DomainBundle | source_specs、related_usecases、depends_on_bundles | chips 加搜尋 | — | 1.1 |
 | DomainBundle | path_patterns | 字串清單 | — | 1.4 |
 | EVT | name、canonical_name | 單行 | 單行 | 1.0 |
-| EVT | category | 單選鈕組 | 單選鈕組 | 1.0 |
+| EVT | category | 單選鈕組 | 單行 | 1.0 |
 | EVT | source_proposal | chips 加搜尋（同 SPEC 列） | — | 1.1（v1.11 補列；多檔寫入，同批改寫 PROP `outputs.event_refs`，FR-03〈多檔寫入（1.1）〉；用戶裁定 2026-11-13，經主控 AUQ） |
 | EVT | producers、consumers | 核取清單 | — | 1.1 |
 | EVT | payload | 多行 | 多行 | 1.0 |
 
-**可否清空**（用戶裁定 2026-11-11，`1.0.0-W3-686`；Q1–Q3 由主控依該裁定推導）：清空的寫法見 FR-03〈清空〉。1.0 可編輯欄位依現行元件與是否屬完整性集合，分成三類。必填集合由 App 讀 `tracking_schema.json` 頂層的 `completeness_fields`，不在 App 端另建清單（CLAUDE.md §7）；下表是撰寫時依該欄位投影給讀者看的，實作以 JSON 為準：
+**可否清空**（用戶裁定 2026-11-11，`1.0.0-W3-686`；Q1–Q3 由主控依該裁定推導）：清空的寫法見 FR-03〈清空〉。1.0 可編輯欄位分成三類；分類是欄位的屬性，不隨當下呈現的元件改變。必填集合由 App 讀 `tracking_schema.json` 頂層的 `completeness_fields`，不在 App 端另建清單（CLAUDE.md §7）；下表是撰寫時依該欄位投影給讀者看的，實作以 JSON 為準：
 
 | 類別 | 欄位 | 行為 |
 |---|---|---|
 | 可清空 | PROP source、priority、evaluation_level、proposed_by、target_version；SPEC subdomain、owner；UC primary_actor、platform、extension_status、runtime_surface；EVT status、payload | 單行、多行送出的草稿 trim 後為空時，寫入 `null`；target_version 經 `ReferencePicker` 的 `allowEmpty` 首項寫入 `null`（SPEC-004 4.46） |
 | 必填，空白擋下 | title（PROP、SPEC、UC）；status（SPEC、UC）；EVT name、canonical_name | 送出的草稿 trim 後為空時，呼叫端不發出寫入，提示格顯示 `fieldRequiredEmpty`（SPEC-004 4.48），草稿保留 |
-| 元件無清空途徑 | status（PROP，下拉）；SPEC domain（`ReferencePicker`，`allowEmpty` 為 `false`）；SPEC has_functional_requirements、EVT category（單選鈕組） | 下拉與單選鈕組在 1.0 不提供清空 |
+| 不提供清空 | status（PROP）；SPEC domain、has_functional_requirements；EVT category | 以選取元件呈現時沒有清空的選項（domain 的 `allowEmpty` 為 `false`）；以文字呈現時，送出的草稿 trim 後為空一律擋下，行為同上一列（`fieldRequiredEmpty`，草稿保留） |
 
 - 理由：
   - title、status 是識別與顯示最小集（`tracking_schema.py` 註解，上游 #99 第三項裁決）。App 內編輯不把它們寫成 `null`，以免節點失去顯示名與生命週期。
@@ -682,12 +705,15 @@ Ticket 欄位（1.2 起，經 ticket CLI；處於 ticket CLI 定義的終態時�
 **約束條件**：
 
 - 表單元件尚未在元件庫（SPEC-004）中，進 SPEC-004 前走 component-contract-design。借用 `SegmentedControl` 當表單單選會混入第二種語意，不採（`1.0.0-W1-104` WRAP 的 P）。
-- 現行元件為單行的列舉欄位，寫入不合法值時，CLI 驗證也不一定攔得下（`doc validate` 不檢查 SPEC status 值）；此風險於過渡期接受（PROP-007〈失敗防護〉第 1 列）。
+- 現行元件為單行的列舉欄位，App 在寫入前不擋不合法的值。框架 4.0.0 起 `doc validate` 檢查 PROP、SPEC、UC、EVT 的 status 與 EVT category 的值域，錯誤值寫入後驗證狀態為 `failed`（FR-05）。其餘列舉欄位（PROP source、priority、evaluation_level，UC platform、extension_status、runtime_surface）沒有這項檢查，此風險於過渡期接受（PROP-007〈失敗防護〉第 1 列）。
 
 **驗收標準**：
 
 - [ ] 1.0 可編輯的每個欄位（「自」為 1.0 者）都有對應的輸入元件與值域來源
 - [ ] 值域無機器定義的列舉欄位以單行文字呈現，不以 App 內建值域表呈現
+- [ ] SPEC domain、PROP target_version 以可搜尋下拉呈現，選項內容與順序符合〈選項來源與來源不可用時的行為〉；SPEC has_functional_requirements 以是／否單選鈕組呈現（v1.16）
+- [ ] 每一種來源不可用的情形，該欄都退回單行且可送出，空白判定依〈可否清空〉（v1.16）
+- [ ] 目前值不在選項內時，顯示原值與 `fieldValueOutOfDomain`，不發出寫入（v1.16）
 
 ## 非功能需求
 
@@ -751,3 +777,4 @@ Ticket 欄位（1.2 起，經 ticket CLI；處於 ticket CLI 定義的終態時�
 | 1.13 | 2026-11-13 | `1.1.0-W1-111.1`（1.1 規劃波 Step 5 測試設計回報的缺口，主控依規格內部一致性定案，不經用戶）。原文「寫入層仍收到時視同無變更」沒有寫回傳哪個 `WriteResult`，也沒有寫是否記 FR-07 事件。<br>**FR-03**<br>- 〈多值欄位的加入與移除（1.1）〉的「加入的值已在清單中」：判定點定在呼叫端，發出寫入之前，比照必填欄位送出空白。不發出寫入，所以沒有 `WriteResult`、不成列、不記 FR-07 事件。寫入層把「加入的值不在清單中」當作前置條件，debug 期以 assert 檢查，不新增 `WriteResult`。理由：FR-08 驗收已把這種情形歸為「呼叫端未發出的寫入」；FR-07 事件表本來就沒有必填空白的事件。<br>**FR-07**<br>- 約束條件補多檔寫入的記法（主控裁定）：`writeIssued` 時點沿用 1.0，路徑只記正向檔，整批被閘門擋下時不記；`writeAccepted` 整批一筆，路徑為清單；`snapshotTaken` 逐檔記；路徑清單用 SPEC-010 v1.2 新增的「工作區相對路徑清單」；已知限制：反向檔改了哪個子鍵不記錄。<br>- FR-03 該段補〈已知限制〉：release build 中 assert 不生效，寫入層被直接呼叫時會寫出重複值並成列，接受為殘餘風險（主控裁定） |
 | 1.14 | 2026-11-14 | `1.0.0-W3-553.12`（執行期澄清，主控依規格內部一致性定案，不經用戶）。553.12 派發前比對發現，553.2.3.4.1 遷移日誌時新增的 14 個 `EditLogEvent` 值不在本表上，其中幾個與本表事件語意重疊，會造成一次失敗記兩筆。主控裁定：(a) L-1 維持事件集合與本表相等，以補表處理；(b) 一次失敗由語意層記錄，下層不重記。<br>**FR-01**<br>- 〈`git` 子行程逾時 5 秒〉補 `git rev-parse`：逾時視同 `git` 無法執行，工作區進入唯讀降級。這是對齊現況的澄清，`edit_git_runner` 對 `rev-parse` 本來就套用同一個 5 秒逾時，原文漏列。<br>**FR-07**<br>- 事件表新增 `editModeDetermined`、`baselineMeasured`、`baselineFailed`、`validationJobFailed`、`tempDeleteFailed` 五列；`editModeDetermined` 的唯讀原因 `notGit`、`gitMissing` 分別對應 FR-01 的「工作區不是 git repo」「`git` 無法執行」。<br>- `readIoFailed`、`writeIoFailed` 的 fields 補「操作」（FR-05 `IoFailure` 的操作 enum）。<br>- `validationCompleted(unavailable)` 只在寫入後量測本身失敗時帶 `external_process`；沿用 baseline 原因與 `baselineNotReady` 不帶。<br>- 約束條件新增：由語意層記錄、下層不重記（含 `rev-parse` 與 `git show` 失敗的記法）；`snapshotFailed` 三擇一的判定（結束碼 0 但輸出不合法記結束碼，執行期例外記 `executableMissing`）；`readIoFailed` 與 `writeIoFailed` 的分界；`tempDeleteFailed` 是獨立失敗；`baselineFailed`、`validationJobFailed` 歸 `internal`。<br>- 下層事件 `gitLaunchFailed`、`gitTimedOut`、`gitRunFailed`、`validatorLaunchFailed`、`validatorTimedOut`、`validatorRunFailed` 移除；`ioFailed` 拆為 `readIoFailed`、`writeIoFailed`；`beginEditingReadFailed` 併入 `readIoFailed`；`rewriteNotIsolated` 事件改為 `writeBlocked(rewriteNotIsolated)`（warning） |
 | 1.15 | 2026-12-31 | `D5W-0004`（用戶裁定 2026-12-31，經主控 AUQ）。框架 4.0.0 的 `doc validate` 在適用檢查全部略過時回 3，原條文只定義 0、1、2，App 因此顯示非預期結束碼，也遮蔽 `doc uc verify` 的結果。<br>**FR-05**<br>- 新增原因 `noApplicableChecks` 與〈結束碼 3：未驗證〉：歸類、判定順序、baseline 為 3 時的差集。<br>- 〈baseline 與寫入的先後〉的「保留原 baseline」限定為量測失敗；`noApplicableChecks` 的問題集合照常接替 baseline。<br>- 驗收補 2 條，1 條同步措辭。<br>**FR-07**<br>- `noApplicableChecks` 記原因 enum，不帶 `error_source` 與結束碼；baseline 為 3 時 `baselineMeasured` 為 `ready`。事件表不變。<br>**錯誤處理**<br>- 補一列 |
+| 1.16 | 2026-12-31 | `D5W-0009`（用戶裁定 2026-12-31，經主控 AUQ：SPEC domain、SPEC has_functional_requirements、PROP target_version 在 1.0 補做選取元件；PROP status、EVT category 維持單行，等上游匯出值域。其餘由主控依規格內部一致性定案）。<br>**FR-03**<br>- 新增〈純量值的寫法〉：布林欄位寫不加引號的 `true` 或 `false`，其他值不寫入；其他欄位維持雙引號純量。<br>- 驗收補 2 條。<br>**FR-09**<br>- 新增〈選項來源與來源不可用時的行為〉：五個欄位的現行元件、選項來源、來源不可用時退回單行，以及目前值不在選項內的行為。<br>- 〈值域來源〉寫明「機器定義」指已匯出到 `tracking_schema.json`。<br>- PROP status、EVT category 的現行元件改為單行；status 兩列的值域來源改為 `DOC_STATUSES_BY_TYPE`（`VALID_STATUSES` 已不存在，CLI 與範本的矛盾在框架 4.0.0 已解決）。<br>- 〈可否清空〉第三類改名為「不提供清空」，補以文字呈現時的行為。<br>- 約束條件更新 `doc validate` 的檢查範圍。<br>- 驗收補 3 條 |

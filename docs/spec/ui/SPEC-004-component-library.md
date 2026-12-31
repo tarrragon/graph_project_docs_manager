@@ -5,7 +5,7 @@ status: draft
 source_proposal: PROP-004
 created: "2026-09-02"
 updated: "2026-12-31"
-version: "1.152"
+version: "1.153"
 owner: lavender-interface-designer
 
 domain: "ui"
@@ -20,7 +20,7 @@ depends_on_domains: [layout]
 
 # 元件庫規格（L3 元件庫章節）
 
-**版本**: 1.152（1.152 依 `D5W-0004`：§4.0.6 新增 `validationUnavailableNoApplicableChecks`，4.48、4.51 的原因清單同步並改為不寫死數量，〈規格先行標記〉的票號格式與正規式對齊新舊兩種票號；1.151 依 `1.0.0-W3-698`：§4.0.6 新增 `validationUnavailableBaselineNotReady`，4.48、4.51 的驗證不可用原因由四種改為五種；1.150 依 `1.1.0-W1-111`：破洞報告的編輯入口，4.40 `item` trailing 接受 `ButtonRow`、4.34 新增 `wrap` 參數、5.14 新增〈可修正破洞項的寬度核對〉、§4.0.9 寫回 4.40 與 4.34 重驗，4.52 使用處補 UC、EVT `source_proposal`；1.149 依 `1.1.0-W1-111`：4.48 新增「部分寫入」狀態，4.51 新增〈同批檔案〉與部分寫入的呈現，4.52 待決解除，§4.0.6 六個 key，§4.0.9 寫回；1.148 依 `1.1.0-W1-111`：新增 4.52 `ReferenceChips`（5.20）、4.53 `AppCheckboxGroup`（5.21），4.43 `AppCheckbox` 增 `locked`／`enabled`，4.48 值格清單與提示優先序、§6 兩列、§4.0.6 五個 key、§4.0.9 寫回；1.147 依 `1.1.0-W1-108`：§4.0.6 新增〈規格先行標記〉；1.146 依 `1.0.0-W3-553.6`：4.46 重驗通過，§4.0.9 寫回，4.48 補「必填空白」的測試點與狀態邊；1.145 依 `1.0.0-W3-686`：4.46 `allowEmpty` 定案、4.44 空白送出、4.48 新增「必填空白」狀態，見變更歷史；1.144 依 `1.0.0-W3-553.6`：編輯相關條目重驗〈契約齊全的定義〉，§4.0.9 寫回結果，4.48–4.51 補齊重驗缺口，見變更歷史；1.143 依 `1.0.0-W3-553.3.1`：新增 4.49 `NoticeBanner`、4.50 `FieldList`、4.51 `WriteLogRow`，4.44–4.48 回填編輯狀態，側欄底部改為三項，見變更歷史；1.142 依 `1.0.0-W3-676`：4.48 `FieldBlock` 回饋契約〈等待與結果〉的逾時段與時間門檻回填（SPEC-009 v1.2），§4.0.9 封鎖項移除逾時段；1.141 依 `1.0.0-W3-673.1`：4.20 `DocumentBody` 的 `markdown` 來源改為 frontmatter 之後的本文並補〈本文來源的界線〉，§3.6 §6 正常列同步，§4.0.6 登記 `nodeDetailBodyUnavailableMessage`；1.140 依 `1.0.0-W3-553.6`：新增編輯用表單元件 4.44 `AppTextInput`、4.45 `AppDropdown`、4.46 `ReferencePicker`、4.47 `AppRadioGroup` 與容器 4.48／5.17 `FieldBlock`（提案，依賴編輯狀態者待決 1.0.0-W3-553.3）；1.139 依 `1.0.0-W3-553.1`：§2 樂觀更新政策列改為指名 SPEC-009 FR-05；1.138 依 `1.0.0-W1-110`：4.6 `IssueMarker` default 列的恢復條件票 ID 改為遷移後的 `1.1.0-W3-656`；1.137 依 `1.0.0-W3-553`：§2 樂觀更新政策列改為 0.x 與 1.0 皆不允許，1.0 寫入等落檔才顯示、CLI 驗證另以狀態呈現且失敗不自動回滾，刪除原重評條件；1.136 依 `0.7.0-W1-007.6`：4.30 `Panel.scrollable` 新增 optional `footer`〈固定底部 slot〉，偏好設定與鍵盤快捷鍵面板的關閉鈕移入；4.4 `AppButton` 新增 `autofocus`；4.7 `NavItem` 新增 `focusNode`；1.135 依 `0.7.0-W1-012.18`：4.10 尺寸契約分清段高與元件固有高，4.32 `history` 子件列高與框體高、5.6 `history` 空間不足策略改為期間選擇有界寬與段 label 截斷；1.134：4.39 `Tree` 新增 `sourceChain` 變體；1.133 依 `0.7.0-W1-007.1`：4.27 `AppShell` 新增〈側欄底部 slot〉（設定、鍵盤快捷鍵兩項），4.7 `NavItem` 增 `action` 變體，4.40 `ListRow` 增 `shortcut` 變體，§3.6 補 SPEC-001 §11 一列，§4.0.6 登記鍵盤快捷鍵面板與側欄底部項的 key；1.132 依 `0.7.0-W1-009.1`：§4.0.6 登記 `preferencesEditorAppliedMessage`、`preferencesEditorSaveFailedMessage`，4.26 `message` 呼叫端清單補兩 key；1.131 依 `0.7.0-W1-012.2`：補齊第七畫面變更記錄（SPEC-001 §10）的元件——新增 4.43 `AppCheckbox`，`SegmentedControl` 段數放寬為 2–3，`TableRow` 增 `historyEvent`、`Toolbar` 增 `history` 變體，§3.6 補八列，§4.0.6 登記新 key，側欄與 `AppShell` 改為七項；1.130 依 `0.7.0-W1-012.1`：4.27 state-change 列對 SPEC-003 §2.8 建構時機錨點的逐字引用改為「七頁建構時機」；1.129 依 `0.7.0-W1-008.1`：4.10、4.13、4.14、4.15、4.40 新增〈套用時點〉子節；1.128 依 `0.6.0-W1-202`：4.15、4.27、4.42 與 §2 改為元件傳值、訂閱在上層；1.127 依 `0.6.0-W1-193.1`：§2 刪除容器例外，4.36–4.39 改為傳值；1.126 依 `0.6.0-W1-191.2`：19 處「provider 尚未建立」補為實際 provider、§6 執法現況；1.125 依 `0.6.0-W1-191.1`：§4.0.6 等處時效型進度註記改為現況；1.124 依 `0.6.0-W1-086.1`：三處依賴型票號引用改寫為定案內容；1.123 依 `0.6.0-W1-075.2`：§4.0.6 登記 `pathDeclarationBundlesMalformed`；1.122 依 `0.6.0-W1-070.2`：§3.6 補 SPEC-001 §9 兩列、§4.0.6 登記偏好設定面板與 `openedWithoutEditor` 的四個 key；1.121 依 `0.6.0-W1-152.1`：§4.0.6 與 ARB 四個 key 文案同步並補登三個 key；1.120 依 `0.6.0-W1-019.1`：4.9 disabled 列拆分探測逾時與非逾時失敗的原因來源，逾時值引 SPEC-005 §2.5；歷次見〈變更歷史〉）
+**版本**: 1.153（1.153 依 `D5W-0009`：4.45、4.46、4.47 的 1.0 使用處對齊 SPEC-009 v1.16 FR-09，4.44、4.48 同步選項來源不可用與不提供清空的情形；1.152 依 `D5W-0004`：§4.0.6 新增 `validationUnavailableNoApplicableChecks`，4.48、4.51 的原因清單同步並改為不寫死數量，〈規格先行標記〉的票號格式與正規式對齊新舊兩種票號；1.151 依 `1.0.0-W3-698`：§4.0.6 新增 `validationUnavailableBaselineNotReady`，4.48、4.51 的驗證不可用原因由四種改為五種；1.150 依 `1.1.0-W1-111`：破洞報告的編輯入口，4.40 `item` trailing 接受 `ButtonRow`、4.34 新增 `wrap` 參數、5.14 新增〈可修正破洞項的寬度核對〉、§4.0.9 寫回 4.40 與 4.34 重驗，4.52 使用處補 UC、EVT `source_proposal`；1.149 依 `1.1.0-W1-111`：4.48 新增「部分寫入」狀態，4.51 新增〈同批檔案〉與部分寫入的呈現，4.52 待決解除，§4.0.6 六個 key，§4.0.9 寫回；1.148 依 `1.1.0-W1-111`：新增 4.52 `ReferenceChips`（5.20）、4.53 `AppCheckboxGroup`（5.21），4.43 `AppCheckbox` 增 `locked`／`enabled`，4.48 值格清單與提示優先序、§6 兩列、§4.0.6 五個 key、§4.0.9 寫回；1.147 依 `1.1.0-W1-108`：§4.0.6 新增〈規格先行標記〉；1.146 依 `1.0.0-W3-553.6`：4.46 重驗通過，§4.0.9 寫回，4.48 補「必填空白」的測試點與狀態邊；1.145 依 `1.0.0-W3-686`：4.46 `allowEmpty` 定案、4.44 空白送出、4.48 新增「必填空白」狀態，見變更歷史；1.144 依 `1.0.0-W3-553.6`：編輯相關條目重驗〈契約齊全的定義〉，§4.0.9 寫回結果，4.48–4.51 補齊重驗缺口，見變更歷史；1.143 依 `1.0.0-W3-553.3.1`：新增 4.49 `NoticeBanner`、4.50 `FieldList`、4.51 `WriteLogRow`，4.44–4.48 回填編輯狀態，側欄底部改為三項，見變更歷史；1.142 依 `1.0.0-W3-676`：4.48 `FieldBlock` 回饋契約〈等待與結果〉的逾時段與時間門檻回填（SPEC-009 v1.2），§4.0.9 封鎖項移除逾時段；1.141 依 `1.0.0-W3-673.1`：4.20 `DocumentBody` 的 `markdown` 來源改為 frontmatter 之後的本文並補〈本文來源的界線〉，§3.6 §6 正常列同步，§4.0.6 登記 `nodeDetailBodyUnavailableMessage`；1.140 依 `1.0.0-W3-553.6`：新增編輯用表單元件 4.44 `AppTextInput`、4.45 `AppDropdown`、4.46 `ReferencePicker`、4.47 `AppRadioGroup` 與容器 4.48／5.17 `FieldBlock`（提案，依賴編輯狀態者待決 1.0.0-W3-553.3）；1.139 依 `1.0.0-W3-553.1`：§2 樂觀更新政策列改為指名 SPEC-009 FR-05；1.138 依 `1.0.0-W1-110`：4.6 `IssueMarker` default 列的恢復條件票 ID 改為遷移後的 `1.1.0-W3-656`；1.137 依 `1.0.0-W3-553`：§2 樂觀更新政策列改為 0.x 與 1.0 皆不允許，1.0 寫入等落檔才顯示、CLI 驗證另以狀態呈現且失敗不自動回滾，刪除原重評條件；1.136 依 `0.7.0-W1-007.6`：4.30 `Panel.scrollable` 新增 optional `footer`〈固定底部 slot〉，偏好設定與鍵盤快捷鍵面板的關閉鈕移入；4.4 `AppButton` 新增 `autofocus`；4.7 `NavItem` 新增 `focusNode`；1.135 依 `0.7.0-W1-012.18`：4.10 尺寸契約分清段高與元件固有高，4.32 `history` 子件列高與框體高、5.6 `history` 空間不足策略改為期間選擇有界寬與段 label 截斷；1.134：4.39 `Tree` 新增 `sourceChain` 變體；1.133 依 `0.7.0-W1-007.1`：4.27 `AppShell` 新增〈側欄底部 slot〉（設定、鍵盤快捷鍵兩項），4.7 `NavItem` 增 `action` 變體，4.40 `ListRow` 增 `shortcut` 變體，§3.6 補 SPEC-001 §11 一列，§4.0.6 登記鍵盤快捷鍵面板與側欄底部項的 key；1.132 依 `0.7.0-W1-009.1`：§4.0.6 登記 `preferencesEditorAppliedMessage`、`preferencesEditorSaveFailedMessage`，4.26 `message` 呼叫端清單補兩 key；1.131 依 `0.7.0-W1-012.2`：補齊第七畫面變更記錄（SPEC-001 §10）的元件——新增 4.43 `AppCheckbox`，`SegmentedControl` 段數放寬為 2–3，`TableRow` 增 `historyEvent`、`Toolbar` 增 `history` 變體，§3.6 補八列，§4.0.6 登記新 key，側欄與 `AppShell` 改為七項；1.130 依 `0.7.0-W1-012.1`：4.27 state-change 列對 SPEC-003 §2.8 建構時機錨點的逐字引用改為「七頁建構時機」；1.129 依 `0.7.0-W1-008.1`：4.10、4.13、4.14、4.15、4.40 新增〈套用時點〉子節；1.128 依 `0.6.0-W1-202`：4.15、4.27、4.42 與 §2 改為元件傳值、訂閱在上層；1.127 依 `0.6.0-W1-193.1`：§2 刪除容器例外，4.36–4.39 改為傳值；1.126 依 `0.6.0-W1-191.2`：19 處「provider 尚未建立」補為實際 provider、§6 執法現況；1.125 依 `0.6.0-W1-191.1`：§4.0.6 等處時效型進度註記改為現況；1.124 依 `0.6.0-W1-086.1`：三處依賴型票號引用改寫為定案內容；1.123 依 `0.6.0-W1-075.2`：§4.0.6 登記 `pathDeclarationBundlesMalformed`；1.122 依 `0.6.0-W1-070.2`：§3.6 補 SPEC-001 §9 兩列、§4.0.6 登記偏好設定面板與 `openedWithoutEditor` 的四個 key；1.121 依 `0.6.0-W1-152.1`：§4.0.6 與 ARB 四個 key 文案同步並補登三個 key；1.120 依 `0.6.0-W1-019.1`：4.9 disabled 列拆分探測逾時與非逾時失敗的原因來源，逾時值引 SPEC-005 §2.5；歷次見〈變更歷史〉）
 **來源**: PROP-004
 **依賴**: SPEC-002（token 來源，`lib/tokens/`）、SPEC-003（互動反應來源）、SPEC-001（狀態表，元件候選的書面來源）
 
@@ -153,11 +153,11 @@ depends_on_domains: [layout]
 | `LoadingState`（載入態） | 元件 | L3 | 骨架或進度 + 計數文字 + 取消；取消契約 C1–C8 與生命週期 L1–L2（共 10 條，SPEC-003 §2.5、§2.8）由本元件單一承擔 | §1（載入中）、§5（掃描中）、§10（讀取中） | `skeleton`（indeterminate + 計數文字；骨架版位 slot：`matrix` / `sections` / `rows`） |
 | `AppCheckbox`（核取切換） | 元件 | L2 | 單一布林設定的常駐切換：核取框 + 文字，點擊切換值；變更記錄的「包含 ticket 建檔」，`action-history-include-ticket-created`（1.131 新增，既有元件不適用的理由見 4.43） | §10 | `default`；狀態 checked / unchecked |
 | `AppTextInput`（文字輸入） | 元件 | L2 | 表單欄位的自由文字值輸入，與過渡期無值域的列舉欄位（SPEC-009 FR-09；1.140 新增，不沿用 `SearchField` 的理由見 4.44） | §6 編輯模式 | `singleLine` / `multiLine`；狀態含 locked（寫入中唯讀鎖定，1.143） |
-| `AppDropdown`（下拉） | 元件 | L2 | 表單欄位的列舉值選擇（等級、文件節點生命週期；1.140 新增，不沿用 `FilterDropdown` 的理由見 4.45） | §6 編輯模式 | `default`；狀態 empty / set / outOfDomain / open / locked |
+| `AppDropdown`（下拉） | 元件 | L2 | 表單欄位的列舉值選擇（等級、文件節點生命週期；1.0 沒有使用處，見 4.45；1.140 新增，不沿用 `FilterDropdown` 的理由見 4.45） | §6 編輯模式 | `default`；狀態 empty / set / outOfDomain / open / locked |
 | `ReferencePicker`（可搜尋下拉） | 元件 | L2 | 表單欄位的單一引用選擇（PROP target_version、SPEC domain；1.140 新增） | §6 編輯模式 | `default`；`allowEmpty` 為參數 |
 | `ReferenceChips`（chips 加搜尋） | 容器 | L2 | 表單欄位的多值引用（節點 ID）：已選值 chip（含移除鈕）× N + 加入觸發器，排不下換列；加入時展開與 4.46 同形的覆蓋層（1.148 新增，4.52） | §6 編輯模式 | `default`；chip 的找不到外觀為值對映參數 |
 | `AppCheckboxGroup`（核取清單） | 容器 | L2 | 表單欄位的多值選擇，值為已宣告 domain：`AppCheckbox` × N 垂直（1.148 新增，4.53） | §6 編輯模式 | `default` |
-| `AppRadioGroup`（單選鈕組） | 元件 | L2 | 表單欄位的分類值選擇（SPEC has_functional_requirements、EVT category；1.140 新增，不沿用 `SegmentedControl` 的理由見 4.47） | §6 編輯模式 | `default`；選項 2 以上、不設上限（用戶裁定 2026-11-11，`1.0.0-W3-553.6`）、恆垂直（用戶裁定，`1.0.0-W3-675`） |
+| `AppRadioGroup`（單選鈕組） | 元件 | L2 | 表單欄位的分類值選擇（SPEC has_functional_requirements；其他分類欄位待值域補上，見 4.47；1.140 新增，不沿用 `SegmentedControl` 的理由見 4.47） | §6 編輯模式 | `default`；選項 2 以上、不設上限（用戶裁定 2026-11-11，`1.0.0-W3-553.6`）、恆垂直（用戶裁定，`1.0.0-W3-675`） |
 | `NoticeBanner`（區塊橫幅） | 元件 | L2 | 區塊頂端的常駐說明：訊息 + 0..1 個動作，不取代下方內容；1.0 用於編輯區頂端橫幅（外部已改預警／阻擋／重讀讀取失敗，`panel-nodeDetail-edit-banner`；1.143 新增，不沿用 `BlockedState`／`AppSnackBar` 的理由見 4.49） | §6 編輯模式 | `warning` / `negative` |
 | `AppSnackBar`（即時訊息） | 元件 | L2 | 「已在外部開啟」「找不到檔案」類的暫時訊息，Material 預設動畫不覆寫 | §1、§2、§4、§5、§6、§7（`denied` fallback 於任一畫面） | `plain`（停留 `Motion.snackBar`）/ `withAction`（帶一個動作，停留 `Motion.snackBarWithAction`）；封裝為元件（§3.7 第 8 項） |
 
@@ -6666,10 +6666,10 @@ EVT-CORPUS-004 項目說明：
 
 **實作類別**：`AppTextInput`（以 Material `TextField` 為內部實作；頁面層禁直用 `TextField`，§6）。
 
-**用途**：表單欄位的自由文字值輸入（SPEC-009 FR-09「自由文字：單行；段落為多行」），以及值域尚無機器定義的列舉欄位在過渡期的輸入（FR-09〈值域來源〉）。只放在 `FieldBlock` 的值格；欄位 label、提示、錯誤文字由 `FieldBlock` 承載，本元件不帶 label。
+**用途**：表單欄位的自由文字值輸入（SPEC-009 FR-09「自由文字：單行；段落為多行」），值域尚無機器定義的列舉欄位在過渡期的輸入（FR-09〈值域來源〉），以及單一引用欄位在選項來源不可用時的輸入（FR-09〈選項來源與來源不可用時的行為〉）。只放在 `FieldBlock` 的值格；欄位 label、提示、錯誤文字由 `FieldBlock` 承載，本元件不帶 label。
 **新增元件而非沿用 4.12 `SearchField` 的理由**：`SearchField` 是對清單的即時過濾，每次輸入即 `onChanged`、結果是清單子集，退出路徑是清空；本元件的輸入是待提交的欄位值，退出路徑是提交（寫入）或還原，兩者退出路徑不同。`SearchField` 另帶搜尋圖示、清除鈕與固定錨點，組合規則只允許 `Toolbar` 首格。
 **內容角色**：數值（可編輯的欄位值）+ 標籤（空值時的 placeholder）。
-**何時不用**：搜尋過濾（`SearchField`）；值域有機器定義的列舉（`AppDropdown`、`AppRadioGroup`）；單一引用（`ReferencePicker`）；唯讀值（`FieldBlock.readOnly` 值格放 `AppText`）；文件內文（1.3，不在本版）。
+**何時不用**：搜尋過濾（`SearchField`）；值域有機器定義的列舉（`AppDropdown`、`AppRadioGroup`）；選項來源可用的單一引用（`ReferencePicker`）；唯讀值（`FieldBlock.readOnly` 值格放 `AppText`）；文件內文（1.3，不在本版）。
 **出現畫面**：節點詳情的編輯模式（SPEC-001 §6「編輯中」「外部已改預警」「外部已改阻擋」），經 `FieldList`（4.50）與 `FieldBlock`（4.48）。
 **層級**：L2
 
@@ -6803,14 +6803,14 @@ editing 與 error 可並存（框色以 error 優先，焦點另以文字游標�
 |---------------|--------|
 | 清單搜尋過濾 | `SearchField` |
 | 值域已有機器定義的列舉欄位 | `AppDropdown` / `AppRadioGroup` |
-| 選另一個節點或版本 | `ReferencePicker` |
+| 選另一個節點或版本（選項來源可用時） | `ReferencePicker` |
 | 顯示唯讀值 | `FieldBlock.readOnly`（值格 `AppText`） |
 
 ### 4.45 AppDropdown
 
 **實作類別**：`AppDropdown`（選單以覆蓋層實作，同 4.13 的覆蓋層機制；頁面層禁直用 `DropdownButton` / `DropdownMenu`，§6）。
 
-**用途**：表單欄位的列舉值選擇（SPEC-009 FR-09「等級（有序）」「生命週期（文件節點）」：下拉），選項取自 `tracking_schema.json` 或 doc CLI 的機器定義值域（FR-09〈值域來源〉）。1.0 現行使用處：PROP status（`VALID_STATUSES`）；其餘列舉欄位於值域補上後改用本元件。
+**用途**：表單欄位的列舉值選擇（SPEC-009 FR-09「等級（有序）」「生命週期（文件節點）」：下拉），選項取自 `tracking_schema.json` 的機器定義值域（FR-09〈值域來源〉）。1.0 沒有使用處：等級與生命週期欄位（含 PROP status）的值域都還沒有匯出到 `tracking_schema.json`，1.0 以 `AppTextInput.singleLine` 輸入；上游匯出後，FR-09「目標元件」為下拉的欄位改用本元件。
 **新增元件而非沿用 4.13 `FilterDropdown` 的理由**：`FilterDropdown` 首項固定為「全部」並回傳 `null`（F3），表單欄位沒有「不篩選」值；其 active 態（框色 `accent`）表示「有篩選」，表單無此語意；觸發器文字為「{label}：{value}」複合字串，表單的 label 由 `FieldBlock` 承載；表單另須呈現值域外的既有值（檔案內手寫值），篩選不會遇到。兩者的退出路徑也不同：篩選為本地即時、改選「全部」即復原，表單選取觸發寫入（SPEC-009 FR-05）。
 **內容角色**：標籤（取值來自有限列舉）。
 **何時不用**：篩選（`FilterDropdown`）；值域小且需並列比較的分類（`AppRadioGroup`，FR-09 分類列）；引用另一個對象（`ReferencePicker`）；無機器定義值域的欄位（`AppTextInput.singleLine`，FR-09〈值域來源〉）。
@@ -6972,7 +6972,7 @@ editing 與 error 可並存（框色以 error 優先，焦點另以文字游標�
 
 **實作類別**：`ReferencePicker`（觸發器 + 覆蓋層，覆蓋層內含元件自帶的過濾輸入框與可捲動選項清單；頁面層禁直用 `DropdownMenu`、`Autocomplete`，§6）。
 
-**用途**：表單欄位的單一引用選擇（SPEC-009 FR-09「單一引用：可搜尋下拉」）。1.0 使用處：PROP target_version（選項為 todolist 的版本）、SPEC domain（選項為已宣告的 domain，以 `DomainBundle` 的 `domain` 原值呈現，CLAUDE.md §6 domain 名稱權威寫法）。
+**用途**：表單欄位的單一引用選擇（SPEC-009 FR-09「單一引用：可搜尋下拉」）。1.0 使用處：PROP target_version（選項為工作區 `docs/todolist.yaml` 的版本，依檔案順序）、SPEC domain（選項為最近一輪圖中已宣告的 domain，以 `DomainBundle` 的 `domain` 原值呈現，去重後依字典序，CLAUDE.md §6 domain 名稱權威寫法）。選項的取得與排序由呼叫端負責。選項來源不可用時（SPEC-009 FR-09〈選項來源與來源不可用時的行為〉，含選項為零），呼叫端不放本元件，值格改放 `AppTextInput.singleLine`。
 **新增元件而非併入 `AppDropdown` 的理由**：內容角色不同——引用值指名另一個對象（版本、DomainBundle），讀者據以辨認「是哪一個」，屬標題類；`AppDropdown` 的值是列舉，屬標籤類。行為不同——選項來自專案資料、數量隨專案增減，需捲動與文字過濾；列舉選項固定且至多 10 項（4.45〈尺寸契約〉推導值）、全數展開不捲動。選單內的過濾框屬本元件自帶子件，不放 4.12 `SearchField`（其組合規則只允許 `Toolbar` 首格，且語意為清單過濾而非選取）。
 **內容角色**：標題（被引用對象的識別值）。
 **何時不用**：列舉值（`AppDropdown`）；多值引用（節點 ID 用 `ReferenceChips`，4.52；domain 用 `AppCheckboxGroup`，4.53）；清單篩選（`FilterDropdown`、`SearchField`）。
@@ -7125,7 +7125,7 @@ editing 與 error 可並存（框色以 error 優先，焦點另以文字游標�
 
 **實作類別**：`AppRadioGroup`（以 Material `Radio` 為內部實作；頁面層禁直用 `Radio` / `RadioListTile`，§6）。
 
-**用途**：表單欄位的分類值選擇（SPEC-009 FR-09「分類（互斥、值域小且固定、需並列比較）：單選鈕組」）。1.0 使用處：SPEC has_functional_requirements（是／否）、EVT category；UC platform、extension_status、runtime_surface 於值域補上後改用本元件。
+**用途**：表單欄位的分類值選擇（SPEC-009 FR-09「分類（互斥、值域小且固定、需並列比較）：單選鈕組」）。1.0 使用處：SPEC has_functional_requirements（是／否；選項是布林型別的兩個值，不讀值域來源，寫法見 SPEC-009 FR-03〈純量值的寫法〉）。EVT category，UC platform、extension_status、runtime_surface 於值域匯出到 `tracking_schema.json` 後改用本元件，1.0 以 `AppTextInput.singleLine` 輸入。
 **新增元件而非沿用既有元件的理由**：4.10 `SegmentedControl`——SPEC-009 FR-09 約束已裁定不借用（`1.0.0-W1-104` WRAP 的 P）：它是檢視模式與期間的常駐切換，選取為本地即時；本元件的選取觸發寫入，受 FR-05 三時刻與「不允許樂觀更新」約束，借用會讓同一元件承載兩種提交語意。4.43 `AppCheckbox`——布林單值單一 label，FR-09 指定是／否以兩個可讀選項呈現。4.40 `ListRow.option`——清單中的導覽式選取（選 UC），選項數隨資料增減，不是欄位值。
 **內容角色**：標籤（每個選項一個 label slot）。
 **何時不用**：檢視模式切換（`SegmentedControl`）；單一布林篩選（`AppCheckbox`）；有序等級或文件節點生命週期的列舉（`AppDropdown`，SPEC-009 FR-09 等級、生命週期列；依欄位功能判斷，不依選項數）；引用（`ReferencePicker`）。
@@ -7296,7 +7296,7 @@ editing 與 error 可並存（框色以 error 優先，焦點另以文字游標�
 | written · 驗證不可用 | 提示格 `validationUnavailable` 加原因（§4.0.6 `validationUnavailable*` 原因 key 之一），一般色；有快照時另接 `fieldSeeWriteLogHint` | 依值格 | `ValidationStatus.unavailable` | 下一次提交 → writing | 資料態：同 idle | 等確認才顯示 |
 | 寫入失敗 | 提示格錯誤色（`isError`），依結果 `fieldBlockedSnapshotFailed`、`fieldBlockedRewriteNotIsolated`（含改用外部編輯器）、`fieldIoFailed`；值格 `hasError`，值不變（檔案未改），草稿保留 | 依值格（重送、調整值、Esc） | `WriteResult.blocked(snapshotFailed)`、`blocked(rewriteNotIsolated)`、`ioFailed`（SPEC-003 §2.14 列 24） | 下一次提交 → writing | 資料態：同 idle | 等確認才顯示 |
 | 部分寫入（1.1） | 提示格依觸發原因取文案（代入未還原的檔數）：`ioFailed` 為 `fieldPartiallyWritten`（再送一次即可補齊）；`blocked(externallyModified)` 為 `fieldPartiallyWrittenReloadFirst`（放棄並重讀後再送一次），理由是此時各值格 disabled、無法直接重送（4.50）。錯誤色（`isError`），另接 `fieldSeeWriteLogHint`；值格 `hasError`，值不變（正向檔未落檔，SPEC-009 FR-03〈`rename` 順序〉）；觸發原因為 `blocked(externallyModified)` 時，另由 4.50 頂端橫幅進入外部已改阻擋 | 依值格（重送同一修正、調整值、Esc）。重送同一修正即可補齊：已落檔的反向檔與改寫後的值一致，不列入寫入集合，只剩正向檔一個檔（SPEC-009 FR-03〈寫入集合〉） | `WriteResult.partiallyWritten`（SPEC-009 FR-05；只發生於多檔寫入，值格為 4.52 `ReferenceChips` 的 `source_proposal`） | 下一次提交 → writing | 資料態：同 idle | 等確認才顯示 |
-| 必填空白 | 提示格 `fieldRequiredEmpty`，錯誤色（`isError`）；值格不進 error（沒有發出寫入），值不變，草稿保留 | 依值格（調整值、Esc） | 必填欄位送出的草稿 trim 後為空，呼叫端不發出寫入（SPEC-009 FR-09〈可否清空〉，`1.0.0-W3-686`） | 草稿改為非空並送出 → writing；Esc 或草稿改回與值相同 → 回原狀態 | 互動瞬態（呼叫端判定，不經 Edit domain） | 本地即時 |
+| 必填空白 | 提示格 `fieldRequiredEmpty`，錯誤色（`isError`）；值格不進 error（沒有發出寫入），值不變，草稿保留 | 依值格（調整值、Esc） | 必填欄位，或不提供清空的欄位以文字呈現時，送出的草稿 trim 後為空，呼叫端不發出寫入（SPEC-009 FR-09〈可否清空〉，`1.0.0-W3-686`） | 草稿改為非空並送出 → writing；Esc 或草稿改回與值相同 → 回原狀態 | 互動瞬態（呼叫端判定，不經 Edit domain） | 本地即時 |
 | readOnly | label + `AppText` 值；提示格 `fieldNotEditableHint` | 無 | `readOnly` 變體（SPEC-009 FR-09 標唯讀或「自」晚於目前版本的欄位） | 不適用（變體由欄位決定，不轉換） | — | 本地即時 |
 
 提示格同一時間只顯示一則訊息，多個條件同時成立時依此優先序取第一個：writing > 部分寫入（1.1）> 寫入失敗 > 必填空白 > 未送出 > written 各態 > outOfDomain。值格為 `ReferenceChips` 時的 `fieldReferenceNotFound`、為 `AppCheckboxGroup` 時的 `checkboxGroupNoOptions` 與 outOfDomain 同級（同一值格不會同時出現兩者）（1.148）。理由：越前面的越需要使用者當下處理；被蓋掉的寫入與驗證結果仍在寫入清單（SPEC-001 §12）。
@@ -8707,6 +8707,7 @@ zh 文案較短（`編輯欄位` 4 字、`開啟原始檔` 5 字，Ahem 下兩�
 
 | 版本 | 日期 | 變更內容 |
 |------|------|---------|
+| 1.153 | 2026-12-31 | `D5W-0009`（對齊 SPEC-009 v1.16 FR-09）：4.45 `AppDropdown` 在 1.0 沒有使用處，用途段改寫（原寫 PROP status，其值域未匯出到 `tracking_schema.json`）；4.46 `ReferencePicker` 補兩個使用處的選項來源，以及來源不可用時改用 `AppTextInput.singleLine`；4.47 `AppRadioGroup` 的 1.0 使用處只剩 SPEC has_functional_requirements，EVT category 移到值域補上後。§3.1 總表三列、4.44 用途與反例、4.48「必填空白」的進入條件同步。元件契約（狀態、slot、尺寸、錨點）不變 |
 | 1.152 | 2026-12-31 | `D5W-0004`（對齊 SPEC-009 v1.15）：§4.0.6 新增 `validationUnavailableNoApplicableChecks`（`unavailable(noApplicableChecks)` 的原因），帶規格先行標記；4.48 狀態表與 i18n、4.51〈驗證不可用原因〉、內容政策與 i18n 的原因清單同步，敘述改引用 §4.0.6 的原因 key，不再寫死數量；最長測試文案不變。§4.0.6〈規格先行標記〉的票號說明與正規式對齊 `test/helpers/spec_first_marker.dart`，接受新舊兩種票號 |
 | 1.151 | 2026-11-13 | `1.0.0-W3-698`（對齊 SPEC-009 v1.7）：§4.0.6 新增 `validationUnavailableBaselineNotReady`（`unavailable(baselineNotReady)` 的原因）；4.48 提示格與狀態表、4.51 WriteLogRow〈驗證不可用原因〉的原因清單由四種改為五種，4.51〈i18n〉驗證狀態列補新 key，〈內容政策〉最長測試文案改為五種原因 key 中最長者。「部分寫入」列與〈同批檔案〉未動。 |
 | 1.150 | 2026-11-13 | `1.1.0-W1-111` Step 4.5 第 3 項（破洞報告的編輯入口，對齊 SPEC-001 v1.93、SPEC-003 v1.97）：4.40 `item` 變體新增可修正破洞項的 trailing：`ButtonRow`（`end`）[`AppButton.text`（`editFieldsAction`，不帶圖示，`action-gaps-edit-<itemId>`，唯讀降級時 disabled）, 開啟原始檔]；slot 契約 `trailing` 接受型別補 `ButtonRow`（限此情形，恰兩鈕）；i18n 朗讀列補兩鈕的 Tab 順序；§3 對照表 §5「有破洞」列與 §4.0.6 `editFieldsAction` 使用處同步；5.14 子件契約補 `ButtonRow`，新增〈可修正破洞項的寬度核對〉（en 最長文案，依通式 Ahem 下列最小寬 439 ≤ `kMinWindowSize` 列寬 724；拉丁字母實機為上界，CJK 不視為上界）與此情形的空間不足策略（primary 截斷吸收、`ButtonRow` 在列內不換行）。4.34 `ButtonRow` 新增 `wrap` 參數（預設 `true`；`false` 只用於 `ListRow.item` trailing）。用途、變體、狀態矩陣來源欄、slot 契約（`wrap` 列，`alignment` 補 `end` 用處）、尺寸契約、組合規則、測試點同步。尺寸契約定義父寬小於固有寬時維持一列，宿主違約的回報直接沿用 `RenderFlex` 的 debug 期溢位回報，不另做自訂回報（避免兩筆回報），release 不記；debug 版 App 經 `installGlobalErrorHandlers` 轉為致命錯誤狀態；不用 `developer.log`，以符合 SPEC-010 FR-04。最大尺寸列排除這種違約情形；也記下實作現況：`Wrap` 在 `ListRow` 內寬度無上限。測試點改為受限父格位下傳與不傳的 E1 對照，以 `tester.takeException()` 取回回報。5.8 空間不足策略補 `wrap: false`，〈不重疊〉的截斷排除 `wrap: false`。5.14 空間不足策略第 2 條的上界改用兩個間距的通式。4.40 測試點補可修正破洞項的形態、寬度與 Tab 順序。§3.1 總表的 `ListRow`、`ButtonRow` 兩列同步。§4.0.9 補 1.150 重驗紀錄（4.40、4.34 依〈契約齊全的定義：六條〉逐條通過）；開頭〈版本〉行補 1.150 摘要。另對齊 SPEC-009 v1.11：4.52 使用處補 UC、EVT `source_proposal`。不新增 key、不新增元件 |

@@ -4,7 +4,7 @@ title: "SPEC-009 Phase 2 紅燈測試規格"
 type: test-design
 status: draft
 source_spec: SPEC-009
-spec_version: "1.15"
+spec_version: "1.16"
 ticket: 1.0.0-W3-553.4
 created: "2026-11-10"
 updated: "2026-12-31"
@@ -22,7 +22,7 @@ updated: "2026-12-31"
 
 | 圈 | 內容 | 目的 | 失敗時代表 |
 |----|------|------|----------|
-| 5a 外圈 | IT-E1～IT-E6：真實 git 的 fixture repo 與真實 doc CLI | 驗證 git 指令選項、`.gitattributes`、子目錄工作區、symlink、權限位元在真實檔案系統與真實 git 上的行為；PROP-005 §1.0 整合測試 | fake port 與真實 git、真實檔案系統、真實驗證器的行為分歧 |
+| 5a 外圈 | IT-E1～IT-E8：真實 git 的 fixture repo、真實 doc CLI，IT-E8 另啟動真實 App | 驗證 git 指令選項、`.gitattributes`、子目錄工作區、symlink、權限位元在真實檔案系統與真實 git 上的行為；PROP-005 §1.0 整合測試 | fake port 與真實 git、真實檔案系統、真實驗證器的行為分歧 |
 | 5b 內圈 | `test/unit/edit/` 逐群組 domain unit；兩個靜態守衛；畫面狀態層的狀態斷言 | SPEC-009 FR-01～FR-09、NFR-01 的驗收條件，以及 edit domain-map §3〈Bundle 不變式清單〉逐條斷言 | 單一規則被打破，可直接定位 |
 
 內圈不啟動真實 git 與 doc CLI。凡是要靠真實 git 或真實檔案系統行為才能斷言的條件（換行轉換、`show HEAD:./`、symlink 解析、權限位元、index／stash／reflog 不變），一律放外圈。FR-04 的路徑型別例外：它依賴真實的 `resolveSymbolicLinks` 與 `FileSystemEntity.type`，但只需本機暫存目錄，不需 git，所以放內圈並使用真實暫存目錄（P 群組）。
@@ -42,7 +42,7 @@ updated: "2026-12-31"
 | session 寫入清單（FR-08） | domain unit（application 層） | 同 FR-06 |
 | 欄位 → 輸入元件對照（FR-09） | 畫面狀態層 unit（對照函式）；widget 待 553.3 | 值域來源以 fake 注入 |
 | 寫入函式只收路徑型別（FR-04） | 契約（靜態守衛，放 `test/` 根目錄，比照 `entitlements_contract_test.dart`） | 不 mock：對 fixture 跑 `fvm dart analyze` |
-| IT-E1～IT-E6 | integration（`integration_test/`） | 不 mock git、檔案系統與 doc CLI：在暫存目錄依 §1.5 建 fixture repo |
+| IT-E1～IT-E8 | integration（`integration_test/`） | 不 mock git、檔案系統與 doc CLI：在暫存目錄依 §1.5 建 fixture repo |
 
 Mock 只替換外部世界（檔案系統、git、doc CLI、Corpus 的解析完成通知、時鐘、log sink）。Corpus 的解析函式與 Schema 一律使用真實物件。
 
@@ -73,7 +73,7 @@ Mock 只替換外部世界（檔案系統、git、doc CLI、Corpus 的解析完�
 | `RecordingEditLogSink` | `test/helpers/spec009/recording_edit_log_sink.dart` | 記錄每一筆事件，並提供序列化後的文字，供 C-2 斷言 | L、C |
 | 逾時計時器 | 由實作票決定注入方式（例：Edit 建構時注入的計時器工廠） | 以虛擬時間觸發 git 子行程 5 秒、驗證子行程 30 秒的逾時；測試不以真實時間等待。本文件只要求：逾時值由測試可推進的時間來源判定，而不是 `Future.timeout` 綁真實時鐘 | G、S、V、L |
 | `fixedEditDate` | 同 `frontmatter_fixtures.dart` | `DateTime.utc(2026, 11, 10)`，`updated` 的預期值為 `2026-11-10` | R |
-| fixture repo 建構器 | `integration_test/helpers/edit_fixture_repo.dart` | 依 §1.5 建立 repo 變體 | IT-E1～IT-E7 |
+| fixture repo 建構器 | `integration_test/helpers/edit_fixture_repo.dart` | 依 §1.5 建立 repo 變體 | IT-E1～IT-E8 |
 | `FakeCorpusNodeIndex`（1.1） | `test/helpers/spec009/fake_corpus_node_index.dart` | 以節點 id 回傳 Corpus 原始節點的工作區相對路徑，或「查不到」；替代 Corpus 公開面的原始節點查詢（SPEC-009 v1.8 〈寫入集合〉、edit domain-map §3）。不提供 Graph 的任何型別 | M、W、C |
 | `FakeEditFilePort` 的多檔注入（1.1） | 同 `FakeEditFilePort` | 在既有能力上加：以「（路徑, 操作種類, 第 n 次）」指定失敗，操作種類含步驟 1 讀取、寫暫存檔、fsync、步驟 5 重讀、`rename`、還原用的寫暫存檔、還原時的 fsync 與還原 `rename`；可在指定操作完成後改動指定路徑的檔案；操作序列記錄帶路徑 | W、L、C |
 | `provenanceFixture`（1.1） | `test/helpers/spec009/provenance_fixtures.dart` | §1.6.1 的正向檔與反向檔位元組樣本 | M、W、L、C、V |
@@ -124,6 +124,7 @@ Mock 只替換外部世界（檔案系統、git、doc CLI、Corpus 的解析完�
 | `doc_block_scalar` | `title: |` 與 `title: >` 兩個變體 | R-5 |
 | `doc_uc_mention` | 內文含 `unregisteredUc` 兩次 | V-4、V-5 |
 | `doc_nonutf8` | 內文含一個不是合法 UTF-8 的位元組 | G-6、G-24 |
+| `doc_bool` | SPEC 型 frontmatter：`id`、`title`、`status`、`owner`、`domain: x`、`has_functional_requirements: true`（不加引號，後接行內註解）、`updated`；內文一段（v0.14） | R-15、R-16、IT-E8 |
 
 #### 1.6.1 provenance 與多值欄位樣本（1.1，`provenance_fixtures.dart`）
 
@@ -234,6 +235,15 @@ Mock 只替換外部世界（檔案系統、git、doc CLI、Corpus 的解析完�
 | IT-E7-2 | R11b | 對 SPEC-900 加入 PROP-901 | `written`；只有 PROP-901 帶快照 SHA（W ≠ H），`git cat-file -p <sha>` 逐位元組等於 PROP-901 寫入前的 W；SPEC-900 不帶 SHA。`git stash list`、`git reflog`、`git log --format=%H`、`git diff --cached --name-only` 寫入前後逐字相同 | FR-02 #1（多檔）；FR-08 #1 |
 | IT-E7-3 | R11 | 對 SPEC-900 移除 PROP-900 | PROP-900 權限仍為 `0640` | FR-03 #6（反向檔） |
 
+### 2.8 IT-E8 真實 App 改布林欄位（FR-03〈純量值的寫法〉、FR-09）
+
+**測試檔**：`integration_test/edit_boolean_field_test.dart`。啟動真實 App，由畫面操作，不直接呼叫寫入函式：本案要驗證的是畫面到寫入層有把欄位標明為布林，內圈各自替換了另一端，驗不到這個接縫。
+
+| # | fixture | When | Then | 對應驗收 |
+|---|---|---|---|---|
+| IT-E8-1 | R0，基準文件換成 `doc_bool` | 開啟工作區、進入該 SPEC 的節點詳情與編輯模式，在 has_functional_requirements 的單選鈕組選「否」 | 磁碟上該行字面為不加引號的 `false`；以 `classifyFrontmatter` 解析為布林 `false`；檔案除該值與 `updated` 外逐位元組相同 | FR-03 #36；FR-09 #3 |
+| IT-E8-2（正向對照） | 同 IT-E8-1 | 在同一畫面把 `owner`（單行）改為 `false` 並送出 | 磁碟上該行字面為 `"false"`，解析為字串。證明 IT-E8-1 的不加引號來自欄位的標明，不是值的字面 | FR-03 #36 |
+
 ## 3. 5b 內圈：測試案例
 
 ### G 寫入前閘門（FR-01）
@@ -283,7 +293,7 @@ Mock 只替換外部世界（檔案系統、git、doc CLI、Corpus 的解析完�
 
 ### R 局部改寫與原子寫入（FR-03）
 
-**測試檔**：`test/unit/edit/field_rewrite_test.dart`（R-1～R-8、R-13、R-14）、`test/unit/edit/atomic_write_test.dart`（R-9～R-12）
+**測試檔**：`test/unit/edit/field_rewrite_test.dart`（R-1～R-8、R-13～R-16）、`test/unit/edit/atomic_write_test.dart`（R-9～R-12）
 
 | # | Given | When | Then |
 |---|---|---|---|
@@ -301,6 +311,8 @@ Mock 只替換外部世界（檔案系統、git、doc CLI、Corpus 的解析完�
 | R-12 | 原檔權限位元記錄為 `0640` | 修正 | 暫存檔在 rename 前已設為 `0640`（真實檔案系統上的驗證見 IT-E2-4） |
 | R-13 | `doc_plain` | 清空 `target_version` | 以 `classifyFrontmatter` 解析：`target_version` 鍵仍存在、值為 `null`；改寫後與改寫前相比，只有 `target_version` 值與 `updated` 值所在的位元組範圍不同（v1.4 FR-03〈清空〉、驗收 #7） |
 | R-14（守衛，隔離檢查函式） | 改寫前 `doc_plain`；改寫後刪去 `target_version` 整行 | 對兩份位元組呼叫隔離檢查，允許集合 {target_version, updated} | 解析層不通過（少一個鍵）。正向對照：R-13 的改寫後位元組通過。證明清空不能以移除鍵實作 |
+| R-15 | `doc_bool`；另一案以 R-15 改寫後的檔案為起點 | 標明為布林，修正 `has_functional_requirements` 為 `false`；另一案再改回 `true` | 兩案字面都不加引號，解析結果為布林；除該值與 `updated` 外逐位元組相同，行內註解保留。正向對照：同一檔不標明為布林，把 `owner` 改為 `false`，字面為 `"false"`，解析為字串（v1.16 FR-03〈純量值的寫法〉） |
+| R-16（守衛） | `doc_bool` | 標明為布林，值依序為 `yes`、`True`、`""`、`null` | 四案都是 `blocked(rewriteNotIsolated)`，目標檔不變。正向對照：R-15 |
 ### P 路徑界內型別（FR-04）
 
 **測試檔**：`test/unit/edit/workspace_relative_path_test.dart`（真實暫存目錄）；P-9 為 `test/edit_contract_test.dart`
@@ -451,9 +463,9 @@ FR-08 驗收第 1 條由 C-5 與 IT-E2-1、IT-E2-2 涵蓋；第 2 條由 C-2 與
 
 | # | Given | When | Then |
 |---|---|---|---|
-| F-1 | FR-09 兩張表中「自」為 1.0 的每一列 | 以（節點型別、欄位）查對照函式 | 回傳該列的「現行元件」；全部列逐一列舉，表增減時本案紅燈 |
+| F-1 | FR-09 兩張表中「自」為 1.0 的每一列；值域來源 fake 對所有欄位回傳「無機器定義」（即上游現況），選項來源皆可用 | 以（節點型別、欄位）查對照函式 | 回傳該列的「現行元件」；全部列逐一列舉，表增減時本案紅燈。PROP `status`、EVT `category` 為單行，SPEC `has_functional_requirements` 為單選鈕組（v0.14） |
 | F-2（守衛） | 值域來源 fake 對 SPEC `status` 回傳「無機器定義」 | 查對照 | 單行文字（正向對照：對 PROP `status` 回傳機器定義的列舉時為下拉） |
-| F-3（守衛） | 值域來源 fake 對所有欄位都回傳「無機器定義」 | 查全部 1.0 欄位 | 沒有任何欄位為下拉或單選鈕組。這證明 App 沒有內建值域表：若有，值域來源回傳「無」時仍會產生下拉 |
+| F-3（守衛） | 值域來源 fake 對所有欄位都回傳「無機器定義」 | 查全部 1.0 欄位 | 除 SPEC `has_functional_requirements` 外，沒有任何欄位為下拉或單選鈕組。該欄是布林，選項是型別的兩個值，不是值域表（v0.14）。這證明 App 沒有內建值域表：若有，值域來源回傳「無」時仍會產生下拉 |
 | F-4 | 「自」晚於當前 build 所屬 minor 的欄位，或「自」為 `—` 的欄位 | 查對照 | 回傳「不可編輯」（1.1 build 的實例見 F-10；「自」等於或早於當前 minor 的欄位可編輯，見 F-8） |
 | F-5 | 可清空欄位（PROP proposed_by、EVT payload）；草稿為 `""`、`"   "`；另一案草稿為 `"  x "` | 判定送出內容 | 前兩案寫入值為 `null`；第三案寫入值逐字為 `"  x "`（非空值不修剪）（v1.4 FR-09〈可否清空〉） |
 | F-6（守衛） | 必填欄位（PROP title、EVT name），草稿 trim 後為空 | 判定送出內容 | 不發出寫入；提示為 `fieldRequiredEmpty`；`FakeEditFilePort` 零寫入。正向對照：F-5 的可清空欄位同樣輸入時發出寫入 |
@@ -461,6 +473,13 @@ FR-08 驗收第 1 條由 C-5 與 IT-E2-1、IT-E2-2 涵蓋；第 2 條由 C-2 與
 | F-8（1.1） | FR-09 各型別特有欄位表中「自」為 1.1 的每一列：PROP related_proposals、supersedes；SPEC source_proposal、related_usecases、related_specs、implements_requirements、depends_on_domains；UC source_proposal、related_specs、related_usecases、ticket_refs；DomainBundle source_specs、related_usecases、depends_on_bundles；EVT source_proposal、producers、consumers | 以（節點型別、欄位）查對照函式 | 回傳該列的「目標元件」（1.1 新開欄位沒有「現行元件」，以目標元件為準）：chips 加搜尋、核取清單或可搜尋下拉（可空）；全部列逐一列舉，表增減時本案紅燈 |
 | F-9（1.1，守衛） | PROP `outputs` | 查對照 | 回傳「不可編輯」：1.1 只作為多檔寫入的反向檔，不提供直接編輯（FR-09 PROP outputs 列）。正向對照：F-8 的 SPEC `source_proposal` 可編輯 |
 | F-10（1.1） | 「自」為 1.2 以後或為 `—` 的欄位（例：UC secondary_actors、DomainBundle path_patterns、UC flow 區塊、PROP proposed_date） | 查對照 | 回傳「不可編輯」（F-4 在 1.1 build 的實例） |
+| F-11 | 選項來源皆可用；SPEC、PROP 各一份文件進入編輯模式 | 渲染 SPEC `domain`、`has_functional_requirements` 與 PROP `target_version` | 依序為 `ReferencePicker`（`allowEmpty` 為 `false`）、`AppRadioGroup`（是／否）、`ReferencePicker`（`allowEmpty` 為 `true`）。各選一個新值後，磁碟上該欄的解析結果等於選項原值。正向對照：同畫面的 `title` 仍為單行；PROP `status`、EVT `category` 為單行 |
+| F-12 | domain 值依序為 `ui`、`edit`、`ui`、`corpus` 的四個 DomainBundle | 取 domain 選項 | 恰為 `corpus`、`edit`、`ui`（去重、字典序、原值） |
+| F-13 | `docs/todolist.yaml` 的 `versions[].version` 依序為 `0.2.0`、`0.10.0`、`0.1.0` | 取 target_version 選項；進入編輯後再改動該檔，不離開編輯 | 恰為 `0.2.0`、`0.10.0`、`0.1.0`（檔案順序，不排序）；改檔後選項不變，讀取次數為 1。正向對照：退出後重新進入編輯，選項為改動後的內容 |
+| F-14（守衛） | 逐案：(a) todolist 不存在；(b) 讀取拋出例外；(c) 內容不是合法 YAML；(d) `versions` 為空清單；(e) 圖中沒有 DomainBundle；(f) 尚無完成的輪次 | (a)～(d) 渲染 PROP `target_version`；(e)、(f) 渲染 SPEC `domain` | 各案該欄都是單行，可輸入並送出非空值，其他欄位的元件不變；送出空白時，(a)～(d) 寫入 `null`，(e)、(f) 不發出寫入且提示為 `fieldRequiredEmpty`。正向對照：F-11 |
+| F-15（守衛） | SPEC `domain: ghost` 不在選項內；PROP `target_version: "9.9.9"` 不在 todolist；SPEC `has_functional_requirements: maybe` | 進入編輯模式，不操作 | 三案提示格都是帶原值的 `fieldValueOutOfDomain`；兩個 `ReferencePicker` 觸發器顯示原值，單選鈕組沒有選中項；沒有發出寫入，檔案不變。正向對照：值在選項內時沒有該提示；選取一個選項後恰發出一次寫入 |
+
+F-12～F-14 的選項內容與可用性判定放 `test/unit/edit/field_options_source_test.dart`；該檔不得 import `lib/graph/`（§1.3），domain 值以字串清單餵入。F-11、F-15 與 F-14 的畫面呈現放 `test/unit/screens/node_detail/node_detail_edit_test.dart`。
 
 F-5～F-10 的落點與 F-1～F-4 相同（`field_input_mapping_test.dart`）；判定在畫面狀態層，不經元件（SPEC-004 4.44 `onSubmitted` 對空白照常呼叫，元件不判斷必填）。
 
@@ -562,13 +581,13 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 |----|----|----|
 | FR-01 | IT-E1、IT-E3、IT-E5 | G |
 | FR-02 | IT-E1-2、IT-E2 | S；G-7 |
-| FR-03 | IT-E2-4；IT-E7（1.1） | R；M、W（1.1） |
+| FR-03 | IT-E2-4；IT-E8；IT-E7（1.1） | R；M、W（1.1） |
 | FR-04 | IT-E4 | P |
 | FR-05 | IT-E6 | V；W-21、W-22、W-25、V-22（1.1） |
 | FR-06 | — | X |
 | FR-07 | — | L（1.1：L-13～L-18） |
 | FR-08 | IT-E2-1、IT-E2-2；IT-E7-2（1.1） | C（1.1：C-8～C-11） |
-| FR-09 | — | F（1.1：F-8～F-10） |
+| FR-09 | IT-E8 | F（1.1：F-8～F-10） |
 | NFR-01 | 量測（不斷言） | N |
 
 ### 4.2 驗收條件 ↔ 案例
@@ -625,6 +644,8 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 | FR-03 | #33 加入時目標子鍵為 block 序列且不含 → 整批阻擋（v1.11） | W-10 | domain unit |
 | FR-03 | #34 加入時目標子鍵為 block 序列且已含 → 不列入（v1.11） | W-11 | domain unit |
 | FR-03 | #35 `outputs` 非 map：清單移除阻擋；`null` 移除只寫 SPEC、加入阻擋（v1.11） | W-12 | domain unit |
+| FR-03 | #36 布林欄位寫不加引號的布林；字串欄位的 `false` 仍為字串（v1.16） | R-15；IT-E8-1、IT-E8-2 | domain unit；integration |
+| FR-03 | #37 布林欄位收到其他值 → `rewriteNotIsolated`、目標檔不變（v1.16） | R-16 | domain unit |
 | FR-03 | 約束：寫入後驗證只套正向檔（1.1，非驗收條目） | V-22 | domain unit |
 | FR-03 | 約束：反向檔的 M 取送出時步驟 1 的內容；只有正向檔的 M 更新（1.1，非驗收條目） | W-23、W-27 | domain unit |
 | FR-03 | 約束：反向檔路徑讀 Corpus 原始節點、不讀 Graph（v1.8，非驗收條目） | W-19；E-DEP-2 | domain unit；契約（靜態） |
@@ -648,6 +669,9 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 | FR-08 | #5 每列附所屬專案；切換專案後清單保留（v1.12） | C-7 | domain unit（`test/unit/edit/session_write_list_issued_test.dart`）；widget（`test/widget/screens/write_log_panel_test.dart`，`1.0.0-W3-553.17.1`） |
 | FR-09 | #1 1.0 欄位都有元件與值域來源 | F-1 | 畫面狀態層 unit |
 | FR-09 | #2 無機器定義的列舉以單行呈現 | F-2、F-3 | 畫面狀態層 unit |
+| FR-09 | #3 三個欄位的選取元件與選項內容、順序（v1.16） | F-11、F-12、F-13；IT-E8-1 | widget；unit；integration |
+| FR-09 | #4 每種來源不可用都退回單行且可送出（v1.16） | F-14 | unit；widget |
+| FR-09 | #5 目前值不在選項內：顯示原值與提示、不發出寫入（v1.16） | F-15 | widget |
 | FR-09 | 1.1 列：「自」為 1.1 的欄位回傳目標元件；PROP `outputs` 不可直接編輯；「自」為 1.2 以後者不可編輯（1.1，FR-09 無 1.1 驗收條目） | F-8、F-9、F-10 | 畫面狀態層 unit |
 | FR-09 | 約束：〈可否清空〉三類、trim 判定、非空不修剪、必填集合讀 `completeness_fields`（v1.4，非驗收條目） | F-5、F-6、F-7 | 畫面狀態層 unit；F-5、F-6 的畫面承載另有 widget 案例（`test/unit/screens/node_detail/node_detail_edit_test.dart`：非必填空白寫 `null`、必填空白不發出寫入且提示格為 `fieldRequiredEmpty`） |
 | NFR-01 | 驗證不阻擋下一次編輯 | N-1、N-2 | domain unit |
@@ -674,6 +698,9 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 | 驗證：新增問題 | 寫入後多一次提及；結束碼由非 2 變為 2 | V-5、V-8 | V-4、V-7 |
 | 驗證：未驗證不算通過，也不遮蔽新問題 | 結束碼 3；結束碼 3 加另一驗證器多一次提及 | V-23、V-24、IT-E6-4 | V-23 的對照、IT-E6-3 |
 | 值域不內建 | 值域來源全部回傳「無」 | F-3 | F-2 的對照 |
+| 布林欄位只收布林 | `yes`、`True`、空字串、`null` | R-16 | R-15 |
+| 選項來源不可用退回單行 | todolist 缺席、讀取失敗、解析失敗、零版本；無 DomainBundle、無完成輪次 | F-14 | F-11 |
+| 不在選項內不自動改值 | `ghost`、`9.9.9`、`maybe` | F-15 | F-15 的對照 |
 | 改寫隔離：清空不得移除鍵 | 改寫後少一個鍵 | R-14 | R-13 |
 | 必填空白擋下 | 必填欄位草稿 trim 後為空 | F-6 | F-5 |
 | 必填集合不內建 | `completeness_fields` 少一個鍵 | F-7 | F-6 |
@@ -729,7 +756,7 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 | 建議範圍 | 案例 | 前置 |
 |---|---|---|
 | 路徑型別 | P、IT-E4 | 無 |
-| 局部改寫與隔離檢查 | R-1～R-8、R-13、R-14 | Corpus 公開 `classifyFrontmatter`（已存在） |
+| 局部改寫與隔離檢查 | R-1～R-8、R-13～R-16 | Corpus 公開 `classifyFrontmatter`（已存在） |
 | 閘門、快照、原子寫入 | G、S、R-9～R-12、IT-E1、IT-E2、IT-E3、IT-E5、E-DEP-1 | 路徑型別；局部改寫；edit 的 git port（§6 第 2 項） |
 | 驗證器與 baseline | V、N、IT-E6 | 閘門 |
 | 日誌事件 | L | 閘門；SPEC-010 的 writer 與 `LogSink<E>`（`1.0.0-W3-553.2.2`、`.2.3`） |
@@ -740,6 +767,7 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 | 多檔整批閘門與回復（1.1） | W-20～W-28、V-22、L-13～L-18、IT-E7 | 寫入集合；閘門、快照、原子寫入（1.0） |
 | 多檔寫入的清單列法（1.1） | C-8～C-10 | 多檔整批閘門；畫面形式見 SPEC-004 4.51 |
 | 欄位輸入元件對照與可否清空 | F-1～F-7 | 553.3；表單元件的元件契約（SPEC-004）；`tracking_schema.json` 的 `completeness_fields` 讀取 |
+| 選取元件與選項來源（v0.14） | F-11～F-15、IT-E8 | 布林寫入（R-15、R-16）；欄位輸入元件對照 |
 
 ## 6. 待決與交接
 
@@ -770,3 +798,4 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 | 0.11 | 2026-11-14 | `1.0.0-W3-553.12`，對應 SPEC-009 v1.14（主控依規格內部一致性定案）：<br>- L-1 判準不改（集合相等），寫明比對對象是 FR-07 表中未標（1.1）的成員，1.1 build 由 L-15 接手；理由是 FR-07 表含 1.1 列，1.0 build 不含這些值。<br>- L-6 補操作 enum 與 rename 前重讀、rename 兩步的分界；L-8 補「沒有驗證器層的另一筆失敗事件」。<br>- 新增 L-19～L-25：`editModeDetermined`（含 `rev-parse` 失敗不另記）、`baselineMeasured`、baseline 失敗不在寫入後重記（守衛，附正向對照）、`baselineNotReady` 不帶 `error_source`、`baselineFailed` 與 `validationJobFailed`、`tempDeleteFailed`、`snapshotFailed` 三擇一的邊界。 |
 | 0.12 | 2026-11-19 | `1.0.0-W3-553.12` Phase 4：L 組涵蓋說明後補〈L-1 讀取規格檔的前提與已知限制〉，把主控 2026-11-14 施行的暫行規則（FR-07 表增減須與 `EditLogEvent` 同分支經閘門）固化於 L-1 的測試設計；不改任何案例。 |
 | 0.13 | 2026-12-31 | `D5W-0004`，對應 SPEC-009 v1.15（用戶裁定 2026-12-31，經主控 AUQ）：<br>- V-10、L-8、L-20、L-21 的「非預期結束碼」例子由 3 改為 4，V-10 寫明兩案各自的原因。<br>- 新增 V-23～V-27（結束碼 3 的歸類、不遮蔽、baseline 差集、問題集合接替、優先序）與 L-26（日誌）。<br>- IT-E6-2、IT-E6-3 的 fixture 改為帶 DomainBundle，新增 IT-E6-4；§2.6 補 DomainBundle 的形式與實測結束碼。<br>- §4.2 與違規樣本表各補一列。 |
+| 0.14 | 2026-12-31 | `D5W-0009`，對應 SPEC-009 v1.16：<br>- 新增 R-15、R-16（布林寫入）、F-11～F-15（三個欄位的元件、兩種選項來源、來源不可用、目前值不在選項內）、外圈 IT-E8（真實 App 改布林欄位）；§1.6 新增 `doc_bool`。<br>- F-1 的值域來源改為全部無機器定義，PROP `status`、EVT `category` 的預期改為單行；F-3 排除布林欄位 `has_functional_requirements`。<br>- §4.1、§4.2、§4.3、§5 同步。 |
