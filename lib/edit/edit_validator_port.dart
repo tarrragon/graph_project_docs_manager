@@ -9,6 +9,7 @@ import 'dart:io';
 
 import 'package:graph_project_docs_manager/edit/edit_git_runner.dart'
     show EditTimer;
+import 'package:graph_project_docs_manager/edit/edit_validator_search_path.dart';
 import 'package:graph_project_docs_manager/edit/validation_baseline.dart';
 import 'package:graph_project_docs_manager/edit/write_result.dart';
 
@@ -57,14 +58,22 @@ abstract interface class EditValidatorPort {
 
 /// 以 `dart:io` [Process] 實作：在工作區根執行 `doc validate <id>` 或
 /// `doc uc verify <路徑>`。
+///
+/// [executable] 依 [validatorSearchPath] 解析成絕對路徑後啟動，子行程的
+/// `PATH` 用同一份。[environment] 未注入時取自 [Platform.environment]，
+/// [homeDirectory] 未注入時取自該環境的 `HOME`。
 class IoEditValidatorPort implements EditValidatorPort {
   const IoEditValidatorPort({
     required this.workingDirectory,
     this.executable = 'doc',
+    this.environment,
+    this.homeDirectory,
   });
 
   final String workingDirectory;
   final String executable;
+  final Map<String, String>? environment;
+  final String? homeDirectory;
 
   @override
   Future<EditValidatorCall> start(EditValidatorInvocation invocation) async {
@@ -72,11 +81,22 @@ class IoEditValidatorPort implements EditValidatorPort {
       ValidatorTool.docValidate => ['validate', invocation.target],
       ValidatorTool.ucVerify => ['uc', 'verify', invocation.target],
     };
+    final appEnvironment = environment ?? Platform.environment;
+    final searchPath = validatorSearchPath(
+      environment: appEnvironment,
+      homeDirectory: homeDirectory ?? appEnvironment['HOME'],
+    );
+    final resolved = resolveExecutable(executable, searchPath);
+    if (resolved == null) {
+      throw EditValidatorLaunchException('搜尋路徑中找不到 $executable');
+    }
     try {
       final process = await Process.start(
-        executable,
+        resolved,
         arguments,
         workingDirectory: workingDirectory,
+        environment: {...appEnvironment, 'PATH': searchPath.join(':')},
+        includeParentEnvironment: false,
       );
       return _IoValidatorCall(process);
     } on ProcessException catch (error) {
