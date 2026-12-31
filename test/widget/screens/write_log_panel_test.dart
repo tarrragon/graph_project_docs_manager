@@ -4,6 +4,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -18,6 +19,8 @@ import 'package:graph_project_docs_manager/app/router.dart';
 import 'package:graph_project_docs_manager/app/write_list_providers.dart';
 import 'package:graph_project_docs_manager/components/components.dart';
 import 'package:graph_project_docs_manager/edit/edit_session.dart';
+import 'package:graph_project_docs_manager/edit/edit_workspace.dart';
+import 'package:graph_project_docs_manager/edit/workspace_relative_path.dart';
 import 'package:graph_project_docs_manager/l10n/app_localizations_zh.dart';
 import 'package:graph_project_docs_manager/screens/write_log/write_log_panel.dart';
 import 'package:graph_project_docs_manager/edit/edit_file_port.dart';
@@ -27,6 +30,8 @@ import 'package:graph_project_docs_manager/workspace/workspace_types.dart';
 
 import '../../helpers/helpers.dart';
 import '../../helpers/spec009/edit_gate_harness.dart';
+import '../../helpers/spec009/fake_edit_file_port.dart';
+import '../../helpers/spec009/fake_edit_git_port.dart';
 import '../../helpers/spec009/fake_validator_port.dart';
 import '../../helpers/spec009/frontmatter_fixtures.dart';
 
@@ -57,6 +62,7 @@ Future<(ProviderContainer, EditHarness, EditSession)> _pumpOpen(
     child: const _Host(),
     overrides: [
       editWorkspaceProvider.overrideWith((ref) async => h.workspace),
+      sessionWriteListProvider.overrideWithValue(h.workspace.writeList),
       writeListNodeIdByPathProvider.overrideWithValue(nodeIds),
       writeLogOpenProvider.overrideWithInitial((_) => true),
       currentWorkspaceStateProvider.overrideWithInitial(
@@ -301,6 +307,77 @@ void main() {
     expect(find.text(_l10n.writeResultWritten), findsOneWidget);
   });
 
+  testWidgets('#62 真實 editWorkspaceProvider 切換：A 列保留不可點，B 新列可點', (
+    tester,
+  ) async {
+    String newRoot() {
+      final dir = Directory.systemTemp.createTempSync('write_panel_switch_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      return dir.resolveSymbolicLinksSync();
+    }
+
+    final rootA = newRoot();
+    final rootB = newRoot();
+    final files = FakeEditFilePort();
+    for (final root in [rootA, rootB]) {
+      Directory('$root/docs/spec/x').createSync(recursive: true);
+      files.files['$root/$targetRelative'] = fixtureBytes(docPlainText);
+    }
+    final container = await pumpHarness(
+      tester,
+      child: const _Host(),
+      overrides: [
+        editGitPortProvider.overrideWithValue(
+          FakeEditGitPort.repo(head: fixtureBytes(docPlainText)),
+        ),
+        editFilePortProvider.overrideWithValue(files),
+        editValidatorPortProvider.overrideWithValue(FakeValidatorPort()),
+        writeListNodeIdByPathProvider.overrideWithValue({
+          targetRelative: 'SPEC-900',
+        }),
+        writeLogOpenProvider.overrideWithInitial((_) => true),
+        currentWorkspaceStateProvider.overrideWithInitial(
+          (_) => WorkspaceReady(rootA),
+        ),
+      ],
+    );
+
+    Future<void> writeIn(String root) async {
+      container.read(currentWorkspaceStateProvider.notifier).state =
+          WorkspaceReady(root);
+      await tester.runAsync(() async {
+        final workspace = (await container.read(editWorkspaceProvider.future))!;
+        final path = WorkspaceRelativePath.from(root, targetRelative)!;
+        final started = await workspace.beginEditing(path) as EditingStarted;
+        await started.session.writeField(field: 'title', newValue: 'x');
+        await started.session.validationIdle;
+      });
+      // 排掉 build 期在假時鐘建立的 git 逾時計時器。
+      await tester.pump(const Duration(minutes: 1));
+    }
+
+    await writeIn(rootA);
+    expect(
+      find.byKey(const Key('action-writeLog-goto-node-0')),
+      findsOneWidget,
+    );
+
+    await writeIn(rootB);
+
+    expect(find.byType(WriteLogRow), findsNWidgets(2));
+    expect(
+      find.text(_l10n.writeLogProjectLabel(folderNameOf(rootA))),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('action-writeLog-goto-node-0')), findsNothing);
+    expect(
+      find.byKey(const Key('action-writeLog-goto-node-1')),
+      findsOneWidget,
+    );
+  });
+
+  // 下一案固定覆寫 editWorkspaceProvider、只換工作區狀態，不涵蓋重建後的清單；
+  // 重建由上一案的真實 provider 覆蓋。
   testWidgets('#62 每列附所屬專案名稱；切換專案後保留，非目前專案列的路徑不可點', (tester) async {
     final (container, h, session) = await _pumpOpen(
       tester,

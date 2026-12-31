@@ -14,6 +14,7 @@ import 'package:graph_project_docs_manager/edit/edit_validator_port.dart';
 import 'package:graph_project_docs_manager/edit/edit_workspace.dart';
 import 'package:graph_project_docs_manager/edit/field_domain_source.dart';
 import 'package:graph_project_docs_manager/edit/field_options_source.dart';
+import 'package:graph_project_docs_manager/edit/session_write_list.dart';
 import 'package:graph_project_docs_manager/graph/graph_built_event.dart';
 import 'package:graph_project_docs_manager/edit/type_table_field_domain_source.dart';
 import 'package:graph_project_docs_manager/workspace/current_workspace_provider.dart';
@@ -56,6 +57,12 @@ final domainOptionsProvider = Provider<List<String>?>((ref) {
   return domainOptionsFrom(resolver.bundleIds.map(resolver.domainOf).nonNulls);
 });
 
+/// 本 App session 唯一的寫入清單（SPEC-009 FR-08）。不 watch 工作區，切換或
+/// 重新開啟專案時沿用同一份（SPEC-001 §12〈切換專案〉）。
+final sessionWriteListProvider = Provider<SessionWriteList>(
+  (ref) => SessionWriteList(),
+);
+
 /// 目前工作區的 EditWorkspace；工作區未就緒時為 null。工作區換路徑即重建。
 final editWorkspaceProvider = FutureProvider<EditWorkspace?>((ref) async {
   final workspace = ref.watch(currentWorkspaceStateProvider);
@@ -65,6 +72,7 @@ final editWorkspaceProvider = FutureProvider<EditWorkspace?>((ref) async {
     git: ref.watch(editGitPortProvider),
     files: ref.watch(editFilePortProvider),
     validator: ref.watch(editValidatorPortProvider),
+    writeList: ref.watch(sessionWriteListProvider),
   );
 });
 

@@ -557,6 +557,7 @@ void _registerWriteLogTests() {
       tester,
       overrides: [
         editWorkspaceProvider.overrideWith((ref) async => h.workspace),
+        sessionWriteListProvider.overrideWithValue(h.workspace.writeList),
       ],
       onReady: (c) => container = c,
     );

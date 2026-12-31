@@ -63,8 +63,11 @@ class EditWorkspace {
   /// 本 App session 的寫入清單（SPEC-009 FR-08）。
   SessionWriteList get writeList => _context.writeList;
 
+  /// [writeList] 由呼叫端提供時沿用（App session 範圍，SPEC-001 §12〈切換
+  /// 專案〉）；省略時建立只屬於本工作區的清單。
   static Future<EditWorkspace> open({
     required String root,
+    SessionWriteList? writeList,
     required EditGitPort git,
     required EditFilePort files,
     EditTimer? timer,
@@ -87,7 +90,7 @@ class EditWorkspace {
         git: runner,
         now: now ?? DateTime.now,
         rewriter: rewriter ?? rewriteFrontmatterField,
-        writeList: SessionWriteList(),
+        writeList: writeList ?? SessionWriteList(),
         workspaceRoot: root,
         validator: validator == null
             ? null
