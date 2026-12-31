@@ -4,7 +4,7 @@ title: "SPEC-009 Phase 2 紅燈測試規格"
 type: test-design
 status: draft
 source_spec: SPEC-009
-spec_version: "1.16"
+spec_version: "1.17"
 ticket: 1.0.0-W3-553.4
 created: "2026-11-10"
 updated: "2026-12-31"
@@ -373,6 +373,16 @@ Mock 只替換外部世界（檔案系統、git、doc CLI、Corpus 的解析完�
 
 V-23～V-27 對應 SPEC-009 v1.15 FR-05〈結束碼 3：未驗證〉。
 
+SPEC-009 v1.17 新增案例：
+
+| # | Given | When | Then |
+|---|---|---|---|
+| V-28 | App 環境的 `PATH` 為 `/usr/bin:/bin:/usr/sbin:/sbin`；暫存家目錄的 `.local/bin` 放可執行的假 `doc`，其內容再呼叫同目錄的假 `uv` | 以真實 `IoEditValidatorPort` 啟動驗證 | 行程成功啟動並回傳假 `uv` 給的結束碼與輸出。正向對照：同一設定而 `.local/bin` 沒有 `doc`，擲出啟動例外，驗證為 `unavailable(executableMissing)` |
+| V-29（守衛） | App 的 `PATH` 前段與使用者安裝目錄各有一個假 `doc`，輸出不同；另一案 `PATH` 已含 `~/.local/bin` | 組出搜尋路徑並啟動驗證 | 用的是 App 原有 `PATH` 的那一個；`~/.local/bin` 在搜尋路徑中只出現一次 |
+| F-16 | `FakeValidatorPort` 逐次可控；編輯中的文件有 `title`、`owner` 兩欄 | (a) 寫 `title`，驗證完成為 `passed`，再寫 `owner`，驗證為 `failed`；(b) 寫 `title` 後驗證未完成即寫 `owner`，再依序完成兩次驗證，結果分別為 `failed`、`passed` | 兩案的兩欄各顯示自己的終態；(a) `owner` 寫入與驗證期間 `title` 一直是驗證通過；(b) 第一個結果只出現在 `title` |
+
+V-28、V-29 放 `test/unit/edit/edit_validator_search_path_test.dart`，使用真實暫存目錄與真實行程，家目錄與環境變數由參數注入。F-16 放 `test/unit/screens/node_detail/node_detail_edit_test.dart`。
+
 FR-05 驗收第 1 條由 V-1～V-3（1.1 起含 V-3b）涵蓋；第 2 條由 V-5、V-12 與 IT-E6-1 涵蓋；第 3 條由 V-4 與 IT-E6-2 涵蓋；第 4 條由 V-6 涵蓋；第 5 條由 V-7、V-8 涵蓋；第 6 條由 V-9、V-10、V-16 涵蓋；第 7 條（驗證子行程逾時，v1.2）由 V-15、V-17、V-18 涵蓋；第 8、9 條由 V-19～V-21 涵蓋；第 10 條由 V-23、V-24 與 IT-E6-1、IT-E6-4 涵蓋；第 11 條由 V-25、V-26 與 L-26 涵蓋。V-22 的測試檔為 `test/unit/edit/multi_file_write_test.dart`（與 W 群組同檔，1.1）。
 
 ### X 外部改動的發現時點（FR-06）
@@ -657,6 +667,8 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 | FR-05 | #1～#7（#7 為 v1.2 驗證逾時） | 見 V 群組末段 | domain unit；integration |
 | FR-05 | 〈baseline 與寫入的先後〉：baseline 未完成即寫入 → `unavailable(baselineNotReady)`，該次寫入後的問題集合成為下一次 baseline；寫入後驗證 `unavailable` 時保留原 baseline；沒有可用 baseline 時以第一個取得的寫入後問題集合為下一次 baseline（v1.7） | V-19、V-20、V-21；IT-E6-1 改為先等 baseline | domain unit；integration |
 | FR-05 | #10、#11〈結束碼 3：未驗證〉（v1.15） | V-23～V-27、L-26；IT-E6-1、IT-E6-4 | domain unit；integration |
+| FR-05 | #12 使用者目錄的 `doc`、`uv` 找得到；全部目錄都沒有時為 `executableMissing`（v1.17） | V-28、V-29 | unit（真實行程） |
+| FR-05 | #13 連續寫入兩欄各得自己的驗證終態（v1.17） | F-16 | widget |
 | FR-06 | #1 EVT-CORPUS-001 到達、重讀內容與 M 不同 → 外部已改預警（含重讀得 `notFound`，v1.3） | X-1、X-8、X-9 | domain unit（application 層）；widget（畫面層預警橫幅與轉換，`1.0.0-W3-553.16`：`test/unit/screens/node_detail/node_detail_edit_test.dart`） |
 | FR-06 | #2 EVT-CORPUS-001 到達、內容與 M 相同時狀態不變（v1.3） | X-2 | domain unit（application 層）；widget（同上檔） |
 | FR-06 | #3 EVT-CORPUS-001 未到達仍判 `externallyModified` | X-5 | domain unit |
@@ -799,3 +811,4 @@ FR-03 驗收 #19 由 W-21、W-28；#20 由 W-24；#21 由 W-25；#22 由 W-20 �
 | 0.12 | 2026-11-19 | `1.0.0-W3-553.12` Phase 4：L 組涵蓋說明後補〈L-1 讀取規格檔的前提與已知限制〉，把主控 2026-11-14 施行的暫行規則（FR-07 表增減須與 `EditLogEvent` 同分支經閘門）固化於 L-1 的測試設計；不改任何案例。 |
 | 0.13 | 2026-12-31 | `D5W-0004`，對應 SPEC-009 v1.15（用戶裁定 2026-12-31，經主控 AUQ）：<br>- V-10、L-8、L-20、L-21 的「非預期結束碼」例子由 3 改為 4，V-10 寫明兩案各自的原因。<br>- 新增 V-23～V-27（結束碼 3 的歸類、不遮蔽、baseline 差集、問題集合接替、優先序）與 L-26（日誌）。<br>- IT-E6-2、IT-E6-3 的 fixture 改為帶 DomainBundle，新增 IT-E6-4；§2.6 補 DomainBundle 的形式與實測結束碼。<br>- §4.2 與違規樣本表各補一列。 |
 | 0.14 | 2026-12-31 | `D5W-0009`，對應 SPEC-009 v1.16：<br>- 新增 R-15、R-16（布林寫入）、F-11～F-15（三個欄位的元件、兩種選項來源、來源不可用、目前值不在選項內）、外圈 IT-E8（真實 App 改布林欄位）；§1.6 新增 `doc_bool`。<br>- F-1 的值域來源改為全部無機器定義，PROP `status`、EVT `category` 的預期改為單行；F-3 排除布林欄位 `has_functional_requirements`。<br>- §4.1、§4.2、§4.3、§5 同步。 |
+| 0.15 | 2026-12-31 | `D5W-0016`、`D5W-0017`，對應 SPEC-009 v1.17：新增 V-28、V-29（驗證子行程的搜尋路徑）與 F-16（連續寫入兩欄的驗證狀態歸屬）；§4.2 補 FR-05 #12、#13。 |

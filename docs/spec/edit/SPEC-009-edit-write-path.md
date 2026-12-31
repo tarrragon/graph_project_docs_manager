@@ -5,7 +5,7 @@ status: draft
 source_proposal: PROP-007
 created: "2026-11-10"
 updated: "2026-12-31"
-version: "1.16"
+version: "1.17"
 owner: L54-main
 has_functional_requirements: true
 
@@ -434,6 +434,9 @@ depends_on_domains: [workspace, schema, corpus, observability]
 - **驗證子行程逾時 30 秒**（用戶裁定 2026-11-11，`1.0.0-W3-676`）：baseline 與寫入後驗證的每一個 CLI 子行程（`doc validate`、`doc uc verify`）各自計時，自子行程啟動起算，超過 30 秒即終止該子行程，該次驗證為 `unavailable(timedOut)`。baseline 逾時時依上一條「baseline 為 `unavailable`」規則，該次編輯期間的驗證皆為 `unavailable`；放棄並重讀時重跑 baseline。
   - 理由：CLI 本身約 0.35＋0.52 秒（NFR-01），經 `uv run` 另加行程啟動，`uv` 第一次執行可能要先建立環境，可達數秒以上。驗證不阻擋輸入（NFR-01），逾時設長的成本低；設短則第一次執行就可能誤報無法驗證，而 baseline 誤報會使整次編輯的驗證皆無法判定。
   - 驗證逾時不影響寫入結果：寫入已受理為 `written`，檔案不回滾（同驗證失敗）。
+- **驗證子行程的搜尋路徑**（v1.17）：啟動驗證器時，`PATH` 由 App 自己的 `PATH` 加上常見的使用者安裝目錄組成，依序為 `~/.local/bin`、`~/.cargo/bin`、`/opt/homebrew/bin`、`/usr/local/bin`。App 原有的目錄排在前面，重複的不再加入。`doc` 依這份搜尋路徑解析成絕對路徑後啟動，子行程的環境也用同一份 `PATH`，因為 `doc` 的 shim 還要找到 `uv`。全部目錄都找不到時才是 `executableMissing`。
+  - 理由：從 Finder 或 Dock 開啟的 App，`PATH` 只有 `/usr/bin:/bin:/usr/sbin:/sbin`（量測環境：作者本機 macOS，2026-12-31，由 launchd 啟動的 GUI 行程），而 `doc` 與 `uv` 裝在 `~/.local/bin`。不補路徑時，一般開啟方式下驗證一律無法執行。
+- **驗證狀態歸屬於該次寫入的欄位**（v1.17）：`ValidationStatus` 的每次變化都標明是哪一次寫入，畫面只更新該次寫入的欄位。後一欄開始寫入或驗證時，前一欄已得的終態不變；前一欄驗證尚未完成時，其終態仍回到前一欄。
 
 **驗收標準**：
 
@@ -448,6 +451,8 @@ depends_on_domains: [workspace, schema, corpus, observability]
 - [ ] 寫入後量測失敗而為 `unavailable` 時保留原 baseline；沒有可用 baseline 時，第一個取得的寫入後問題集合成為下一次寫入的 baseline（v1.7）
 - [ ] 寫入後任一驗證器結束碼為 3 且沒有新增問題時，為 `unavailable(noApplicableChecks)`、不為 `passed`；另一驗證器有新增問題時為 `failed`，新增問題數不受 3 影響（v1.15）
 - [ ] baseline 結束碼為 3 時 baseline 為 `ready`：寫入後為 1 時全部問題計為新增，為 2 時計 1 個新增；驗證為 `noApplicableChecks` 的寫入，其問題集合成為下一次寫入的 baseline（v1.15）
+- [ ] App 的 `PATH` 只有 `/usr/bin:/bin:/usr/sbin:/sbin` 而 `doc`、`uv` 裝在使用者目錄時，驗證仍能執行；所有搜尋目錄都沒有 `doc` 時為 `unavailable(executableMissing)`（v1.17）
+- [ ] 連續寫入兩個欄位：兩欄各自得到自己的驗證終態，前一欄不會退回 `running`，也不會收到後一欄的結果；兩次寫入間隔短於驗證時間時也成立（v1.17）
 
 ---
 
@@ -722,9 +727,9 @@ Ticket 欄位（1.2 起，經 ticket CLI；處於 ticket CLI 定義的終態時�
 | 項目 | 值 |
 |------|-----|
 | 類型 | 效能 |
-| 指標 | 寫入受理延遲（不含驗證）：1.0 實作時量測後填入本欄。驗證以獨立狀態呈現，不阻擋下一次編輯 |
+| 指標 | 寫入受理延遲（不含驗證）：28～50 毫秒。驗證以獨立狀態呈現，不阻擋下一次編輯 |
 
-**描述**：CLI 本身的延遲量級為 `doc validate` 0.35 秒、`doc uc verify` 0.52 秒（量測環境：作者本機 macOS，2026-11-10，經 cwd-resolving shim）。從 App 內經 `uv run` 呼叫多一層行程啟動，延遲於 1.0 實作時量測並記入本節（PROP-007〈已驗證 vs 未驗證〉）。
+**描述**：CLI 本身的延遲量級為 `doc validate` 0.35 秒、`doc uc verify` 0.52 秒（量測環境：作者本機 macOS，2026-11-10，經 cwd-resolving shim）。從 App 內量測（v1.17）：受理延遲為 `writeIssued` 到 `writeAccepted`，五次為 34、36、50、28、40 毫秒；寫入後驗證為 `writeAccepted` 到 `validationCompleted`（`doc validate` 與 `doc uc verify` 合計），五次為 253、258、266、463、337 毫秒。量測環境：作者本機 macOS，2026-12-31，除錯版 App，本 repo 複本，數值取自 `app.jsonl`。樣本少，只代表量級，不作為效能門檻。
 
 ---
 
@@ -778,3 +783,4 @@ Ticket 欄位（1.2 起，經 ticket CLI；處於 ticket CLI 定義的終態時�
 | 1.14 | 2026-11-14 | `1.0.0-W3-553.12`（執行期澄清，主控依規格內部一致性定案，不經用戶）。553.12 派發前比對發現，553.2.3.4.1 遷移日誌時新增的 14 個 `EditLogEvent` 值不在本表上，其中幾個與本表事件語意重疊，會造成一次失敗記兩筆。主控裁定：(a) L-1 維持事件集合與本表相等，以補表處理；(b) 一次失敗由語意層記錄，下層不重記。<br>**FR-01**<br>- 〈`git` 子行程逾時 5 秒〉補 `git rev-parse`：逾時視同 `git` 無法執行，工作區進入唯讀降級。這是對齊現況的澄清，`edit_git_runner` 對 `rev-parse` 本來就套用同一個 5 秒逾時，原文漏列。<br>**FR-07**<br>- 事件表新增 `editModeDetermined`、`baselineMeasured`、`baselineFailed`、`validationJobFailed`、`tempDeleteFailed` 五列；`editModeDetermined` 的唯讀原因 `notGit`、`gitMissing` 分別對應 FR-01 的「工作區不是 git repo」「`git` 無法執行」。<br>- `readIoFailed`、`writeIoFailed` 的 fields 補「操作」（FR-05 `IoFailure` 的操作 enum）。<br>- `validationCompleted(unavailable)` 只在寫入後量測本身失敗時帶 `external_process`；沿用 baseline 原因與 `baselineNotReady` 不帶。<br>- 約束條件新增：由語意層記錄、下層不重記（含 `rev-parse` 與 `git show` 失敗的記法）；`snapshotFailed` 三擇一的判定（結束碼 0 但輸出不合法記結束碼，執行期例外記 `executableMissing`）；`readIoFailed` 與 `writeIoFailed` 的分界；`tempDeleteFailed` 是獨立失敗；`baselineFailed`、`validationJobFailed` 歸 `internal`。<br>- 下層事件 `gitLaunchFailed`、`gitTimedOut`、`gitRunFailed`、`validatorLaunchFailed`、`validatorTimedOut`、`validatorRunFailed` 移除；`ioFailed` 拆為 `readIoFailed`、`writeIoFailed`；`beginEditingReadFailed` 併入 `readIoFailed`；`rewriteNotIsolated` 事件改為 `writeBlocked(rewriteNotIsolated)`（warning） |
 | 1.15 | 2026-12-31 | `D5W-0004`（用戶裁定 2026-12-31，經主控 AUQ）。框架 4.0.0 的 `doc validate` 在適用檢查全部略過時回 3，原條文只定義 0、1、2，App 因此顯示非預期結束碼，也遮蔽 `doc uc verify` 的結果。<br>**FR-05**<br>- 新增原因 `noApplicableChecks` 與〈結束碼 3：未驗證〉：歸類、判定順序、baseline 為 3 時的差集。<br>- 〈baseline 與寫入的先後〉的「保留原 baseline」限定為量測失敗；`noApplicableChecks` 的問題集合照常接替 baseline。<br>- 驗收補 2 條，1 條同步措辭。<br>**FR-07**<br>- `noApplicableChecks` 記原因 enum，不帶 `error_source` 與結束碼；baseline 為 3 時 `baselineMeasured` 為 `ready`。事件表不變。<br>**錯誤處理**<br>- 補一列 |
 | 1.16 | 2026-12-31 | `D5W-0009`（用戶裁定 2026-12-31，經主控 AUQ：SPEC domain、SPEC has_functional_requirements、PROP target_version 在 1.0 補做選取元件；PROP status、EVT category 維持單行，等上游匯出值域。其餘由主控依規格內部一致性定案）。<br>**FR-03**<br>- 新增〈純量值的寫法〉：布林欄位寫不加引號的 `true` 或 `false`，其他值不寫入；其他欄位維持雙引號純量。<br>- 驗收補 2 條。<br>**FR-09**<br>- 新增〈選項來源與來源不可用時的行為〉：五個欄位的現行元件、選項來源、來源不可用時退回單行，以及目前值不在選項內的行為。<br>- 〈值域來源〉寫明「機器定義」指已匯出到 `tracking_schema.json`。<br>- PROP status、EVT category 的現行元件改為單行；status 兩列的值域來源改為 `DOC_STATUSES_BY_TYPE`（`VALID_STATUSES` 已不存在，CLI 與範本的矛盾在框架 4.0.0 已解決）。<br>- 〈可否清空〉第三類改名為「不提供清空」，補以文字呈現時的行為。<br>- 約束條件更新 `doc validate` 的檢查範圍。<br>- 驗收補 3 條 |
+| 1.17 | 2026-12-31 | `D5W-0016`、`D5W-0017`（發版前檢討審查發現，主控讀碼與量測確認；執行期澄清，不經用戶）。<br>**FR-05**<br>- 新增〈驗證子行程的搜尋路徑〉：從 Finder 或 Dock 開啟的 App 找不到 `doc` 與 `uv`，驗證一律無法執行。<br>- 新增〈驗證狀態歸屬於該次寫入的欄位〉：連續寫入兩欄時，前一欄會退回驗證中而不再更新。<br>- 驗收補 2 條。<br>**NFR-01**<br>- 填入寫入受理與驗證的實測延遲 |
