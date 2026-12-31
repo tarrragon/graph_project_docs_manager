@@ -21,6 +21,7 @@ import 'package:graph_project_docs_manager/corpus/parse_outcome.dart';
 import 'package:graph_project_docs_manager/edit/edit_file_port.dart';
 import 'package:graph_project_docs_manager/edit/edit_session.dart';
 import 'package:graph_project_docs_manager/edit/edit_workspace.dart';
+import 'package:graph_project_docs_manager/edit/field_options_source.dart';
 import 'package:graph_project_docs_manager/edit/workspace_relative_path.dart';
 import 'package:graph_project_docs_manager/edit/write_result.dart';
 import 'package:graph_project_docs_manager/state/state_holder.dart';
@@ -46,6 +47,17 @@ final nodeDetailEditReadFailedProvider = stateHolderProvider<String?>(
 /// 完成後、下一輪掃描完成前，meta 列以受理值顯示的欄位（節點 id → 欄位 → 值）。
 final nodeDetailAcceptedValuesProvider =
     stateHolderProvider<Map<String, Map<String, String>>>((ref) => const {});
+
+/// target_version 的選項；進入編輯時讀取一次，null 代表來源不可用。
+final nodeDetailTargetVersionOptionsProvider =
+    stateHolderProvider<List<String>?>((ref) => null);
+
+/// [field] 在 [bytes] 的 frontmatter 中解析後的值（保留型別）；缺鍵、null 或
+/// 解析失敗回傳 null。
+Object? frontmatterValueOf(Uint8List bytes, String field) {
+  final outcome = classifyFrontmatter(bytes);
+  return outcome is Available ? outcome.frontmatter[field] : null;
+}
 
 /// 工作區相對路徑對應的編輯欄位鍵（FR-09 表列序）。
 List<String> editableFieldKeysFor(String nodeType) => [
@@ -153,9 +165,23 @@ class NodeDetailEditNotifier extends Notifier<NodeDetailEditState?> {
             ? NodeDetailEditBeginResult.missing
             : NodeDetailEditBeginResult.readFailed;
       case EditingStarted(:final session):
+        await _loadOptions(nodeType);
         _start(session, path, nodeId, nodeType);
         return NodeDetailEditBeginResult.started;
     }
+  }
+
+  /// 只有含 target_version 的節點型別才讀 todolist（FR-09）。
+  Future<void> _loadOptions(String nodeType) async {
+    final root = ref.read(currentWorkspaceStateProvider);
+    final needed = editableFieldKeysFor(nodeType).contains('target_version');
+    final options = needed && root is WorkspaceReady
+        ? await readTargetVersionOptions(
+            ref.read(editFilePortProvider),
+            root.path,
+          )
+        : null;
+    ref.read(nodeDetailTargetVersionOptionsProvider.notifier).state = options;
   }
 
   void _start(
@@ -216,6 +242,7 @@ class NodeDetailEditNotifier extends Notifier<NodeDetailEditState?> {
     final result = await editing.session.writeField(
       field: field,
       newValue: value,
+      booleanField: isBooleanField(editing.nodeType, field),
     );
     final now = state;
     if (now == null || !identical(now.session, editing.session)) return;

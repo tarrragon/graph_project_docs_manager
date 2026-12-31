@@ -15,6 +15,8 @@ import 'package:graph_project_docs_manager/components/app_shell.dart'
 import 'package:graph_project_docs_manager/edit/edit_validator_port.dart';
 import 'package:graph_project_docs_manager/edit/edit_workspace.dart';
 import 'package:graph_project_docs_manager/edit/workspace_relative_path.dart';
+import 'package:graph_project_docs_manager/graph/domain_name_resolver.dart';
+import 'package:graph_project_docs_manager/graph/graph_built_event.dart';
 import 'package:graph_project_docs_manager/schema/type_table.dart';
 import 'package:graph_project_docs_manager/workspace/current_workspace_provider.dart';
 import 'package:graph_project_docs_manager/workspace/workspace_types.dart';
@@ -112,6 +114,33 @@ void main() {
       expect(c.read(fieldDomainSourceProvider).completenessFields('SPEC'), {
         'title',
       });
+    });
+  });
+
+  group('domainOptionsProvider（FR-09）', () {
+    test('無完成輪次：null', () {
+      final c = _container(FakeEditGitPort.repo());
+      expect(c.read(domainOptionsProvider), isNull);
+    });
+
+    test('取該輪圖中 DomainBundle 的 domain，去重、字典序', () {
+      final round = fakeRound(
+        event: GraphBuiltEvent(
+          nodes: const [],
+          edges: const [],
+          graphDefects: const [],
+          totalReferences: 0,
+          resolvedCount: 0,
+          domainResolver: DomainNameResolver.fromDeclarations([
+            ('D-1', 'ui'),
+            ('D-2', 'edit'),
+            ('D-3', 'ui'),
+            ('D-4', null),
+          ]),
+        ),
+      );
+      final c = _container(FakeEditGitPort.repo(), round: round);
+      expect(c.read(domainOptionsProvider), ['edit', 'ui']);
     });
   });
 

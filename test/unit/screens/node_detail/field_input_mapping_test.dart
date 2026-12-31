@@ -111,11 +111,31 @@ void main() {
     test('值域來源全部回傳無 -> 沒有下拉或單選鈕組', () {
       final source = _FakeSource();
       for (final key in editableInOneZeroFields()) {
+        // 布林欄位的兩個選項是型別的值，不是值域表。
+        if (key == 'SPEC.has_functional_requirements') continue;
         final parts = key.split('.');
         final element = inputElementFor(parts[0], parts[1], source);
         expect(element, isNot(FieldInputElement.dropdown), reason: key);
         expect(element, isNot(FieldInputElement.radioGroup), reason: key);
       }
+    });
+  });
+
+  group('布林欄位（FR-03〈純量值的寫法〉）', () {
+    test('值域來源回傳無時仍為單選鈕組', () {
+      expect(
+        inputElementFor('SPEC', 'has_functional_requirements', _FakeSource()),
+        FieldInputElement.radioGroup,
+      );
+    });
+    test('只有 SPEC has_functional_requirements 標為布林', () {
+      expect(
+        [
+          for (final key in editableInOneZeroFields())
+            if (isBooleanField(key.split('.')[0], key.split('.')[1])) key,
+        ],
+        ['SPEC.has_functional_requirements'],
+      );
     });
   });
 
