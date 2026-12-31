@@ -58,6 +58,19 @@ const String docBlockFoldedText =
     '---\n'
     '內文';
 
+/// `doc_bool`：SPEC 型 frontmatter，布林值不加引號且後接行內註解。
+const String docBoolText =
+    '---\n'
+    'id: SPEC-900\n'
+    'title: "標題"\n'
+    'status: draft\n'
+    'owner: someone\n'
+    'domain: x\n'
+    'has_functional_requirements: true  # 行內註解\n'
+    'updated: 2026-11-02\n'
+    '---\n'
+    '內文';
+
 /// 兩個不在 `docs/app-use-cases.md` 白名單、彼此不同的 UC 編號
 /// （test-design §1.4）。
 /// 字面值以串接寫出，避免被 UC 引用掃描判為使用。

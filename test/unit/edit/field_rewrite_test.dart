@@ -5,15 +5,32 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:graph_project_docs_manager/corpus/frontmatter_classifier.dart';
 import 'package:graph_project_docs_manager/corpus/parse_outcome.dart';
 import 'package:graph_project_docs_manager/edit/field_rewrite.dart';
+import 'package:graph_project_docs_manager/edit/write_result.dart';
 
+import '../../helpers/spec009/edit_gate_harness.dart';
 import '../../helpers/spec009/frontmatter_fixtures.dart';
 
 /// 需求：[SPEC-009 FR-03] 局部改寫與改寫隔離檢查（test-design §3 R-1～R-8、
-/// R-13、R-14）。時鐘固定為 2026-11-10。
+/// R-13～R-16）。時鐘固定為 2026-11-10。
 final DateTime _today = DateTime(2026, 11, 10);
 const String _newTitle = '"新標題"';
 const Set<String> _titleAllowed = {'title', 'updated'};
 const Set<String> _clearAllowed = {'target_version', 'updated'};
+const String _boolKey = 'has_functional_requirements';
+
+FieldRewriteResult _tryRewriteBool(String text, String? value) =>
+    rewriteFrontmatterField(
+      original: fixtureBytes(text),
+      field: _boolKey,
+      newValue: value,
+      today: _today,
+      booleanField: true,
+    );
+
+/// 預期的改寫結果：只有布林值與 `updated` 兩處改變。
+String _expectedBool(String literal) => docBoolText
+    .replaceFirst('$_boolKey: true', '$_boolKey: $literal')
+    .replaceFirst('2026-11-02', '2026-11-10');
 
 Map<String, dynamic> _parse(Uint8List bytes) {
   final outcome = classifyFrontmatter(bytes);
@@ -182,6 +199,78 @@ void main() {
         _check(docPlainText, after, _clearAllowed),
         RewriteIsolationVerdict.isolated,
       );
+    });
+  });
+
+  group('R-15 布林欄位寫入不加引號的 true、false', () {
+    test('改為 false 再改回 true，字面與型別皆為布林，註解保留', () {
+      final first = _tryRewriteBool(docBoolText, 'false');
+      expect(first, isA<FieldRewritten>());
+      final off = (first as FieldRewritten).bytes;
+      expect(utf8.decode(off), _expectedBool('false'));
+      expect(_parse(off)[_boolKey], isFalse);
+
+      final second = _tryRewriteBool(utf8.decode(off), 'true');
+      expect(second, isA<FieldRewritten>());
+      final on = (second as FieldRewritten).bytes;
+      expect(utf8.decode(on), _expectedBool('true'));
+      expect(_parse(on)[_boolKey], isTrue);
+    });
+
+    test('原值是加引號的字串 "true" 時，寫入後改正為布林', () {
+      final quoted = docBoolText.replaceFirst(
+        '$_boolKey: true',
+        '$_boolKey: "true"',
+      );
+      final result = _tryRewriteBool(quoted, 'true');
+      expect(result, isA<FieldRewritten>());
+      expect(_parse((result as FieldRewritten).bytes)[_boolKey], isTrue);
+    });
+
+    for (final literal in ['true', 'false']) {
+      test('正向對照：未標明布林的欄位寫入 $literal 仍是字串', () {
+        final after = _rewrite(docBoolText, 'owner', literal);
+        expect(utf8.decode(after), contains('owner: "$literal"\n'));
+        expect(_parse(after)['owner'], literal);
+      });
+    }
+  });
+
+  group('R-16 布林欄位收到 true、false 以外的值不寫入', () {
+    for (final value in ['yes', 'True', '', null]) {
+      test('值為 ${value == null ? 'null' : '"$value"'}', () {
+        expect(
+          _tryRewriteBool(docBoolText, value),
+          isA<FieldRewriteNotIsolated>(),
+        );
+      });
+    }
+  });
+
+  group('writeField 把布林標明傳到改寫函式', () {
+    test('booleanField 為 true 時目標檔寫入不加引號的 false', () async {
+      final h = await EditHarness.create(content: docBoolText);
+      final session = await h.begin();
+      final result = await session.writeField(
+        field: _boolKey,
+        newValue: 'false',
+        booleanField: true,
+      );
+      expect(result, isA<Written>());
+      expect(_parse(h.target!)[_boolKey], isFalse);
+    });
+
+    test('不合法值回 blocked(rewriteNotIsolated)，目標檔不變', () async {
+      final h = await EditHarness.create(content: docBoolText);
+      final session = await h.begin();
+      final result = await session.writeField(
+        field: _boolKey,
+        newValue: 'yes',
+        booleanField: true,
+      );
+      expect(result, isA<Blocked>());
+      expect((result as Blocked).reason, BlockedReason.rewriteNotIsolated);
+      expect(h.target, fixtureBytes(docBoolText));
     });
   });
 }
