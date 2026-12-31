@@ -135,7 +135,17 @@ final class WriteAccepted extends WriteObservation {
 
 /// 結果：寫入後驗證的狀態變化（先 `running`，再終態）。
 final class ValidationObserved extends WriteObservation {
-  const ValidationObserved(this.status);
+  const ValidationObserved(
+    this.status, {
+    required this.field,
+    required this.superseded,
+  });
 
   final ValidationStatus status;
+
+  /// [status] 所屬寫入的欄位。
+  final String field;
+
+  /// 同一欄已有更晚受理且尚待驗證的寫入；此狀態不代表該欄目前的值。
+  final bool superseded;
 }

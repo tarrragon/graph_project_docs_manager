@@ -68,7 +68,6 @@ List<String> editableFieldKeysFor(String nodeType) => [
 /// 編輯模式的 [Notifier]。
 class NodeDetailEditNotifier extends Notifier<NodeDetailEditState?> {
   StreamSubscription<WriteObservation>? _observations;
-  String? _lastWrittenField;
 
   @override
   NodeDetailEditState? build() {
@@ -129,7 +128,6 @@ class NodeDetailEditNotifier extends Notifier<NodeDetailEditState?> {
   void _exit() {
     _observations?.cancel();
     _observations = null;
-    _lastWrittenField = null;
     state = null;
   }
 
@@ -191,7 +189,6 @@ class NodeDetailEditNotifier extends Notifier<NodeDetailEditState?> {
     String nodeType,
   ) {
     _observations?.cancel();
-    _lastWrittenField = null;
     _observations = session.observations.listen(_onObservation);
     state = NodeDetailEditState(
       nodeId: nodeId,
@@ -246,7 +243,6 @@ class NodeDetailEditNotifier extends Notifier<NodeDetailEditState?> {
     );
     final now = state;
     if (now == null || !identical(now.session, editing.session)) return;
-    _lastWrittenField = result is Written ? field : _lastWrittenField;
     state = _afterWrite(now, field, value, result);
   }
 
@@ -291,10 +287,11 @@ class NodeDetailEditNotifier extends Notifier<NodeDetailEditState?> {
 
   void _onObservation(WriteObservation observation) {
     final editing = state;
-    final field = _lastWrittenField;
     if (observation is! ValidationObserved || editing == null) return;
-    final previous = field == null ? null : editing.writeStates[field];
-    if (field == null || previous == null || !previous.isWritten) return;
+    if (observation.superseded) return;
+    final field = observation.field;
+    final previous = editing.writeStates[field];
+    if (previous == null || !previous.isWritten) return;
     state = editing.copyWith(
       writeStates: {
         ...editing.writeStates,
@@ -400,7 +397,6 @@ class NodeDetailEditNotifier extends Notifier<NodeDetailEditState?> {
     if (probe == _Probe.failed || failure != null) {
       return FieldListReloadResult.failed;
     }
-    _lastWrittenField = null;
     state = now.copyWith(
       phase: NodeDetailEditPhase.editing,
       values: _valuesOf(now.session.baseline),
